@@ -5,16 +5,6 @@ fn params(drops: Vec<WaterDrop>) -> WetParams {
 }
 
 #[test]
-fn the_wet_clock_steps_thirty_times_a_second_and_owes_at_most_one_step() {
-    let mut clock = WetClock::default();
-    assert!(!clock.tick(0.02));
-    assert!(clock.tick(0.02));
-    assert!(clock.tick(1.0));
-    assert!(clock.tick(0.0));
-    assert!(!clock.tick(0.0));
-}
-
-#[test]
 fn sine_table_matches_retail_endpoints() {
     let table = sine_table();
     assert_eq!([table[0], table[64], table[128], table[192]], [127, 255, 127, 0]);
@@ -35,6 +25,37 @@ fn flat_pool_has_no_displacement() {
     }
     assert!(sim.rendered().iter().all(|&d| d == 0));
     assert!(sim.waves.iter().all(|&w| w == LEVEL));
+}
+
+#[test]
+fn fluid_interpolates_the_height_on_both_halves_of_the_water_grid() {
+    let drop = WaterDrop { kind: 0, x: 1, y: 1, d: 255, ..WaterDrop::default() };
+    let mut surface = WaterSim::fluid(&params(vec![drop]), 8, 8).unwrap();
+    surface.step();
+    let rows = surface.rendered().as_chunks::<8>().0;
+    assert_eq!(rows[0], [143, 159, 143, 128, 143, 159, 143, 128]);
+    assert_eq!(rows[1], [159, 191, 159, 128, 159, 191, 159, 128]);
+    assert_eq!(rows[2], rows[0]);
+    assert_eq!(rows[7], [128; 8]);
+    surface.step();
+    let rows = surface.rendered().as_chunks::<8>().0;
+    assert_eq!(rows[0], [159; 8]);
+    assert_eq!(rows[1], [159, 167, 175, 167, 159, 167, 175, 167]);
+    assert_eq!(rows[2], [159, 175, 191, 175, 159, 175, 191, 175]);
+    assert_eq!(rows[7], [143; 8]);
+}
+
+#[test]
+fn fluid_keeps_the_fraction_below_the_middle_level_and_ignores_wave_strength() {
+    let drop = WaterDrop { kind: 0, x: 1, y: 1, d: 127, ..WaterDrop::default() };
+    for wave_amp in [0, 255] {
+        let mut sim = WaterSim::fluid(&WetParams { wave_amp, drops: vec![drop] }, 8, 16).unwrap();
+        sim.step();
+        assert_eq!(sim.rendered().len(), 128);
+        assert_eq!(&sim.rendered()[..8], [127, 127, 127, 128, 127, 127, 127, 128]);
+        assert_eq!(&sim.rendered()[120..], [128; 8]);
+    }
+    assert!(WaterSim::fluid(&params(Vec::new()), 4, 8).is_none());
 }
 
 #[test]

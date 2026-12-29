@@ -88,6 +88,7 @@ pub const QUERIES: &[&str] = &[
     USE_TRILINEAR,
     DISPLAY_NUMBER,
     DETAIL_TEXTURES,
+    DETAIL_TEX_MIP_BIAS,
     TEXTURE_DETAIL[0],
     TEXTURE_DETAIL[1],
     TEXTURE_DETAIL[2],
@@ -176,6 +177,7 @@ const LEVEL_OF_ANISOTROPY: &str = "ini:Engine.Engine.RenderDevice LevelOfAnisotr
 const USE_TRILINEAR: &str = "ini:Engine.Engine.RenderDevice UseTrilinear";
 const DISPLAY_NUMBER: &str = "ini:Engine.Engine.RenderDevice DisplayNumber";
 const DETAIL_TEXTURES: &str = "ini:Engine.Engine.RenderDevice DetailTextures";
+const DETAIL_TEX_MIP_BIAS: &str = "ini:Engine.Engine.RenderDevice DetailTexMipBias";
 
 pub const USE_VSYNC: &str = "ini:Engine.Engine.RenderDevice UseVSync";
 pub const USE_TRIPLE_BUFFERING: &str = "ini:Engine.Engine.RenderDevice UseTripleBuffering";
@@ -490,6 +492,7 @@ impl Settings {
     pub fn texture_quality(&self) -> TextureQuality {
         let detail = TEXTURE_DETAIL.map(|query| TextureQuality::detail_level(self.text(query)));
         let default = TextureQuality::default();
+        let bias = self.number(DETAIL_TEX_MIP_BIAS, default.detail_mip_bias);
         let filter = self.modern_level(ModernLevel::Filtering);
         let anisotropy = match filter {
             1 => 1,
@@ -505,6 +508,7 @@ impl Settings {
             anisotropy,
             trilinear: filter > 0 || self.text(USE_TRILINEAR).is_empty() || self.flag(USE_TRILINEAR),
             detail_textures: self.text(DETAIL_TEXTURES).is_empty() || self.flag(DETAIL_TEXTURES),
+            detail_mip_bias: if bias.is_finite() { bias } else { default.detail_mip_bias },
             no_fractal_anim: self.flag(NO_FRACTAL_ANIM),
         }
     }

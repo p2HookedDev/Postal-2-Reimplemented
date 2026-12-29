@@ -44,6 +44,21 @@ fn only_a_new_movie_size_replaces_the_texture_and_requires_rebinding() {
 }
 
 #[test]
+fn the_canvas_material_clock_pauses_with_the_scene() {
+    let mut world = World::new();
+    world.init_resource::<AnimatedImages>();
+    world.init_resource::<Time>();
+    world.init_resource::<crate::world::frame_facts::FrameFacts>();
+    world.init_resource::<Assets<Image>>();
+    for (paused, elapsed) in [(false, 0.25), (true, 0.25), (false, 0.5)] {
+        world.resource_mut::<crate::world::frame_facts::FrameFacts>().paused = paused;
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_millis(250));
+        world.run_system_once(animate_images).unwrap();
+        assert_eq!(world.resource::<AnimatedImages>().seconds(), elapsed);
+    }
+}
+
+#[test]
 fn dropping_the_last_scene_image_releases_its_movie_even_while_paused() {
     let mut world = World::new();
     let mut images = Assets::<Image>::default();

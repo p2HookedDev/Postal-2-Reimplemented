@@ -36,25 +36,45 @@ struct Screen {
     waiting: bool,
 }
 
+struct Playing {
+    image: AssetId<Image>,
+    animation: ImageAnimation,
+    sharp: Option<AssetId<Image>>,
+}
+
 #[derive(Resource, Default)]
 pub struct AnimatedImages {
     screens: Vec<Screen>,
-    animations: Vec<(AssetId<Image>, ImageAnimation)>,
+    animations: Vec<Playing>,
     stepped: Vec<AssetId<Image>>,
     seconds: f64,
 }
 
 impl AnimatedImages {
+    pub(crate) fn seconds(&self) -> f64 {
+        self.seconds
+    }
+
     pub(crate) fn add(&mut self, image: AssetId<Image>, animation: ImageAnimation) {
         match animation {
             ImageAnimation::Movie(movie) => self.screens.push(Screen { image, movie: *movie, waiting: true }),
-            other => self.animations.push((image, other)),
+            animation => self.animations.push(Playing { image, animation, sharp: None }),
+        }
+    }
+
+    pub(crate) fn animation(&self, image: AssetId<Image>) -> Option<&ImageAnimation> {
+        self.animations.iter().find(|playing| playing.image == image).map(|playing| &playing.animation)
+    }
+
+    pub(crate) fn sharp_copy(&mut self, image: AssetId<Image>, copy: AssetId<Image>) {
+        if let Some(playing) = self.animations.iter_mut().find(|playing| playing.image == image) {
+            playing.sharp = Some(copy);
         }
     }
 
     pub(crate) fn replace(&mut self, image: AssetId<Image>, animation: Option<ImageAnimation>) {
         self.screens.retain(|screen| screen.image != image);
-        self.animations.retain(|(id, _)| *id != image);
+        self.animations.retain(|playing| playing.image != image);
         self.stepped.retain(|&id| id != image);
         if let Some(animation) = animation {
             self.add(image, animation);
@@ -117,15 +137,20 @@ pub(crate) fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_fac
         *seconds += time.delta_secs_f64();
     }
     stepped.clear();
-    animations.retain_mut(|(id, animation)| {
-        if !animation.tick(delta, *seconds) {
-            return images.contains(*id);
+    animations.retain_mut(|Playing { image, animation, sharp }| {
+        if !images.contains(*image) {
+            return false;
         }
-        let Some(image) = images.get_mut_untracked(*id) else { return false };
-        if let Some(data) = image.data.as_mut() {
-            animation.write(data);
+        // A newly visible projector needs the absolute transform even while paused.
+        let advance = !facts.paused || matches!(animation, ImageAnimation::Projector(_));
+        if advance && animation.tick(delta, *seconds) {
+            for id in std::iter::once(*image).chain(*sharp) {
+                if let Some(data) = images.get_mut_untracked(id).and_then(|image| image.data.as_mut()) {
+                    animation.write(data);
+                    stepped.push(id);
+                }
+            }
         }
-        stepped.push(*id);
         true
     });
 }

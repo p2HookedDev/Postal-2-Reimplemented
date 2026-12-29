@@ -67,7 +67,7 @@ fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts:
         t.hud.movies.update(movie_root(session), contexts, &mut t.play, &mut t.commands, &mut t.assets, &mut t.painter);
         rect
     };
-    let mut stores = CanvasStores { contexts, images: &mut t.assets.images };
+    let mut stores = CanvasStores { contexts, images: &mut t.assets.images, animated: &mut t.assets.animated };
     let mut source = LibraryReads { session, hud: &mut t.hud };
     if let Some(screen) = t.play.world().and_then(PlayWorld::screen_effects) {
         t.painter.paint_screen_effects(ctx, canvas, screen, &mut t.view, &mut source, &mut stores);

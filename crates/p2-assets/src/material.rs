@@ -40,6 +40,7 @@ pub enum BaseTexture {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopKind {
+    Switch,
     Combiner,
     Constant([u8; 4]),
     VertexColor,
@@ -157,6 +158,12 @@ pub struct GlowLayer {
     pub mask: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlowMask {
+    BaseAlpha,
+    TextureAlpha,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetailLayer {
     pub material: i32,
@@ -183,6 +190,7 @@ pub enum UvModifier {
     Scaler { scale: [f32; 2], offset: [f32; 2] },
     Rotator { rotation: [i32; 3], kind: TexRotation, offset: [f32; 2] },
     Oscillator { rate: [f32; 2], phase: [f32; 2], amplitude: [f32; 2], kind: [OscillationType; 2], offset: [f32; 2] },
+    Matrix { planes: [[f32; 4]; 4] },
     Projected { count: TexCoordCount },
 }
 
@@ -206,7 +214,7 @@ impl UvModifier {
             Self::Panner { rate, .. } => *rate != 0.0,
             Self::Rotator { kind: TexRotation::Constant, rotation, .. } => *rotation != [0; 3],
             Self::Rotator { kind: TexRotation::Oscillating { .. }, .. } | Self::Oscillator { .. } => true,
-            Self::Rotator { kind: TexRotation::Fixed, .. } | Self::Scaler { .. } | Self::Projected { .. } => false,
+            Self::Rotator { kind: TexRotation::Fixed, .. } | Self::Scaler { .. } | Self::Matrix { .. } | Self::Projected { .. } => false,
         }
     }
 
@@ -225,6 +233,7 @@ impl UvModifier {
                 let [du, dv] = pivot(offset);
                 [[u, 0.0, du], [0.0, v, dv], [0.0, 0.0, 1.0]]
             }
+            Self::Matrix { planes } => std::array::from_fn(|i| std::array::from_fn(|j| planes[j][i])),
             Self::Projected { .. } => UV_IDENTITY,
             Self::Rotator { rotation, kind, offset } => {
                 let rotation = match kind {
@@ -261,8 +270,28 @@ impl UvModifier {
     }
 }
 
+// Stream coordinates start at [u, v, 1, 0]. A TexMatrix can write W for a later transform or a projected sample.
+fn uv_coordinates(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> [[f32; 3]; 4] {
+    let [u, v, z] = UV_IDENTITY;
+    let mut rows = [u, v, z, [0.0; 3]];
+    for modifier in modifiers {
+        let [u, v, z, w] = rows;
+        rows = match modifier {
+            UvModifier::Matrix { planes } => std::array::from_fn(|i| {
+                std::array::from_fn(|j| u[j] * planes[0][i] + v[j] * planes[1][i] + z[j] * planes[2][i] + w[j] * planes[3][i])
+            }),
+            _ => {
+                let [a, b, c] = uv_then([u, v, z], modifier.matrix(seconds, size));
+                [a, b, c, w]
+            }
+        };
+    }
+    rows
+}
+
 pub fn uv_matrix(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> UvMatrix {
-    modifiers.iter().fold(UV_IDENTITY, |m, modifier| uv_then(m, modifier.matrix(seconds, size)))
+    let [u, v, z, _] = uv_coordinates(modifiers, seconds, size);
+    [u, v, z]
 }
 
 impl UvModifier {
@@ -271,7 +300,7 @@ impl UvModifier {
     }
 
     pub fn projected_rows(modifiers: &[Self], seconds: f64, size: [f32; 2]) -> [[f32; 4]; 2] {
-        let [u, v, w] = uv_matrix(modifiers, seconds, size);
+        let [u, v, z, w] = uv_coordinates(modifiers, seconds, size);
         let plain = |[a, b, c]: [f32; 3]| [a, b, c, 0.0];
         let count = modifiers.iter().rev().find_map(|modifier| match modifier {
             Self::Projected { count } => Some(*count),
@@ -279,9 +308,9 @@ impl UvModifier {
         });
         let (rows, divisor) = match count {
             Some(TexCoordCount::Two) => ([u, [0.0; 3]], v),
-            Some(TexCoordCount::Three) => ([u, v], w),
-            // The fourth coordinate is always 0 here, so retail divides by zero; drawn undivided.
-            Some(TexCoordCount::Four) | None => return [plain(u), plain(v)],
+            Some(TexCoordCount::Three) => ([u, v], z),
+            Some(TexCoordCount::Four) => ([u, v], w),
+            None => return [plain(u), plain(v)],
         };
         if divisor[2] == 0.0 {
             return [plain(u), plain(v)];
@@ -396,7 +425,7 @@ pub struct RenderState {
     pub env_map: Option<u8>,
     pub specular_uv: Vec<UvModifier>,
     pub glow_uv: Vec<UvModifier>,
-    pub glow_from_base: bool,
+    pub glow_from_base: Option<GlowMask>,
     pub combiner: Option<i32>,
     pub combiner_uv: usize,
     pub combiner_uv_stream: Option<u8>,
@@ -494,6 +523,17 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
     state: &mut RenderState,
     walk: MaterialWalk,
 ) -> Result<BaseTexture, Error> {
+    material_segment(objects, src, material, state, walk, false)
+}
+
+pub fn material_segment<'a, R: Resolve + ?Sized>(
+    objects: &mut Objects<'a, R>,
+    src: Source<'a>,
+    material: i32,
+    state: &mut RenderState,
+    walk: MaterialWalk,
+    stop_at_switch: bool,
+) -> Result<BaseTexture, Error> {
     let pkg = src.package;
     let mut current = material;
     for _ in 0..MAX_MATERIAL_DEPTH {
@@ -534,6 +574,9 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             }
             MaterialKind::MaterialSwitch => {
                 state.switch.get_or_insert(current);
+                if stop_at_switch {
+                    return Ok(BaseTexture::Stop(StopKind::Switch, current));
+                }
             }
             _ => {}
         }
@@ -590,6 +633,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             | MaterialKind::TexOscillator
             | MaterialKind::TexEnvMap
             | MaterialKind::TexScaler
+            | MaterialKind::TexMatrix
             | MaterialKind::TexCoordSource
             | MaterialKind::OtherTexModifier => {
                 tex_modifier(class, &object, state);
@@ -768,6 +812,13 @@ fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut Rend
                 kind: [byte("UOscillationType"), byte("VOscillationType")].map(OscillationType::from_byte),
                 offset: [float(U_OFFSET), float(V_OFFSET)],
             });
+        }
+        MaterialKind::TexMatrix => {
+            if let Some(planes) = object.matrix("Matrix")
+                && planes.iter().flatten().all(|v| v.is_finite())
+            {
+                state.uv.push(UvModifier::Matrix { planes });
+            }
         }
         MaterialKind::TexScaler => {
             let scale = [float("UScale"), float("VScale")];

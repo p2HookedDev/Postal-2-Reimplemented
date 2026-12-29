@@ -71,8 +71,24 @@ fn texture_quality_from_followed_settings() {
         ("ini:Engine.Engine.RenderDevice DisplayNumber", "2"),
     ];
     let settings = Settings::read(|query| values.iter().find(|&&(key, _)| key == query).map_or("", |&(_, value)| value).to_owned());
-    assert_eq!(settings.texture_quality(), TextureQuality { detail: [1, 3, 0, 0, 0], min_lod: 2, max_lod: 9, anisotropy: 4, trilinear: false, detail_textures: true, no_fractal_anim: false });
+    assert_eq!(settings.texture_quality(), TextureQuality { detail: [1, 3, 0, 0, 0], min_lod: 2, max_lod: 9, anisotropy: 4, trilinear: false, detail_textures: true, detail_mip_bias: -0.5, no_fractal_anim: false });
     assert_eq!(settings.display_number(), 2);
+}
+
+#[test]
+fn only_finite_detail_bias_overrides_the_shipped_value() {
+    for (raw, expected) in [(" 1.25 ", 1.25), ("0", 0.0), ("-1.0", -1.0), ("", -0.5), ("bad", -0.5), ("NaN", -0.5), ("-inf", -0.5)] {
+        for modern in ["True", "False"] {
+            let settings = Settings::read(|key| match key {
+                "ini:Engine.Engine.RenderDevice DetailTexMipBias" => raw,
+                MODERN_GRAPHICS => modern,
+                _ => "",
+            }.to_owned());
+            let quality = settings.texture_quality();
+            assert_eq!(quality.detail_mip_bias, expected, "{raw} with Modern {modern}");
+            assert!(quality.same_sampling(&TextureQuality { detail_mip_bias: 3.0, ..quality }));
+        }
+    }
 }
 
 #[test]

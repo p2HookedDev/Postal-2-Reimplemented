@@ -20,5 +20,5 @@ pub use flipbook::FlipbookClock;
 pub use light_map::{light_map_texels, runtime_atlas, smoothed_shadow};
 pub use fire::FireSim;
 pub use ice::IceSim;
-pub use procedural::{WaterSim, WetClock, WetSim};
+pub use procedural::{WaterSim, WetSim};
 pub use zones::{AntiportalActor, Plane, VisibleZones, ZonePortals};

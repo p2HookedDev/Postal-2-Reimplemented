@@ -23,7 +23,7 @@ fn a_switch_rewrites_its_image_and_queues_the_restyle() {
     let size = Extent3d { width: 2, height: 2, depth_or_array_layers: 1 };
     let picture = Image::new_fill(size, TextureDimension::D2, &[255, 0, 0, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     let now = MaterialImages::default();
-    switches.targets.insert(Choice::Material(wall), Some(SwitchTarget { image: picture, now, animation: None, layer_animations: Vec::new() }));
+    switches.targets.insert(Choice::Material(wall), (SwitchReads::default(), Some(SwitchTarget { base: None, image: picture, now, animation: None, layer_animations: Vec::new() })));
     let world = World::new();
     let mut queue = CommandQueue::default();
     let mut commands = Commands::new(&mut queue, &world);
@@ -53,6 +53,8 @@ enum Setup {
     Puddles,
     Screen,
     Movie,
+    Monitor,
+    Framed,
 }
 
 struct Wall {
@@ -105,6 +107,9 @@ impl Wall {
         if matches!(setup, Setup::Movie) {
             projector(&mut package, texture, shader);
         }
+        if matches!(setup, Setup::Monitor) {
+            monitor(&mut package, texture, shader);
+        }
         let masked = package.object(shader, "Masked");
         for (property, texture) in [("Diffuse", still), ("Opacity", fallback)] {
             package.default_value(masked, property, DefaultValue::Object(texture));
@@ -122,6 +127,12 @@ impl Wall {
         });
         if matches!(setup, Setup::Screen) {
             screen(&mut package, [panner, switch], [a, still]);
+        }
+        if matches!(setup, Setup::Framed) {
+            framed(&mut package, [texture, shader, panner], [wall, still, fallback]);
+            let film = package.object(shader, "Film");
+            package.default_value(film, "Diffuse", DefaultValue::Object(a));
+            package.default_value(film, "Detail", DefaultValue::Object(wall));
         }
         let [bare_door, bare_ring, middle, inner, knot] = ["BareDoor", "BareRing", "Middle", "Inner", "Knot"].map(|name| package.object(switch, name));
         let saved = if matches!(setup, Setup::Wet) { ripples(&mut package, texture) } else { a };
@@ -142,7 +153,7 @@ impl Wall {
         let mut pending = PendingAssets::new(&meshes, &images, &poses);
         let mut load = |material| cache.images(game, &mut pending, id, material).unwrap().image;
         let (shown, panned) = match setup {
-            Setup::Plain | Setup::Wet | Setup::Puddles | Setup::Screen | Setup::Movie => (drawn.map(&mut load), Vec::new()),
+            Setup::Plain | Setup::Wet | Setup::Puddles | Setup::Screen | Setup::Movie | Setup::Monitor | Setup::Framed => (drawn.map(&mut load), Vec::new()),
             Setup::PannersFirst => {
                 let panned = wrappers.map(&mut load).to_vec();
                 (drawn.map(&mut load), panned)
@@ -589,6 +600,359 @@ fn a_movie_plays_on_each_switch_that_selects_it_and_on_no_other_image() {
     wall.step();
     wall.present(CLIP, third, true);
     assert_eq!(drawn(&wall), [filled(third), filled(third)]);
+}
+
+const SCAN: [[u8; 4]; 2] = [[0, 80, 160, 240], [240, 160, 80, 0]];
+const GLOSS: [u8; 4] = [15, 75, 135, 195];
+
+fn monitor(p: &mut PackageBuilder, texture: i32, shader: i32) {
+    p.property(texture, "MaxFrameRate", PropertyType::Float, 0);
+    for field in ["SelfIllumination", "SelfIlluminationMask", "SpecularityMask"] {
+        p.property(shader, field, PropertyType::Object, 0);
+    }
+    let env = p.class("TexEnvMap", None);
+    p.property(env, "Material", PropertyType::Object, 0);
+    let bitmaps = [("Desktop", [40, 100, 200], [255; 4]), ("Scan0", [9; 3], SCAN[0]), ("Scan1", [9; 3], SCAN[1]), ("Gloss", [7; 3], GLOSS), ("Room", [50, 60, 70], [255; 4])];
+    let [desktop, first, second, gloss, room] = bitmaps.map(|(name, [b, g, r], alphas)| {
+        let bitmap = p.texture(texture, name, vec![([2, 2], alphas.iter().flat_map(|&a| [b, g, r, a]).collect())]);
+        p.default_value(bitmap, "Format", DefaultValue::Byte(5));
+        bitmap
+    });
+    for (frame, next) in [(first, second), (second, first)] {
+        p.default_value(frame, "AnimNext", DefaultValue::Object(next));
+        p.default_value(frame, "MaxFrameRate", DefaultValue::Float(10.0));
+    }
+    let reflection = p.object(env, "Reflection");
+    p.default_value(reflection, "Material", DefaultValue::Object(room));
+    let monitor = p.object(shader, "Monitor");
+    for (field, input) in [("Diffuse", desktop), ("SelfIllumination", desktop), ("SelfIlluminationMask", first), ("Specular", reflection), ("SpecularityMask", gloss)] {
+        p.default_value(monitor, field, DefaultValue::Object(input));
+    }
+}
+
+fn check_monitor(wall: &mut Wall, [base, mask, shine]: [&Handle<Image>; 3]) {
+    let texels = |wall: &Wall, image: &Handle<Image>| -> Vec<[u8; 4]> {
+        let image = wall.world.resource::<Assets<Image>>().get(image).unwrap();
+        image.data.as_ref().unwrap().as_chunks::<4>().0.iter().take(4).map(|&[a, g, b, alpha]| match image.texture_descriptor.format {
+            TextureFormat::Bgra8UnormSrgb => [b, g, a, alpha],
+            TextureFormat::Rgba8UnormSrgb => [a, g, b, alpha],
+            other => panic!("unexpected format {other:?}"),
+        }).collect()
+    };
+    let frame = |wall: &Wall| {
+        let alphas: Vec<u8> = texels(wall, mask).iter().map(|texel| texel[3]).collect();
+        SCAN.iter().position(|scan| alphas == scan).unwrap_or_else(|| panic!("no frame of the mask has the alphas {alphas:?}"))
+    };
+    let mut shown = frame(wall);
+    for paused in [false, true, false] {
+        wall.world.resource_mut::<FrameFacts>().paused = paused;
+        for step in 1..=3 {
+            wall.step();
+            if step == 3 && !paused {
+                shown = 1 - shown;
+            }
+            assert_eq!(frame(wall), shown, "step {step}, paused {paused}");
+            assert_eq!(texels(wall, base), GLOSS.map(|alpha| [200, 100, 40, alpha]));
+            assert_eq!(texels(wall, shine), [[70, 60, 50, 255]; 4]);
+        }
+    }
+}
+
+#[test]
+fn a_monitor_moves_its_glow_mask_and_keeps_its_masked_reflection() {
+    use p2_bevy_assets::library::SpecularMode;
+    let mut wall = Wall::with_setup("monitor-direct/System", Setup::Monitor);
+    let (mut meshes, mut poses) = (Assets::default(), Assets::default());
+    let mut images = wall.world.remove_resource::<Assets<Image>>().unwrap();
+    let mut pending = PendingAssets::new(&meshes, &images, &poses);
+    let (package, export) = wall.game.export_by_path("Engine.Monitor").unwrap();
+    let found = MaterialCache::default().images(&mut wall.game, &mut pending, package, export_reference(export)).unwrap();
+    pending.insert(&mut meshes, &mut images, &mut poses, &mut wall.world.resource_mut::<AnimatedImages>());
+    wall.world.insert_resource(images);
+
+    let section = SectionView::textured(Handle::default(), Some(found));
+    assert_eq!(section.alpha_mode, bevy::material::AlphaMode::Opaque);
+    assert_eq!(section.layers.params.specular.x, f32::from(SpecularMode::BaseAlpha as u8));
+    assert_eq!(section.layers.params.detail.z, 4.0);
+    let drawn = [&section.texture, &section.glow, &section.layers.flat_specular].map(|image| image.as_ref().unwrap());
+    check_monitor(&mut wall, drawn);
+}
+
+#[test]
+fn a_switch_to_a_monitor_moves_its_glow_mask_and_a_still_choice_drops_the_glow() {
+    use p2_bevy_assets::library::SpecularMode;
+    let mut wall = Wall::with_setup("monitor-switch/System", Setup::Monitor);
+    let material = |wall: &Wall| wall.world.resource::<Assets<BlendedMaterial>>().get(&wall.materials[0]).unwrap().clone();
+    assert!(wall.set(&[Some("Still")]));
+    let still = material(&wall);
+    for _ in 0..2 {
+        assert!(wall.set(&[Some("Monitor")]));
+        let monitor = material(&wall);
+        assert_eq!(monitor.base.base_color_texture.as_ref(), Some(&wall.images[0]));
+        assert_eq!(monitor.extension.layers.specular.x, f32::from(SpecularMode::BaseAlpha as u8));
+        assert_eq!(monitor.extension.layers.detail.z, 4.0);
+        let drawn = [&monitor.base.base_color_texture, &monitor.base.emissive_texture, &monitor.extension.flat_specular].map(|image| image.as_ref().unwrap());
+        check_monitor(&mut wall, drawn);
+
+        assert!(wall.set(&[Some("Still")]));
+        let plain = material(&wall);
+        assert!(plain.base.emissive_texture.is_none() && plain.extension.flat_specular.is_none());
+        assert_eq!(plain.base.emissive, still.base.emissive);
+        assert_eq!(plain.extension.layers, still.extension.layers);
+        for _ in 0..3 {
+            wall.step();
+            wall.shows(30);
+        }
+    }
+}
+
+fn framed(p: &mut PackageBuilder, [texture, shader, panner]: [i32; 3], [switch, still, fallback]: [i32; 3]) {
+    const TRANSLUCENT: u8 = 3;
+    let color = p.struct_type("Color");
+    for channel in ["B", "G", "R", "A"] {
+        p.property(color, channel, PropertyType::Byte, 0);
+    }
+    let [tint, constant, env] = ["ColorModifier", "ConstantColor", "TexEnvMap"].map(|class| p.class(class, None));
+    for (class, field, kind) in [
+        (tint, "Material", PropertyType::Object), (tint, "Color", PropertyType::Struct(color)), (constant, "Color", PropertyType::Struct(color)),
+        (env, "Material", PropertyType::Object), (shader, "SpecularityMask", PropertyType::Object), (shader, "OutputBlending", PropertyType::Byte),
+    ] {
+        p.property(class, field, kind, 0);
+    }
+    let paint = p.object(constant, "Paint");
+    p.default_value(paint, "Color", DefaultValue::Color([40, 200, 100, 255]));
+    let slide = p.object(panner, "Slide");
+    p.default_value(slide, "Material", DefaultValue::Object(fallback));
+    p.default_value(slide, "PanRate", DefaultValue::Float(0.25));
+    let haze = p.object(shader, "Haze");
+    p.default_value(haze, "Diffuse", DefaultValue::Object(fallback));
+    p.default_value(haze, "OutputBlending", DefaultValue::Byte(TRANSLUCENT));
+    for (name, child) in [("Switch", switch), ("Paint", paint), ("Slide", slide), ("Haze", haze), ("Still", still)] {
+        let tinted = p.object(tint, &format!("Tinted{name}"));
+        p.default_value(tinted, "Material", DefaultValue::Object(child));
+        p.default_value(tinted, "Color", DefaultValue::Color([128, 64, 255, 255]));
+        let frame = p.object(panner, &format!("Framed{name}"));
+        p.default_value(frame, "Material", DefaultValue::Object(tinted));
+        p.default_value(frame, "PanRate", DefaultValue::Float(0.5));
+    }
+    let gloss = p.texture(texture, "Gloss", vec![([2, 2], GLOSS.iter().flat_map(|&alpha| [7, 7, 7, alpha]).collect())]);
+    p.default_value(gloss, "Format", DefaultValue::Byte(5));
+    let shine = p.object(env, "Shine");
+    p.default_value(shine, "Material", DefaultValue::Object(still));
+    let glossy = p.object(shader, "Glossy");
+    for (field, input) in [("Diffuse", switch), ("Specular", shine), ("SpecularityMask", gloss)] {
+        p.default_value(glossy, field, DefaultValue::Object(input));
+    }
+    for (name, field) in [("Fine", "Detail"), ("Cut", "Opacity"), ("Reflect", "SpecularityMask")] {
+        let surface = p.object(shader, name);
+        p.default_value(surface, "Diffuse", DefaultValue::Object(still));
+        p.default_value(surface, field, DefaultValue::Object(switch));
+        if field == "SpecularityMask" {
+            p.default_value(surface, "Specular", DefaultValue::Object(shine));
+        }
+    }
+    for field in ["SelfIllumination", "SelfIlluminationMask"] {
+        p.property(shader, field, PropertyType::Object, 0);
+    }
+    let lit = p.object(shader, "Backlit");
+    for (field, input) in [("Diffuse", still), ("SelfIllumination", still), ("SelfIlluminationMask", switch)] {
+        p.default_value(lit, field, DefaultValue::Object(input));
+    }
+    let combiner = p.class("Combiner", None);
+    for field in ["Material1", "Material2"] {
+        p.property(combiner, field, PropertyType::Object, 0);
+    }
+    for field in ["CombineOperation", "AlphaOperation"] {
+        p.property(combiner, field, PropertyType::Byte, 0);
+    }
+    for (name, first, second) in [("Mix", still, switch), ("MixFront", switch, still)] {
+        let mix = p.object(combiner, name);
+        p.default_value(mix, "Material1", DefaultValue::Object(first));
+        p.default_value(mix, "Material2", DefaultValue::Object(second));
+        p.default_value(mix, "CombineOperation", DefaultValue::Byte(p2_assets::ColorOperation::AlphaBlendWithMask as u8));
+        p.default_value(mix, "AlphaOperation", DefaultValue::Byte(p2_assets::AlphaOperation::Material1 as u8));
+    }
+}
+
+struct Surface {
+    material: Handle<BlendedMaterial>,
+    section: SectionView,
+}
+
+impl Surface {
+    fn new(wall: &mut Wall, name: &str) -> Self {
+        use crate::world::view::{AnimatedMaterials, SceneLights, section_standard};
+        let (mut meshes, mut poses) = (Assets::default(), Assets::default());
+        let mut images = wall.world.remove_resource::<Assets<Image>>().unwrap();
+        let mut pending = PendingAssets::new(&meshes, &images, &poses);
+        let cache = MaterialCache::default();
+        let (package, export) = wall.game.export_by_path(&format!("Engine.{name}")).unwrap();
+        let found = cache.images(&mut wall.game, &mut pending, package, export_reference(export)).unwrap();
+        pending.insert(&mut meshes, &mut images, &mut poses, &mut wall.world.resource_mut::<AnimatedImages>());
+        wall.world.insert_resource(images);
+        wall.world.init_resource::<AnimatedMaterials>();
+        wall.switches.extend(switched_images(&mut wall.game, &cache));
+        let section = SectionView::textured(Handle::default(), Some(found));
+        let base = section.layers.lit(section_standard(&section, SceneLights::Used));
+        let drawn = BlendedMaterial { base, extension: OpaqueDecals::new(&section.layers) };
+        let material = wall.world.resource_mut::<Assets<BlendedMaterial>>().add(drawn);
+        wall.world.resource_mut::<AnimatedMaterials>().watch(crate::world::view::MaterialId::Blended(material.id()), &section, section.texture.as_ref());
+        Self { material, section }
+    }
+
+    fn drawn<'a>(&self, wall: &'a Wall) -> &'a BlendedMaterial {
+        wall.world.resource::<Assets<BlendedMaterial>>().get(&self.material).unwrap()
+    }
+
+    fn look(&self, wall: &Wall) -> (Vec<u8>, bevy::color::Color, bevy::material::AlphaMode, Vec<p2_assets::UvModifier>) {
+        let base = &self.drawn(wall).base;
+        let image = wall.world.resource::<Assets<Image>>().get(base.base_color_texture.as_ref().unwrap()).unwrap();
+        let now = wall.world.resource::<crate::world::view::AnimatedMaterials>().switched_section(&self.section);
+        let uv = now.map_or_else(|| self.section.uv.clone(), |now| now.uv);
+        (image.data.clone().unwrap(), base.base_color, base.alpha_mode, uv)
+    }
+}
+
+#[test]
+fn a_newly_selected_parent_follows_an_earlier_change_and_survives_a_loop() {
+    let mut wall = Wall::with_setup("switch-through-a-parent/System", Setup::Framed);
+    let door = Surface::new(&mut wall, "Door");
+    assert!(wall.set(&[Some("Paint")]));
+    assert!(wall.set_each(&[("Door", Some("FramedSwitch"))]));
+    assert_eq!(door.look(&wall), Surface::new(&mut wall, "FramedPaint").look(&wall));
+    for name in ["Slide", "Haze", "Still"] {
+        assert!(wall.set(&[Some(name)]));
+        assert_eq!(door.look(&wall), Surface::new(&mut wall, &format!("Framed{name}")).look(&wall));
+    }
+    let held = door.look(&wall);
+    assert!(!wall.set(&[Some("FramedSwitch")]));
+    assert_eq!(door.look(&wall), held);
+    assert!(wall.set(&[Some("Slide")]));
+    assert_eq!(door.look(&wall), Surface::new(&mut wall, "FramedSlide").look(&wall));
+    assert!(wall.set(&[None]));
+    assert_eq!(door.look(&wall), Surface::new(&mut wall, "Fallback").look(&wall));
+}
+
+#[test]
+fn switches_in_side_inputs_change_the_layer_and_leave_the_diffuse_alone() {
+    let mut wall = Wall::with_setup("switch-side-layers/System", Setup::Framed);
+    let [fine, cut, reflect, mix] = ["Fine", "Cut", "Reflect", "Mix"].map(|name| Surface::new(&mut wall, name));
+    for (choice, byte, alpha) in [("Gloss", 7, GLOSS), ("Fallback", 40, [40; 4]), ("Gloss", 7, GLOSS)] {
+        assert!(wall.set(&[Some(choice)]));
+        let images = wall.world.resource::<Assets<Image>>();
+        let first = |image: &Option<Handle<Image>>| images.get(image.as_ref().unwrap()).unwrap().data.as_ref().unwrap()[0];
+        assert_eq!(first(&fine.drawn(&wall).extension.detail), byte, "detail");
+        assert_eq!(fine.look(&wall).0[0], 30);
+        assert_eq!(first(&reflect.drawn(&wall).extension.flat_specular), 30);
+        for (name, surface) in [("opacity", &cut), ("reflection", &reflect)] {
+            assert_eq!(&surface.look(&wall).0[..16], alpha.map(|a| [30, 30, 30, a]).as_flattened(), "{name}");
+        }
+        let mixed = &mix.drawn(&wall).extension;
+        assert_eq!([first(&mixed.stage_0), first(&mixed.stage_1)], [30, byte], "combiner");
+    }
+}
+
+#[test]
+fn the_first_combiner_operand_can_also_switch_between_a_film_and_a_picture() {
+    let mut wall = Wall::with_setup("switch-first-stage/System", Setup::Framed);
+    let mix = Surface::new(&mut wall, "MixFront");
+    let operands = |wall: &Wall| {
+        let mixed = &mix.drawn(wall).extension;
+        let images = wall.world.resource::<Assets<Image>>();
+        [&mixed.stage_0, &mixed.stage_1].map(|input| images.get(input.as_ref().unwrap()).unwrap().data.as_ref().unwrap()[0])
+    };
+    assert_eq!(operands(&wall), [10, 30]);
+    wall.step();
+    assert_eq!(operands(&wall), [20, 30]);
+    assert!(wall.set(&[Some("Fallback")]));
+    assert_eq!(operands(&wall), [40, 30]);
+}
+
+#[test]
+fn a_switch_can_pan_just_the_opacity_of_a_shader() {
+    let mut wall = Wall::with_setup("switch-panned-opacity/System", Setup::Framed);
+    let cut = Surface::new(&mut wall, "Cut");
+    assert!(wall.set(&[Some("Slide")]));
+    let now = wall.world.resource::<crate::world::view::AnimatedMaterials>().switched_section(&cut.section).unwrap();
+    let stages = now.layers.stages.as_ref().unwrap();
+    let images = wall.world.resource::<Assets<Image>>();
+    let pixel = stages.images.program.rgba(|input| {
+        let handle = &stages.images.textures[input.slot as usize - 1];
+        let byte = images.get(handle).unwrap().data.as_ref().unwrap()[0];
+        assert_eq!(stages.rows(input, 0.0) != stages.rows(input, 0.5), byte == 40);
+        [byte; 4]
+    });
+    assert_eq!(pixel, [30, 30, 30, 40]);
+    assert!(wall.set(&[Some("Gloss")]));
+    assert!(cut.drawn(&wall).extension.stage_0.is_none());
+}
+
+#[test]
+fn a_switch_in_the_glow_mask_preserves_the_animation() {
+    let mut wall = Wall::with_setup("switch-glow-mask/System", Setup::Framed);
+    let lit = Surface::new(&mut wall, "Backlit");
+    let alpha = |wall: &Wall| {
+        let drawn = lit.drawn(wall);
+        assert_eq!(drawn.extension.layers.detail.z, 4.0);
+        let mask = drawn.base.emissive_texture.as_ref().unwrap();
+        wall.world.resource::<Assets<Image>>().get(mask).unwrap().data.as_ref().unwrap()[3]
+    };
+    assert_eq!(alpha(&wall), 10);
+    wall.step();
+    assert_eq!(alpha(&wall), 20);
+    assert!(wall.set(&[Some("Gloss")]));
+    assert_eq!(alpha(&wall), GLOSS[0]);
+    assert!(wall.set(&[Some("Head")]));
+    let saved = alpha(&wall);
+    wall.step();
+    assert_eq!(alpha(&wall), 30 - saved);
+}
+
+#[test]
+fn replacing_a_detail_keeps_the_unaffected_base_clock() {
+    let mut wall = Wall::with_setup("switch-film-detail/System", Setup::Framed);
+    let film = Surface::new(&mut wall, "Film");
+    assert_eq!(film.look(&wall).0[0], 10);
+    wall.step();
+    assert_eq!(film.look(&wall).0[0], 20);
+    assert!(wall.set(&[Some("Fallback")]));
+    let detail = film.drawn(&wall).extension.detail.as_ref().unwrap();
+    assert_eq!(wall.world.resource::<Assets<Image>>().get(detail).unwrap().data.as_ref().unwrap()[0], 40);
+    assert_eq!(film.look(&wall).0[0], 20);
+    wall.step();
+    assert_eq!(film.look(&wall).0[0], 10);
+}
+
+#[test]
+fn a_modifier_around_a_switch_draws_like_the_same_modifier_around_each_choice() {
+    let mut wall = Wall::with_setup("switch-framed/System", Setup::Framed);
+    let [direct, framed] = ["Wall", "FramedSwitch"].map(|name| Surface::new(&mut wall, name));
+    let mut last = None;
+    for choice in ["Paint", "Slide", "Haze", "Still"] {
+        assert!(wall.set(&[Some(choice)]));
+        let [alone, modified] = [choice.to_owned(), format!("Framed{choice}")].map(|name| Surface::new(&mut wall, &name).look(&wall));
+        assert_eq!(direct.look(&wall), alone, "{choice}");
+        assert_eq!(framed.look(&wall), modified, "{choice} inside the modifier");
+        assert_ne!(alone, modified);
+        assert_ne!(last.replace(modified.clone()), Some(modified));
+    }
+}
+
+#[test]
+fn a_shader_over_a_switch_keeps_its_own_reflection_mask_for_each_choice() {
+    let mut wall = Wall::with_setup("switch-glossy/System", Setup::Framed);
+    let glossy = Surface::new(&mut wall, "Glossy");
+    let mode = glossy.drawn(&wall).extension.layers.specular;
+    for (choice, byte) in [("Still", 30), ("Fallback", 40), ("Still", 30)] {
+        assert!(wall.set(&[Some(choice)]));
+        wall.shows(byte);
+        let (pixels, ..) = glossy.look(&wall);
+        assert_eq!(&pixels[..16], GLOSS.map(|alpha| [byte, byte, byte, alpha]).as_flattened(), "{choice}");
+        let extension = &glossy.drawn(&wall).extension;
+        assert_eq!(extension.layers.specular, mode);
+        let shine = wall.world.resource::<Assets<Image>>().get(extension.flat_specular.as_ref().unwrap()).unwrap();
+        assert_eq!(shine.data.as_ref().unwrap()[0], 30);
+    }
 }
 
 #[test]

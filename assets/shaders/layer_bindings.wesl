@@ -141,12 +141,14 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
     var out = color.rgb;
     if mapped {
         out = to_linear(mix(to_display(out), to_display(emissive.rgb), base_alpha));
+    } else if late_layers(in).detail.z == 4.0 {
+        out = to_linear(mix(to_display(out), to_display(pbr_input.material.base_color.rgb), emissive.a));
     } else if !multi_pass {
         out += emissive.rgb;
     }
 @if(VERTEX_UVS_A) {
     let detail_at = late_layers(in).detail;
-    if detail_at.x != 0.0 && detail_at.w == 0.0 {
+    if detail_at.w != 0.0 {
         let detail_uv = uv * detail_at.x;
 @if(BINDLESS)
         let index = indices(in);

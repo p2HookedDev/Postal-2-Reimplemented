@@ -1,7 +1,7 @@
 use super::*;
 use super::combiner::colour_textures;
-use crate::texture::{premultiply, replace_alpha, rgba_mips, stage_texels, texture_to_ui_image, ui_image};
-use p2_assets::{FrameBufferBlending, GlowLayer, TexelMap, sample_nearest};
+use crate::texture::{premultiply, replace_alpha, rgba_mips, stage_texels, texture_to_masked_ui_image, texture_to_ui_image, ui_image};
+use p2_assets::{FrameBufferBlending, GlowLayer, MaterialClass, TexelMap, sample_nearest};
 use p2_math::mul_byte_round;
 
 struct Frame {
@@ -91,21 +91,70 @@ impl GlowPass {
     }
 }
 
+fn additive(blend: FrameBufferBlending) -> bool {
+    matches!(blend, FrameBufferBlending::Translucent | FrameBufferBlending::Brighten)
+}
+
+fn composed(walk: &Walk, state: &RenderState) -> bool {
+    walk.combiner.is_some() || state.static_light_1x.is_some() || state.final_blend.is_some()
+}
+
+fn plain_ui(walk: &Walk, state: &RenderState) -> Option<(MaterialId, Option<TileStyle>)> {
+    let texture = walk.texture.filter(|_| !composed(walk, state) && state.color.is_none() && state.frame_blend() != FrameBufferBlending::Invisible)?;
+    Some((texture, additive(state.frame_blend()).then_some(TileStyle::Translucent)))
+}
+
+fn ui_bitmap(ParsedTexture { texture, palette }: &ParsedTexture, style: Option<TileStyle>) -> Option<Image> {
+    match style {
+        Some(TileStyle::Masked) => texture_to_masked_ui_image(texture, palette.as_deref()),
+        _ => texture_to_ui_image(texture, palette.as_deref(), style == Some(TileStyle::Translucent)),
+    }
+}
+
 impl Game {
     pub fn ui_texture(&mut self, id: PackageId, material: i32) -> Option<(Image, RenderState)> {
         let (walk, state) = self.resolve(id, material);
-        let walk = walk?;
+        Some((self.ui_frame(&walk?, &state)?, state))
+    }
+
+    /// A `style` needs a material that is itself a Texture.
+    pub fn ui_picture(&mut self, id: PackageId, material: i32, style: Option<TileStyle>) -> Option<(Picture, RenderState)> {
+        let (texture, style, wet, state) = if style.is_some() {
+            let root = self.export_of(id, material)?;
+            if !self.material_class(root)?.is_a(MaterialClass::Texture) {
+                return None;
+            }
+            let (source, state) = self.material_source(id, material)?;
+            (source.texture?, style, source.wet, state)
+        } else {
+            let (walk, state) = self.resolve(id, material);
+            let walk = walk?;
+            let Some((texture, style)) = plain_ui(&walk, &state) else {
+                return Some((Picture::still(self.ui_frame(&walk, &state)?), state));
+            };
+            (texture, style, walk.wet, state)
+        };
+        let parsed = self.texture_at(texture.0, texture.1)?;
+        let image = ui_bitmap(&parsed, style)?;
+        let flipbook = parsed.texture.animation.and_then(|rates| {
+            let class = self.material_class(wet.unwrap_or(texture))?;
+            if class == MaterialClass::MovieTexture || class.is_a(MaterialClass::FractalTexture) {
+                return None;
+            }
+            self.flipbook(texture, rates, &image, |parsed| ui_bitmap(parsed, style))
+        });
+        Some((Picture::new(image, flipbook), state))
+    }
+
+    fn ui_frame(&mut self, walk: &Walk, state: &RenderState) -> Option<Image> {
         let blend = state.frame_blend();
         if blend == FrameBufferBlending::Invisible {
             return None;
         }
-        let additive = matches!(blend, FrameBufferBlending::Translucent | FrameBufferBlending::Brighten);
-        let composed = walk.combiner.is_some() || state.static_light_1x.is_some() || state.final_blend.is_some();
-        if !composed && state.color.is_none() && let Some((id, export)) = walk.texture {
-            let parsed = self.texture_at(id, export)?;
-            return Some((texture_to_ui_image(&parsed.texture, parsed.palette.as_deref(), additive)?, state));
+        if let Some(((id, export), style)) = plain_ui(walk, state) {
+            return ui_bitmap(self.texture_at(id, export)?.as_ref(), style);
         }
-        let frame = self.colour_frame(&walk, &state)?;
+        let frame = self.colour_frame(walk, state)?;
         let clamp = frame.clamp();
         let Frame { size: [w, h], mut pixels, .. } = frame;
         let cutoff = state.alpha_ref.or((state.blending == Some(Blending::Masked)).then_some(127));
@@ -115,18 +164,18 @@ impl Game {
                 continue;
             }
             match blend {
-                _ if additive => pixel[3] = 0,
+                _ if additive(blend) => pixel[3] = 0,
                 FrameBufferBlending::Darken => {
                     let [r, g, b, _] = pixel.map(u16::from);
                     *pixel = [0, 0, 0, ((r + g + b + 1) / 3) as u8];
                 }
                 // This pass adds its colour whole, even where alpha is zero.
                 FrameBufferBlending::AlphaModulate => {}
-                FrameBufferBlending::Overwrite if composed => pixel[3] = 255,
+                FrameBufferBlending::Overwrite if composed(walk, state) => pixel[3] = 255,
                 _ => premultiply(pixel),
             }
         }
-        Some((ui_image(w, h, pixels, clamp), state))
+        Some(ui_image(w, h, pixels, clamp))
     }
 
     pub fn unlit_picture(&mut self, id: PackageId, material: i32) -> Option<UnlitPicture> {

@@ -21,6 +21,16 @@ fn a_minimum_rate_at_or_above_the_maximum_keeps_the_remainder() {
 }
 
 #[test]
+fn a_procedural_clock_can_owe_at_most_one_step_at_matching_rates() {
+    let mut clock = FlipbookClock::new(1, 30.0, 30.0);
+    assert!(!clock.tick(0.02));
+    assert!(clock.tick(0.02));
+    assert!(clock.tick(1.0));
+    assert!(clock.tick(0.0));
+    assert!(!clock.tick(0.0));
+}
+
+#[test]
 fn rates_are_clamped_and_an_unset_rate_is_fixed() {
     let mut slow = FlipbookClock::new(2, 0.0, 0.01);
     assert!(!slow.tick(9.9));

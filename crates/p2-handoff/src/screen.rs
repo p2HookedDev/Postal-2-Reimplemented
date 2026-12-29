@@ -37,6 +37,7 @@ pub struct Title {
     pub material: String,
     pub colour: [u8; 4],
     pub size: f32,
+    pub cinematics_ratio: Option<f32>,
     pub at: [f32; 2],
     pub style: Option<ERenderStyle>,
     pub alpha: f32,

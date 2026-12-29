@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 use bevy::asset::{AssetId, Assets, Handle};
 use bevy::ecs::prelude::{Commands, Resource};
 use bevy::image::Image;
-use p2_assets::MaterialClass;
+use p2_assets::{MaterialClass, RenderState};
 use p2_bevy_assets::TextureDecode;
-use p2_bevy_assets::library::{Game, ImageAnimation, Picture, SourceLayers, export_reference};
+use p2_bevy_assets::library::{Game, GlowSource, ImageAnimation, MaterialChoices, Picture, SourceLayers, SpecularMask, SwitchReads, TextureSource, export_reference};
 use p2_package::PackageId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -23,14 +23,30 @@ enum Choice {
     DefaultMaterial(PackageId),
 }
 
+struct Displayed {
+    choice: Choice,
+    reads: SwitchReads,
+    base: Option<(Export, Option<Export>)>,
+}
+
+// A layer-only change must leave a playing bitmap or water simulation in place.
+fn independent_base(source: TextureSource) -> Option<(Export, Option<Export>)> {
+    let masked = !source.diffuse_opacity && source.specular.is_some_and(|layer| matches!(layer.mask, SpecularMask::Texture(_)));
+    let baked = matches!(source.glow, Some(GlowSource::Baked(_) | GlowSource::Moving { .. }));
+    if masked || baked || source.opacity.is_some() || source.combine.is_some() || source.stages.is_some() {
+        return None;
+    }
+    Some((source.texture?, source.wet))
+}
+
 #[derive(Resource, Default)]
 pub struct MaterialSwitches {
     images: FxHashMap<Export, Vec<SwitchImage>>,
-    targets: FxHashMap<Choice, Option<SwitchTarget>>,
-    selected: FxHashMap<Export, Option<Export>>,
+    targets: FxHashMap<Choice, (SwitchReads, Option<SwitchTarget>)>,
+    selected: MaterialChoices,
     fallbacks: FxHashMap<Export, Option<Export>>,
     // A background model can finish with the saved choice after other copies have changed.
-    shown: FxHashMap<AssetId<Image>, Option<Choice>>,
+    shown: FxHashMap<AssetId<Image>, Option<Displayed>>,
     refresh: bool,
 }
 
@@ -54,6 +70,7 @@ impl Extend<((PackageId, usize), SwitchImage)> for MaterialSwitches {
 }
 
 struct SwitchTarget {
+    base: Option<(Export, Option<Export>)>,
     image: Image,
     animation: Option<ImageAnimation>,
     layer_animations: Vec<(AssetId<Image>, Option<ImageAnimation>)>,
@@ -80,29 +97,52 @@ pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images
         return;
     }
     let (mut switched, mut looks, mut animations) = (HashSet::new(), HashMap::new(), Vec::new());
-    for (&switch, surfaces) in surfaces {
-        let Some(drawn_choice) = followed(game, fallbacks, switch, |game, at| *selected.entry(at).or_insert_with(|| game.saved_switch_target(at.0, at.1))) else { continue };
+    for (&root, surfaces) in surfaces {
+        let direct = surfaces.first().is_some_and(|surface| surface.whole);
+        let choice = if direct {
+            let Some(choice) = followed(game, fallbacks, root, |game, at| *selected.entry(at).or_insert_with(|| game.saved_switch_target(at.0, at.1))) else { continue };
+            choice
+        } else {
+            Choice::Material(root)
+        };
         for surface in surfaces {
-            let shown = shown.entry(surface.image).or_insert_with(|| followed(game, fallbacks, switch, |game, at| game.saved_switch_target(at.0, at.1)));
-            if *shown == Some(drawn_choice) {
+            let shown = shown.entry(surface.image).or_insert_with(|| {
+                let initial = if direct { followed(game, fallbacks, root, |game, at| game.saved_switch_target(at.0, at.1))? } else { choice };
+                let (saved, reads) = game.with_material_choices(&mut MaterialChoices::default(), |game| initial.source(game));
+                Some(Displayed { choice: initial, reads, base: saved.and_then(|(source, _)| independent_base(source)) })
+            });
+            if shown.as_ref().is_some_and(|previous| previous.choice == choice && current(&previous.reads, selected)) {
                 continue;
             }
-            let target = targets.entry(drawn_choice).or_insert_with(|| switch_target(game, images, drawn_choice));
-            let Some(SwitchTarget { image, now, animation, layer_animations }) = target else { continue };
-            let Some(mut drawn) = images.get_mut(surface.image) else { continue };
-            *drawn = image.clone();
-            *shown = Some(drawn_choice);
-            switched.insert(surface.image);
+
+            let (reads, target) = match targets.entry(choice) {
+                std::collections::hash_map::Entry::Occupied(entry) if current(&entry.get().0, selected) => entry.into_mut(),
+                entry => {
+                    let (target, reads) = game.with_material_choices(selected, |game| switch_target(game, images, choice));
+                    if reads.cycle {
+                        continue;
+                    }
+                    entry.insert_entry((reads, target)).into_mut()
+                }
+            };
+            let Some(SwitchTarget { base, image, now, animation, layer_animations }) = target else { continue };
             let moving = animation.is_some();
-            animations.push((surface.image, animation.take()));
-            if surface.whole {
-                animations.append(layer_animations);
-                let was = MaterialImages { state: std::mem::replace(&mut surface.shown, now.state.clone()), ..MaterialImages::default() };
-                let (was, now) = (SectionView::textured(Handle::default(), Some(was)), SectionView::textured(Handle::default(), Some(now.clone())));
-                looks.insert(surface.image, SwitchedLook { was, now });
+            let keep = moving && base.is_some() && shown.as_ref().is_some_and(|held| held.choice == choice && held.base == *base);
+            if !keep {
+                let Some(mut drawn) = images.get_mut(surface.image) else { continue };
+                *drawn = image.clone();
+                animations.push((surface.image, animation.take()));
+            } else if !images.contains(surface.image) {
+                continue;
             }
+            *shown = Some(Displayed { choice, reads: reads.clone(), base: *base });
+            switched.insert(surface.image);
+            animations.append(layer_animations);
+            let was = MaterialImages { state: std::mem::replace(&mut surface.shown, now.state.clone()), ..MaterialImages::default() };
+            let (was, now) = (SectionView::textured(Handle::default(), Some(was)), SectionView::textured(Handle::default(), Some(now.clone())));
+            looks.insert(surface.image, SwitchedLook { was, now });
             if moving {
-                targets.remove(&drawn_choice);
+                targets.remove(&choice);
             }
         }
     }
@@ -165,17 +205,27 @@ pub(super) fn is_switch(game: &Game, package: PackageId, material: i32) -> bool 
     class.and_then(MaterialClass::from_name) == Some(MaterialClass::MaterialSwitch)
 }
 
+// The selection table only grows during a scene. An unreported input still has its saved value.
+fn current(reads: &SwitchReads, selected: &MaterialChoices) -> bool {
+    !reads.cycle && reads.inputs.iter().all(|(switch, input)| selected.get(switch).is_none_or(|choice| choice == input))
+}
+
+impl Choice {
+    fn source(self, game: &mut Game) -> Option<(TextureSource, RenderState)> {
+        match self {
+            Self::Material((package, export)) => game.material_source(package, export_reference(export)),
+            Self::Cleared((package, switch)) => game.cleared_switch_source(package, switch),
+            Self::DefaultMaterial(package) => game.material_source(package, 0),
+        }
+    }
+}
+
 fn switch_target(game: &mut Game, images: &mut Assets<Image>, choice: Choice) -> Option<SwitchTarget> {
-    let (source, state) = match choice {
-        Choice::Material((package, export)) => game.material_source(package, export_reference(export))?,
-        Choice::Cleared((package, switch)) => game.cleared_switch_source(package, switch)?,
-        Choice::DefaultMaterial(package) => game.material_source(package, 0)?,
-    };
+    let (source, state) = choice.source(game)?;
     let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep)?;
     let (mut image, animation) = picture.into_parts();
     // Force a full mip upload. WGPU still gives the allocated texture COPY_DST for later animation.
     image.texture_descriptor.usage.remove(bevy::render::render_resource::TextureUsages::COPY_DST);
-    let glow = glow.map(|glow| images.add(glow));
     let mut layer_animations = Vec::new();
     let mut add_layer = |picture: Picture, animated: &mut Vec<_>| {
         let (image, animation) = picture.into_parts();
@@ -197,13 +247,13 @@ fn switch_target(game: &mut Game, images: &mut Assets<Image>, choice: Choice) ->
     let now = MaterialImages {
         image: Handle::default(),
         stages,
-        glow,
+        glow: glow.map(&mut layer),
         detail: game.detail_image(source).map(&mut layer),
         specular: game.specular_layer(source).map(|(specular, params)| (layer(specular), params)),
         state,
         ..MaterialImages::default()
     };
-    Some(SwitchTarget { image, animation, layer_animations, now })
+    Some(SwitchTarget { base: independent_base(source), image, animation, layer_animations, now })
 }
 
 #[cfg(test)]

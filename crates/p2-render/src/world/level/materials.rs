@@ -87,7 +87,7 @@ fn entry_cell<K: Hash + Eq, V>(map: &Mutex<FxHashMap<K, Arc<OnceLock<V>>>>, key:
 impl MaterialCache {
     pub fn images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, package: PackageId, material: i32) -> Option<MaterialImages> {
         entry_cell(&self.cache, (package, material))
-            .get_or_init(|| {
+            .get_or_init(|| game.with_material_choices(&mut FxHashMap::default(), |game| {
                 let (mut source, mut state) = game.material_source(package, material)?;
                 if is_switch(game, package, material)
                     && let Some(switch) = game.export_of(package, material)
@@ -102,7 +102,7 @@ impl MaterialCache {
                     found.stages = found.stages.filter(|images| switch_stages(images, &state));
                 }
                 Some(MaterialImages { state, ..found })
-            })
+            }).0)
             .clone()
     }
 
@@ -164,7 +164,7 @@ impl MaterialCache {
                     }).clone()
                 }).map(Arc::new);
                 // Without the staged colour a black mask alone would dim the fallback picture.
-                let glow = glow.filter(|_| stages.is_some() || !matches!(source.glow, Some(GlowSource::StageMask(_)))).map(|glow| t.add_image(glow));
+                let glow = glow.filter(|_| stages.is_some() || !matches!(source.glow, Some(GlowSource::StageMask(_)))).map(|glow| t.add_picture(glow));
                 Some(MaterialImages { image: handle, glow, detail, specular, stages, skin: None, state: RenderState::default() })
             })
             .clone()
@@ -259,16 +259,14 @@ pub fn switched_images(game: &mut Game, materials: &MaterialCache) -> Vec<((Pack
         let (Some(switch), Some(Some(found))) = (source.switch, found.get()) else { continue };
         let image = found.image.id();
         let Some(&(package, material, state)) = user_of.get(&image) else { continue };
-        let whole = game.export_of(package, material) == Some(switch);
-        if whole || (source.wet.is_none() && source.combine.is_none() && source.opacity.is_none() && source.glow.is_none()) {
-            switched.push((switch, SwitchImage { image, whole, shown: state.clone() }));
-        }
+        let Some(root) = game.export_of(package, material) else { continue };
+        switched.push((root, SwitchImage { image, whole: root == switch, shown: state.clone() }));
     }
     switched
 }
 
 pub fn mark_restyled<'a>(models: &mut [ModelView], switches: impl Iterator<Item = &'a SwitchImage>) {
-    let restyled: FxHashSet<AssetId<Image>> = switches.filter(|switch| switch.whole).map(|switch| switch.image).collect();
+    let restyled: FxHashSet<AssetId<Image>> = switches.map(|switch| switch.image).collect();
     for section in models.iter_mut().flat_map(|model| &mut model.sections) {
         if section.texture.as_ref().is_some_and(|texture| restyled.contains(&texture.id())) {
             section.world_pass = WorldPassUse::CastOnly;

@@ -1,7 +1,6 @@
 use p2_assets::{Mip, WaterDrop, WetParams};
 
 const LEVEL: u8 = 0x80;
-const WET_STEPS_PER_SECOND: f32 = 30.0;
 
 pub(crate) fn sine_table() -> [u8; 256] {
     std::array::from_fn(|i| {
@@ -21,6 +20,12 @@ fn damp(sum: i32) -> u8 {
 }
 
 #[derive(Debug, Clone)]
+enum WaterOutput {
+    Slope(Box<[u8; 1024]>),
+    Height,
+}
+
+#[derive(Debug, Clone)]
 pub struct WaterSim {
     w: usize,
     h: usize,
@@ -28,7 +33,7 @@ pub struct WaterSim {
     /// Per row `y` of `h`: field A (`w` cells), then field B (`w` cells); 0x80 is flat.
     waves: Vec<u8>,
     displacement: Vec<u8>,
-    refraction: [u8; 1024],
+    output: WaterOutput,
     sine: [u8; 256],
     drops: Vec<WaterDrop>,
     parity: u8,
@@ -75,7 +80,15 @@ impl WaterSim {
         Self::with_render_table(width, height, params, std::array::from_fn(|i| ((i as f32 - 511.0) * amp * (1.0 / 512.0)) as i8 as u8))
     }
 
+    pub fn fluid(params: &WetParams, width: u32, height: u32) -> Option<Self> {
+        Self::with_output(width, height, params, WaterOutput::Height)
+    }
+
     pub(crate) fn with_render_table(width: u32, height: u32, params: &WetParams, render: [u8; 1024]) -> Option<Self> {
+        Self::with_output(width, height, params, WaterOutput::Slope(Box::new(render)))
+    }
+
+    fn with_output(width: u32, height: u32, params: &WetParams, output: WaterOutput) -> Option<Self> {
         if !drawable(width, height) {
             return None;
         }
@@ -86,7 +99,7 @@ impl WaterSim {
             u,
             waves: vec![LEVEL; u * v / 2],
             displacement: vec![0; u * v],
-            refraction: render,
+            output,
             sine: sine_table(),
             drops: params.drops.clone(),
             parity: 0,
@@ -150,15 +163,15 @@ impl WaterSim {
         for y in 0..h {
             for x in 0..w {
                 if even {
-                    let (g00, gm0) = (self.gradient(Step::Even, x, y), self.gradient(Step::Even, x - 1, y));
-                    let (g0m, gmm) = (self.gradient(Step::Even, x, y - 1), self.gradient(Step::Even, x - 1, y - 1));
+                    let (g00, gm0) = (self.pair(Step::Even, x, y), self.pair(Step::Even, x - 1, y));
+                    let (g0m, gmm) = (self.pair(Step::Even, x, y - 1), self.pair(Step::Even, x - 1, y - 1));
                     self.put(2 * x, 2 * y, 2 * g00);
                     self.put(2 * x - 1, 2 * y, g00 + gm0);
                     self.put(2 * x, 2 * y - 1, g00 + g0m);
                     self.put(2 * x - 1, 2 * y - 1, (g00 + gm0 + g0m + gmm) / 2);
                 } else {
-                    let (g00, gm0) = (self.gradient(Step::Odd, x, y), self.gradient(Step::Odd, x - 1, y));
-                    let (g01, gm1) = (self.gradient(Step::Odd, x, y + 1), self.gradient(Step::Odd, x - 1, y + 1));
+                    let (g00, gm0) = (self.pair(Step::Odd, x, y), self.pair(Step::Odd, x - 1, y));
+                    let (g01, gm1) = (self.pair(Step::Odd, x, y + 1), self.pair(Step::Odd, x - 1, y + 1));
                     self.put(2 * x + 1, 2 * y + 1, 2 * g01);
                     self.put(2 * x, 2 * y + 1, g01 + gm1);
                     self.put(2 * x + 1, 2 * y, g00 + g01);
@@ -168,17 +181,25 @@ impl WaterSim {
         }
     }
 
-    fn gradient(&self, step: Step, x: isize, y: isize) -> i32 {
-        match step {
-            Step::Even => i32::from(self.b(x, y)) - i32::from(self.b(x - 2, y)),
-            Step::Odd => i32::from(self.a(x + 1, y)) - i32::from(self.a(x - 1, y)),
+    fn pair(&self, step: Step, x: isize, y: isize) -> i32 {
+        let (right, left) = match step {
+            Step::Even => (self.b(x, y), self.b(x - 2, y)),
+            Step::Odd => (self.a(x + 1, y), self.a(x - 1, y)),
+        };
+        match self.output {
+            WaterOutput::Slope(_) => i32::from(right) - i32::from(left),
+            WaterOutput::Height => i32::from(right) + i32::from(left),
         }
     }
 
-    fn put(&mut self, x: isize, y: isize, gradient: i32) {
+    fn put(&mut self, x: isize, y: isize, value: i32) {
         let (u, v) = (self.u as isize, 2 * self.h as isize);
         let index = (y & (v - 1)) as usize * self.u + (x & (u - 1)) as usize;
-        self.displacement[index] = self.refraction[(gradient + 512).clamp(0, 1023) as usize];
+        self.displacement[index] = match &self.output {
+            WaterOutput::Slope(table) => table[(value + 512).clamp(0, 1023) as usize],
+            // The interpolated sum represents four samples. Round down only after interpolation.
+            WaterOutput::Height => (value / 4) as u8,
+        };
     }
 
     fn redraw_drops(&mut self) {
@@ -319,23 +340,6 @@ impl WetSim {
                 *out = source[(x + usize::from(shift)) & mask];
             }
         }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct WetClock {
-    pending: f32,
-}
-
-impl WetClock {
-    pub fn tick(&mut self, seconds: f32) -> bool {
-        let step = 1.0 / WET_STEPS_PER_SECOND;
-        self.pending = (self.pending + seconds).min(step * 2.0);
-        if self.pending < step {
-            return false;
-        }
-        self.pending -= step;
-        true
     }
 }
 

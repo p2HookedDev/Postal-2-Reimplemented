@@ -104,6 +104,33 @@ fn scalers_divide_each_axis_and_offset_in_material_texels() {
 }
 
 #[test]
+fn a_texture_matrix_carries_its_fourth_coordinate_through_a_scaler_to_the_next_matrix() {
+    let outer = UvModifier::Matrix { planes: [
+        [1.0, 0.0, 0.0, 2.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.25, -0.5, 1.0, 3.0],
+        [7.0, -3.0, 0.0, 1.0],
+    ] };
+    let inner = UvModifier::Matrix { planes: [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [1.0, -2.0, 0.0, 1.0],
+    ] };
+    let scaler = UvModifier::Scaler { scale: [2.0, 0.5], offset: [0.0; 2] };
+    let size = [64.0; 2];
+    assert!(!outer.changes_with_time());
+    assert_eq!(outer.matrix(0.0, size), [[1.0, 0.0, 0.25], [0.0, 1.0, -0.5], [0.0, 0.0, 1.0]]);
+    assert_eq!(uv_matrix(&[outer, scaler, inner], 0.0, size), [[2.5, 1.0, 3.125], [-4.0, 0.0, -7.0], [0.0, 0.0, 1.0]]);
+    let sample = |count| drawn(UvModifier::projected_rows(&[UvModifier::Projected { count }, outer], 0.0, size), [0.25, 0.5]);
+    assert_eq!(sample(TexCoordCount::Three), [0.5, 0.0]);
+    let [u, v] = sample(TexCoordCount::Four);
+    assert!((u - 0.125).abs() <= f32::EPSILON && v == 0.0);
+    let no_divisor = [UvModifier::Projected { count: TexCoordCount::Four }, scaler];
+    assert_eq!(drawn(UvModifier::projected_rows(&no_divisor, 0.0, size), [0.5, 0.5]), [0.25, 1.0]);
+}
+
+#[test]
 fn an_unprojected_chain_keeps_its_rows_and_no_divisor() {
     let modifiers = [UvModifier::Scaler { scale: [2.0, 3.0], offset: [0.25, 0.5] }];
     let [[a, b, c], [d, e, f], _] = uv_matrix(&modifiers, 0.0, [256.0; 2]);
@@ -174,12 +201,13 @@ fn the_package_walker_distinguishes_unsupported_and_runtime_only_classes() {
     let no_route = [
         Class::Material, Class::RenderedMaterial, Class::BitmapMaterial, Class::ConstantMaterial,
         Class::ShadowBitmapMaterial, Class::TerrainMaterial, Class::ParticleMaterial, Class::FractalTexture,
-        Class::WaterTexture, Class::FluidTexture,
+        Class::WaterTexture,
     ];
     for &class in Class::ALL {
         assert_eq!(walked_material_class(class.name()), !no_route.contains(&class), "{class:?}");
     }
     assert_eq!(Class::Cubemap.kind(), Some(MaterialKind::Cubemap));
     assert_eq!(Class::WetTexture.kind(), Some(MaterialKind::WetTexture));
-    assert_eq!(Class::TexMatrix.kind(), Some(MaterialKind::OtherTexModifier));
+    assert_eq!(Class::FluidTexture.kind(), Some(MaterialKind::Texture));
+    assert_eq!(Class::TexMatrix.kind(), Some(MaterialKind::TexMatrix));
 }

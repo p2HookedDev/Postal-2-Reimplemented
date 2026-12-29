@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use p2_package::{NAME_CLASS, NAME_CORE, NAME_NONE, NAME_PACKAGE, PACKAGE_TAG, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TagKind};
+use p2_package::{NAME_CLASS, NAME_CORE, NAME_NONE, NAME_PACKAGE, PACKAGE_TAG, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TAG_SIZE_IN_U16, TAG_SIZE_IN_U32, TagKind};
 use p2_package::flags::RF_PUBLIC;
 use p2_script::property_class_name;
 use p2_script::token::Token;
@@ -133,6 +133,8 @@ pub enum DefaultValue {
     Rotator([i32; 3]),
     /// Red, green, blue, alpha. The struct declares its members as B, G, R, A.
     Color([u8; 4]),
+    /// Tagged members. Readers expect untagged bytes for `Vector`, `Rotator` and `Color`, so those need their own variants.
+    Struct { name: &'static str, fields: Vec<(&'static str, Self)> },
 }
 
 enum Kind {
@@ -315,10 +317,14 @@ impl PackageBuilder {
 
     pub fn default_value(&mut self, class: i32, property: &str, value: DefaultValue) {
         let name = self.name(property);
+        let tag = self.tag(value);
+        self.exports[class as usize - 1].defaults.push((name, tag));
+    }
+
+    fn tag(&mut self, value: DefaultValue) -> Vec<u8> {
         let mut tag = Vec::new();
         match value {
             DefaultValue::Str(value) => {
-                const TAG_SIZE_IN_U32: u8 = 7;
                 let mut bytes = Vec::new();
                 fstring(&mut bytes, &value);
                 tag.push(TagKind::Str.info(TAG_SIZE_IN_U32));
@@ -352,8 +358,27 @@ impl PackageBuilder {
                 compact(&mut tag, self.name("Color") as i32);
                 tag.extend([b, g, r, a]);
             }
+            DefaultValue::Struct { name, fields } => {
+                let name = self.name(name);
+                let mut bytes = Vec::new();
+                for (field, value) in fields {
+                    compact(&mut bytes, self.name(field) as i32);
+                    bytes.extend(self.tag(value));
+                }
+                compact(&mut bytes, NONE);
+                let (code, width) = match (size_code(bytes.len()), bytes.len()) {
+                    (TAG_SIZE_IN_U8, 0..=0xff) => (TAG_SIZE_IN_U8, 1),
+                    (TAG_SIZE_IN_U8, 0x100..=0xffff) => (TAG_SIZE_IN_U16, 2),
+                    (TAG_SIZE_IN_U8, _) => (TAG_SIZE_IN_U32, 4),
+                    (fixed, _) => (fixed, 0),
+                };
+                tag.push(TagKind::Struct.info(code));
+                compact(&mut tag, name as i32);
+                tag.extend_from_slice(&(bytes.len() as u32).to_le_bytes()[..width]);
+                tag.extend(bytes);
+            }
         }
-        self.exports[class as usize - 1].defaults.push((name, tag));
+        tag
     }
 
     pub fn default_object_at(&mut self, owner: i32, property: &str, index: u8, value: i32) {

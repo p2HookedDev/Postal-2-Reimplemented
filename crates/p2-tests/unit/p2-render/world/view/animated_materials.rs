@@ -61,6 +61,15 @@ fn a_static_mesh_material_is_bound_to_its_row_once_and_then_only_its_row_moves()
 
 #[test]
 fn moving_reflection_stages_leave_the_base_and_the_cube_still() {
+    check_stage_rows(crate::world::shader_layers::StageRole::Specular);
+}
+
+#[test]
+fn the_diffuse_stage_leaves_the_opacity_and_gloss_coordinates_still() {
+    check_stage_rows(crate::world::shader_layers::StageRole::Diffuse);
+}
+
+fn check_stage_rows(role: crate::world::shader_layers::StageRole) {
     use crate::world::scene::MaterialImages;
     use crate::world::shader_layers::{STAGE_CUBE, StageCoords, StageImages, StageRole, StageSlot};
     use p2_assets::combiner::{Combine, Stage, StageProgram};
@@ -73,22 +82,27 @@ fn moving_reflection_stages_leave_the_base_and_the_cube_still() {
         alpha: Combine::PASS,
     };
     let pan = UvModifier::Panner { direction: [1.0, 0.0], rate: 1.0 };
-    let stages = vec![step(STAGE_CUBE, StageCoords::WorldEnvMap, Vec::new()), step(1, StageCoords::Inherited, vec![pan])];
-    let reflection = StageImages {
-        role: StageRole::Specular,
+    let (fixed, cube, branch) = match role {
+        StageRole::Specular => (step(STAGE_CUBE, StageCoords::WorldEnvMap, Vec::new()), Some(sky), Vec::new()),
+        StageRole::Diffuse => (step(1, StageCoords::Inherited, Vec::new()), None, vec![pan]),
+    };
+    let stages = vec![fixed, step(1, StageCoords::Inherited, vec![pan])];
+    let inputs = StageImages {
+        role,
         program: StageProgram { stages, factor: None },
         textures: vec![ripple],
-        cube: Some(sky),
+        cube,
         vertex_opacity: false,
         glow_mask: false,
     };
-    let found = MaterialImages { image: base.clone(), stages: Some(reflection.into()), ..Default::default() };
+    let state = p2_assets::RenderState { uv: branch, ..Default::default() };
+    let found = MaterialImages { image: base.clone(), stages: Some(inputs.into()), state, ..Default::default() };
     let section = SectionView::textured(Handle::default(), Some(found));
     let mut store = Assets::<LightmappedMaterial>::default();
     let id = store.add(LightmappedMaterial { base: StandardMaterial::default(), extension: BakedLight::new(&section.layers) }).id();
     let mut animated = AnimatedMaterials::default();
     animated.watch(MaterialId::Lightmapped(id), &section, Some(&base));
-    let [(_, moving @ Moving::Stages(_))] = animated.watched.as_slice() else { panic!("expected only reflection motion") };
+    let [(_, moving @ Moving::Stages(_))] = animated.watched.as_slice() else { panic!("expected only stage motion") };
     let mut texels = [[0.0; 4]; MOVING_TEXELS];
     for (time, advances) in [(0.25, true), (0.25, false), (0.5, true)] {
         let mut changed = false;

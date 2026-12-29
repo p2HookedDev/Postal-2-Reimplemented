@@ -9,6 +9,35 @@ fn staged(count: usize) -> Staged {
 }
 
 #[test]
+fn a_cached_detail_layer_takes_current_settings_when_it_is_bound() {
+    use crate::world::mesh_light::DynamicLit;
+    let mut section = Layers::new(Some(Handle::default()), 0.5, None, Vec::new(), false);
+    section.params.detail = Vec4::new(0.5, 2.0, 3.0, 1.0);
+    let quality = p2_bevy_assets::texture_quality();
+    let bound = DynamicLit::new(&section);
+    assert_eq!(bound.layers.detail, Vec4::new(0.5, quality.detail_mip_bias, 3.0, f32::from(u8::from(quality.detail_textures))));
+    assert_eq!(section.params.detail, Vec4::new(0.5, 2.0, 3.0, 1.0));
+}
+
+#[test]
+fn the_detail_binding_distinguishes_a_missing_image_from_zero_scale() {
+    use crate::world::mesh_light::DynamicLit;
+    let section = Layers::new(Some(Handle::default()), 0.0, None, Vec::new(), false);
+    let mut surface = DynamicLit::new(&section);
+    assert!(surface.detail.is_some());
+    assert_eq!((surface.layers.detail.x, surface.layers.detail.w), (0.0, 1.0));
+    let mut quality = p2_bevy_assets::TextureQuality::default();
+    for enabled in [false, true] {
+        quality.detail_textures = enabled;
+        surface.layers.set_detail_quality(quality);
+        assert_eq!((surface.layers.detail.x, surface.layers.detail.w), (0.0, f32::from(u8::from(enabled))));
+    }
+    let bare = surface.with_images(&Layers::default());
+    assert!(bare.detail.is_none());
+    assert_eq!(bare.layers.detail.w, 0.0);
+}
+
+#[test]
 fn a_shader_lights_at_1x_only_when_its_diffuse_fills_every_stage() {
     let lit = |flag: Option<bool>, count: usize| {
         let state = RenderState { static_light_1x: flag, ..RenderState::default() };
@@ -26,7 +55,7 @@ fn an_unmasked_self_lit_choice_skips_even_a_full_set_of_lighting_stages() {
     let layers = Layers::for_state(None, None, &state);
     assert_eq!(layers.params.lighting, LIGHT_UNLIT);
     assert_eq!(layers.with_stages(staged(MAX_STAGES)).params.lighting, LIGHT_UNLIT);
-    let masked = RenderState { unlit: false, glow_from_base: true, ..state };
+    let masked = RenderState { unlit: false, glow_from_base: Some(p2_assets::GlowMask::BaseAlpha), ..state };
     let layers = Layers::for_state(None, None, &masked);
     assert_eq!((layers.params.lighting, layers.params.detail.z), (0, 3.0));
 }
@@ -37,7 +66,7 @@ fn a_staged_reflection_leaves_vertex_alpha_diffuse_tint_and_glow_alone() {
     let state = RenderState {
         shader_opacity: true,
         static_light_1x: Some(true),
-        glow_from_base: true,
+        glow_from_base: Some(p2_assets::GlowMask::BaseAlpha),
         ..RenderState::default()
     };
     let params = SpecularParams { mode: SpecularMode::GlowAlpha, world: false, constant: 1.0, coords: SpecularCoords::BaseUv };

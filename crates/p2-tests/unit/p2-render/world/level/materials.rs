@@ -292,6 +292,120 @@ fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene()
 }
 
 #[test]
+fn a_spinning_blade_turns_its_colour_and_leaves_its_opacity_and_reflection_mask_still() {
+    use super::super::mesh_sections::static_section;
+    use super::super::mesh_sections::tests::mesh_with;
+    use crate::world::mesh_light::DynamicLit;
+    use crate::world::shader_layers::PassState;
+    use crate::world::view::{SceneLights, section_standard};
+    use bevy::material::AlphaMode;
+    use bevy::math::Vec4;
+    use p2_bevy_assets::library::{SpecularCoords, SpecularMode};
+    use p2_bevy_assets::static_mesh_to_meshes;
+    use p2_test_package::DefaultValue as Value;
+
+    const SIDE: u32 = 256;
+    const PIVOT: f32 = 127.0;
+    const TURNS_PER_SECOND: i32 = 6;
+    const QUARTER: f64 = 1.0 / 24.0;
+    const STEEL: [u8; 4] = [90, 90, 90, 60];
+    const SHINE: [u8; 4] = [20, 20, 20, 210];
+
+    let mut p = PackageBuilder::new("Saws");
+    let [texture, cube, shader, modifier] = ["Texture", "Cubemap", "Shader", "TexModifier"].map(|class| p.class(class, None));
+    let [rotator, env] = ["TexRotator", "TexEnvMap"].map(|class| p.class(class, Some(modifier)));
+    let rotation = p.struct_type("Rotator");
+    for angle in ["Pitch", "Yaw", "Roll"] {
+        p.int_property(rotation, angle, 0);
+    }
+    let faces = p.property(cube, "Faces", PropertyType::Object, 0);
+    p.array_dim(faces, 6);
+    for field in ["Diffuse", "Opacity", "Specular", "SpecularityMask"] {
+        p.property(shader, field, PropertyType::Object, 0);
+    }
+    for (class, field, kind) in [
+        (texture, "Format", PropertyType::Byte), (shader, "TwoSided", PropertyType::Bool), (modifier, "Material", PropertyType::Object),
+        (env, "EnvMapType", PropertyType::Byte), (rotator, "Rotation", PropertyType::Struct(rotation)), (rotator, "TexRotationType", PropertyType::Byte),
+        (modifier, "TexCoordSource", PropertyType::Byte), (rotator, "UOffset", PropertyType::Float), (rotator, "VOffset", PropertyType::Float),
+    ] {
+        p.property(class, field, kind, 0);
+    }
+    p.default_value(modifier, "TexCoordSource", Value::Byte(13));
+    p.default_value(env, "EnvMapType", Value::Byte(1));
+    let [steel, shine, sky] = [("Steel", SIDE, STEEL), ("Shine", SIDE, SHINE), ("Cloud", 1, [140; 4])].map(|(name, side, texel)| {
+        let picture = p.texture(texture, name, vec![([side; 2], texel.repeat((side * side) as usize))]);
+        p.default_value(picture, "Format", Value::Byte(5));
+        picture
+    });
+    let room = p.object(cube, "Room");
+    for face in 0..6 {
+        p.default_object_at(room, "Faces", face, sky);
+    }
+    let reflection = p.object(env, "Reflection");
+    p.default_value(reflection, "Material", Value::Object(room));
+    p.default_value(reflection, "TexCoordSource", Value::Byte(11));
+    let spin = p.object(rotator, "Spin");
+    for (field, value) in [
+        ("Material", Value::Object(steel)), ("Rotation", Value::Rotator([0, TURNS_PER_SECOND * 65536, 0])), ("TexRotationType", Value::Byte(1)),
+        ("UOffset", Value::Float(PIVOT)), ("VOffset", Value::Float(PIVOT)),
+    ] {
+        p.default_value(spin, field, value);
+    }
+    let blade = p.object(shader, "Blade");
+    for (field, input) in [("Diffuse", spin), ("Opacity", steel), ("Specular", reflection), ("SpecularityMask", shine)] {
+        p.default_value(blade, field, Value::Object(input));
+    }
+    p.default_value(blade, "TwoSided", Value::Bool(true));
+    let system = p.write_to_temp("render-spinning-blade/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().unwrap(), "System/Saws.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+
+    let found = MaterialCache::default().images(game, &mut assets, id, blade).unwrap();
+    let source = mesh_with(1);
+    let view = static_section(&mut static_mesh_to_meshes(&source).remove(0), &source, Some(found));
+    let staged = view.layers.diffuse_stages().expect("the colour and the opacity need separate coordinates");
+    let program = &staged.images.program;
+    let slots: Vec<_> = program.stages.iter().filter_map(|stage| stage.texture.as_ref()).collect();
+    let [opacity, color] = slots.as_slice() else { panic!("expected two inputs, found {slots:?}") };
+    assert_eq!((opacity.slot, color.slot, staged.images.textures.len()), (1, 1, 1));
+    for slot in [opacity, color] {
+        assert_eq!((slot.size, slot.coords), ([SIDE as f32; 2], StageCoords::Inherited));
+    }
+    assert_eq!(program.rgba(|slot| if slot.uv.is_empty() { [1, 2, 3, 64] } else { [200, 100, 50, 250] }), [200, 100, 50, 64]);
+
+    let still = (Vec4::X, Vec4::Y);
+    let turned = (Vec4::new(0.0, -1.0, 2.0 * PIVOT / SIDE as f32, 0.0), Vec4::X);
+    for (seconds, expected) in [(0.0, still), (QUARTER, turned)] {
+        assert_eq!(staged.rows(opacity, seconds), still, "opacity at {seconds}");
+        let (u, v) = staged.rows(color, seconds);
+        assert!(u.abs_diff_eq(expected.0, 1e-5) && v.abs_diff_eq(expected.1, 1e-5), "colour at {seconds}: {u} {v}");
+    }
+    assert!(staged.outer_uv.is_empty() && view.layers.secondary_uv.is_empty());
+
+    let base = view.layers.lit(section_standard(&view, SceneLights::Ignored));
+    assert_eq!((base.alpha_mode, base.base_color_texture), (AlphaMode::Premultiplied, None));
+    assert_eq!((base.double_sided, base.cull_mode), (true, None));
+    let DynamicLit { layers, stage_0, stage_1, stage_cube, specular, flat_specular, pass, .. } = DynamicLit::new(&view.layers);
+    assert_eq!(pass, PassState::default());
+    assert_eq!((layers.stage_count, layers.detail.z, layers.blend_cutoff), (2, 0.0, 0.0));
+    assert_eq!([layers.specular.x, layers.specular.y, layers.specular.w], [f32::from(SpecularMode::GlowAlpha as u8), 0.0, f32::from(SpecularCoords::Cube as u8)]);
+    assert!(layers.stages[..2].iter().all(|stage| (stage.ops.z, stage.ops.w) == (1, 0)));
+    assert!(stage_1.is_none() && stage_cube.is_none() && flat_specular.is_none());
+
+    let picture = |image: Option<Handle<Image>>| {
+        let image = image.expect("a bound image");
+        let (_, picture) = assets.images.iter().find(|(handle, _)| *handle == image).unwrap();
+        let size = picture.texture_descriptor.size;
+        ([size.width, size.height, size.depth_or_array_layers], picture.data.as_ref().unwrap()[..4].to_vec())
+    };
+    assert_eq!(picture(stage_0), ([SIDE, SIDE, 1], STEEL.to_vec()));
+    assert_eq!(picture(base.emissive_texture), ([SIDE, SIDE, 1], vec![0, 0, 0, SHINE[3]]));
+    assert_eq!(picture(specular), ([1, 1, 6], vec![140; 4]));
+}
+
+#[test]
 fn the_last_color_modifier_keeps_earlier_flags_and_tints_the_constant_once() {
     use p2_test_package::DefaultValue;
 

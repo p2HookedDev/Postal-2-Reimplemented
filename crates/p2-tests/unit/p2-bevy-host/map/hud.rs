@@ -74,6 +74,65 @@ fn tiles_divide_by_the_declared_material_size_and_font_sheets_by_their_texels() 
 }
 
 #[test]
+fn canvas_materials_keep_the_pan_and_oscillation_on_preload_and_first_read() {
+    const PATH: &str = "Overlay.Fuzz";
+    let mut p = PackageBuilder::new("Overlay");
+    let [texture, oscillator, panner] = ["Texture", "TexOscillator", "TexPanner"].map(|class| p.class(class, None));
+    p.property(texture, "Format", PropertyType::Byte, 0);
+    p.property(texture, "bAlphaTexture", PropertyType::Bool, 0);
+    p.property(texture, "AnimNext", PropertyType::Object, 0);
+    p.property(texture, "MaxFrameRate", PropertyType::Float, 0);
+    let [tile, second, third, fourth] = [("Stripes", 128), ("Lines", 192), ("Dots", 0), ("Grid", 255)].map(|(name, value)| {
+        let frame = p.texture(texture, name, vec![([2, 1], vec![value; 8])]);
+        p.default_value(frame, "Format", DefaultValue::Byte(5));
+        p.default_value(frame, "bAlphaTexture", DefaultValue::Bool(true));
+        frame
+    });
+    for (frame, next) in [(tile, second), (second, third), (third, fourth), (fourth, tile)] {
+        p.default_value(frame, "AnimNext", DefaultValue::Object(next));
+        p.default_value(frame, "MaxFrameRate", DefaultValue::Float(15.0));
+    }
+    for class in [oscillator, panner] {
+        p.property(class, "Material", PropertyType::Object, 0);
+        p.property(class, "TexCoordSource", PropertyType::Byte, 0);
+        p.default_value(class, "TexCoordSource", DefaultValue::Byte(13));
+    }
+    let wave = p.object(oscillator, "Wave");
+    p.default_value(wave, "Material", DefaultValue::Object(tile));
+    for (field, value) in [("VOscillationRate", 0.8), ("VOscillationAmplitude", 0.05)] {
+        p.property(oscillator, field, PropertyType::Float, 0);
+        p.default_value(wave, field, DefaultValue::Float(value));
+    }
+    p.property(panner, "PanRate", PropertyType::Float, 0);
+    let fuzz = p.object(panner, "Fuzz");
+    p.default_value(fuzz, "Material", DefaultValue::Object(wave));
+    p.default_value(fuzz, "PanRate", DefaultValue::Float(0.45));
+    let (mut session, _) = session_of(&p, "host-hud-pan-over-oscillator", "System/Overlay.u");
+    let mut images = Assets::<Image>::default();
+    let game = open_game(&mut session.library, session.map_system.as_deref()).unwrap();
+    let wanted = HudWanted { fonts: Vec::new(), materials: vec![PATH.to_owned()] };
+    let preloaded = wanted.read(game, |image| images.add(image));
+    assert!(preloaded.textures.contains_key(PATH));
+    for assets in [preloaded, HudAssets::default()] {
+        let mut hud = Hud { hud_assets: assets, first_reads_left: std::time::Duration::MAX, ..Hud::default() };
+        let tile = LibraryReads { session: &mut session, hud: &mut hud }.texture(PATH, &mut images).unwrap().unwrap();
+        assert_eq!(tile.pass, Some(p2_assets::FrameBufferBlending::AlphaBlend));
+        assert_eq!(tile.uv.len(), 2);
+        let mut clock = tile.animation.expect("the Canvas keeps the four-frame overlay");
+        let mut data = images.get(&tile.image).unwrap().data.clone().unwrap();
+        assert_eq!(data, [64, 64, 64, 128].repeat(2));
+        for expected in [[145, 145, 145, 192], [0; 4], [255; 4], [64, 64, 64, 128]] {
+            assert!(!clock.tick(0.06, 0.0));
+            assert!(clock.tick(0.01, 0.0));
+            clock.write(&mut data);
+            assert_eq!(data, expected.repeat(2));
+        }
+        let rows = p2_assets::uv_matrix(&tile.uv, 0.3125, tile.texels.into());
+        assert!((rows[0][2] - 0.140625).abs() < 1e-6 && (rows[1][2] - 0.05).abs() < 1e-6, "{rows:?}");
+    }
+}
+
+#[test]
 fn only_a_texture_takes_a_canvas_style_and_its_views_leave_the_preloaded_tile() {
     use p2_assets::FrameBufferBlending;
     use std::time::Duration;
@@ -111,7 +170,7 @@ fn only_a_texture_takes_a_canvas_style_and_its_views_leave_the_preloaded_tile() 
         let ahead = assets.textures.len();
         let mut hud = Hud { hud_assets: assets, ..Hud::default() };
         let mut reads = LibraryReads { session: &mut session, hud: &mut hud };
-        assert!(reads.styled_texture(ICON, TileStyle::Masked, &mut images).is_none(), "no time left to read");
+        assert!(reads.styled_texture(ICON, TileStyle::Masked).is_none(), "no time left to read");
 
         reads.hud.first_reads_left = Duration::MAX;
         for path in [ICON, WATER] {
@@ -119,12 +178,12 @@ fn only_a_texture_takes_a_canvas_style_and_its_views_leave_the_preloaded_tile() 
                 (TileStyle::Masked, [[0; 4], [0; 4], [30, 60, 120, 255], [30, 60, 120, 255]]),
                 (TileStyle::Translucent, [[30, 60, 120, 0]; 4]),
             ] {
-                let image = reads.styled_texture(path, style, &mut images).unwrap().unwrap();
-                assert_eq!(images.get(&image).unwrap().data.as_deref(), Some(texels.as_flattened()), "{path} {style:?}");
+                let picture = reads.styled_texture(path, style).unwrap().unwrap();
+                assert_eq!(picture.image().data.as_deref(), Some(texels.as_flattened()), "{path} {style:?}");
             }
         }
         for path in [LIT, SKY, "Badges.Missing"] {
-            assert_eq!(reads.styled_texture(path, TileStyle::Masked, &mut images), Some(None), "{path}");
+            assert!(matches!(reads.styled_texture(path, TileStyle::Masked), Some(None)), "{path}");
         }
         assert!(reads.hud.first_reads_left < Duration::MAX);
         assert_eq!(reads.hud.hud_assets.textures.len(), ahead);

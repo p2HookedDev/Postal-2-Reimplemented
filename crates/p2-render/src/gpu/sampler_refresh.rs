@@ -90,17 +90,25 @@ fn refresh_samplers(world: &mut World, mut shown: Local<TextureQuality>) {
     let previous = std::mem::replace(&mut *shown, quality);
     let rebind = !quality.same_sampling(&previous) && change_sampling(world, quality);
     if rebind {
-        prepare_again::<StandardMaterial>(world, |_| {});
-        prepare_again::<TerrainMaterial>(world, |_| {});
-        prepare_again::<ParticleMaterial>(world, |_| {});
+        prepare_again::<StandardMaterial>(world, |_| true, |_| {});
+        prepare_again::<TerrainMaterial>(world, |_| true, |_| {});
+        prepare_again::<ParticleMaterial>(world, |_| true, |_| {});
     }
-    if rebind || quality.detail_textures != previous.detail_textures {
-        let off = f32::from(u8::from(!quality.detail_textures));
-        prepare_again::<MeshLitMaterial>(world, |material| material.extension.layers.detail.w = off);
-        prepare_again::<LightmappedMaterial>(world, |material| material.extension.layers.detail.w = off);
-        prepare_again::<ActorLitMaterial>(world, |material| material.extension.layers.detail.w = off);
-        prepare_again::<BlendedMaterial>(world, |material| material.extension.layers.detail.w = off);
-        prepare_again::<TerrainLayerMaterial>(world, |material| material.extension.layers.detail.w = off);
+    if rebind || quality.detail_textures != previous.detail_textures || quality.detail_mip_bias != previous.detail_mip_bias {
+        macro_rules! refresh_layers {
+            ($material:ty) => {
+                prepare_again::<$material>(world, |m| rebind || m.extension.detail.is_some(), |m| {
+                    if m.extension.detail.is_some() {
+                        m.extension.layers.set_detail_quality(quality);
+                    }
+                });
+            };
+        }
+        refresh_layers!(MeshLitMaterial);
+        refresh_layers!(LightmappedMaterial);
+        refresh_layers!(ActorLitMaterial);
+        refresh_layers!(BlendedMaterial);
+        refresh_layers!(TerrainLayerMaterial);
     }
 }
 
@@ -147,9 +155,9 @@ fn reset_lightmap_bindings(world: &mut World) {
     world.run_system_once(init_render_lightmaps).expect("render device and adapter are initialized");
 }
 
-fn prepare_again<M: Asset>(world: &mut World, change: impl Fn(&mut M)) {
+fn prepare_again<M: Asset>(world: &mut World, affected: impl Fn(&M) -> bool, change: impl Fn(&mut M)) {
     let Some(mut store) = world.get_resource_mut::<Assets<M>>() else { return };
-    let ids: Vec<_> = store.ids().collect();
+    let ids: Vec<_> = store.iter().filter_map(|(id, material)| affected(material).then_some(id)).collect();
     for id in ids {
         if let Some(material) = store.get_mut(id) {
             change(material.into_inner());

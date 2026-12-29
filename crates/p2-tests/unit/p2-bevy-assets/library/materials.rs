@@ -265,6 +265,54 @@ fn drawn(game: &mut Game, id: PackageId, material: i32) -> ([u8; 2], TextureSour
 }
 
 #[test]
+fn tex_matrix_reads_the_planes_and_preserves_the_base_bitmap() {
+    let mut p = Paint::new("Paint");
+    let base = p.texture("Tile", BASE);
+    let class = p.mover("TexMatrix");
+    p.package.property(class, "TexCoordCount", PropertyType::Byte, 0);
+    let [vector, matrix] = ["Vector", "Matrix"].map(|name| p.package.struct_type(name));
+    let plane = p.package.derived_struct("Plane", vector);
+    let axes = ["X", "Y", "Z", "W"];
+    let rows = ["XPlane", "YPlane", "ZPlane", "WPlane"];
+    for (axis, owner) in axes.into_iter().zip([vector, vector, vector, plane]) {
+        p.package.property(owner, axis, PropertyType::Float, 0);
+    }
+    for row in rows {
+        p.package.property(matrix, row, PropertyType::Struct(plane), 0);
+    }
+    p.package.property(class, "Matrix", PropertyType::Struct(matrix), 0);
+    let [absent, empty, bad] = std::array::from_fn(|_| p.moved(class, base, []));
+    let mapped = p.object(class, "Glass", [("Material", base)]);
+    p.package.default_value(mapped, "TexCoordSource", DefaultValue::Byte(1));
+    p.package.default_value(mapped, "TexCoordCount", DefaultValue::Byte(2));
+    p.package.default_value(mapped, "TexCoordProjected", DefaultValue::Bool(true));
+    let transform = |planes: [[f32; 4]; 4]| {
+        let fields = rows.into_iter().zip(planes).map(|(row, values)| {
+            let fields = axes.into_iter().zip(values.map(DefaultValue::Float)).collect();
+            (row, DefaultValue::Struct { name: "Plane", fields })
+        }).collect();
+        DefaultValue::Struct { name: "Matrix", fields }
+    };
+    p.package.default_value(empty, "Matrix", DefaultValue::Struct { name: "Matrix", fields: vec![] });
+    p.package.default_value(bad, "Matrix", transform([[f32::NAN; 4]; 4]));
+    p.package.default_value(mapped, "Matrix", transform([
+        [2.0, -0.5, 0.0, 0.25],
+        [0.0, 3.0, 0.0, -1.0],
+        [-0.5, 0.25, 1.0, 2.0],
+        [4.0, 5.0, 0.0, 1.0],
+    ]));
+    let (mut game, id) = open("tagged-texture-matrix", &[&p]);
+    let (alphas, source, state) = drawn(&mut game, id, mapped);
+    assert_eq!((alphas, source.texture, state.uv_stream), (BASE, Some((id, export_index(base).unwrap())), Some(1)));
+    assert_eq!(UvModifier::projected_rows(&state.uv, 1.0, [2.0, 1.0]), [[1.0, 0.0, -0.25, 0.125], [-0.25, 1.5, 0.125, -0.5]]);
+    for material in [absent, bad] {
+        assert!(game.material_source(id, material).unwrap().1.uv.is_empty());
+    }
+    let (_, zero) = game.material_source(id, empty).unwrap();
+    assert_eq!(p2_assets::uv_matrix(&zero.uv, 0.0, [2.0, 1.0]), [[0.0; 3]; 3]);
+}
+
+#[test]
 fn the_innermost_opacity_modifier_replaces_the_opacity_of_a_shader_only() {
     let mut p = Paint::new("Paint");
     let [base, own, first, second] = [BASE, OWN, FIRST, SECOND].map(|alphas| p.texture("Drawn", alphas));
@@ -847,10 +895,164 @@ fn wet_opacity_inputs_keep_their_own_ripples_and_coordinates() {
         }
         let alpha = |v: &[u8]| v.as_chunks::<4>().0.iter().map(|p| p[3]).collect::<Vec<_>>();
         assert_eq!(alpha(&first) != alpha(&next), own);
-        if own {
-            assert_eq!(game.specular_layer(source).unwrap().1.mode, SpecularMode::GlowAlpha);
-            let shine = layers.glow.unwrap().data.unwrap();
-            assert_eq!([shine[3], shine[7]], OWN);
+        assert_eq!(source.stages, (!own).then_some(at(surface)));
+        assert_eq!(game.specular_layer(source).unwrap().1.mode, SpecularMode::GlowAlpha);
+        let shine = layers.glow.unwrap().into_first_frame().data.unwrap();
+        assert_eq!([shine[3], shine[7]], OWN);
+        if !own {
+            let program = game.combiner_program(at(surface)).unwrap();
+            let feeds: Vec<_> = program.stages.into_iter().filter_map(|s| Some(s.texture?.picture)).collect();
+            assert_eq!(feeds.len(), 2);
+            let [opacity, diffuse] = [feeds[0], feeds[1]];
+            assert_eq!([opacity.texture, diffuse.texture], [at(texels); 2]);
+            assert_eq!([opacity.wet, diffuse.wet], [None, Some(at(water))]);
+            assert!(game.stage_image(opacity).unwrap().into_parts().1.is_none());
+            let (image, clock) = game.stage_image(diffuse).unwrap().into_parts();
+            let mut clock = clock.unwrap();
+            let pixels = image.data.unwrap();
+            let mut changed = pixels.clone();
+            assert!(clock.tick(0.04, 0.04));
+            clock.write(&mut changed);
+            assert_ne!(pixels, changed);
+        }
+    }
+}
+
+#[test]
+fn a_baked_wet_combiner_never_receives_uncombined_texels_from_its_input() {
+    let mut p = Paint::new("Lagoon");
+    let (water, _) = p.ripples();
+    let other = p.texture("Sand", OWN);
+    let mix = p.sum([water, other], AlphaOperation::Material1);
+    let (mut game, id) = open("wet-combined-picture", &[&p]);
+    let (source, _) = game.material_source(id, mix).unwrap();
+    assert!(source.combine.is_some());
+    let baked = game.source_layers(source, TextureDecode::Keep).unwrap().picture;
+    assert!(baked.into_parts().1.is_none());
+    let program = game.combiner_program(source.stages.unwrap()).unwrap();
+    let input = program.stages.into_iter().filter_map(|s| s.texture).find(|s| s.picture.wet.is_some()).unwrap();
+    assert!(game.stage_image(input.picture).unwrap().into_parts().1.is_some());
+}
+
+fn rippling(folder: &str, [slowest, fastest]: [f32; 2], prime: u8) -> [(Vec<u8>, ImageAnimation); 2] {
+    let mut p = Paint::new("Water");
+    let (water, _) = p.ripples();
+    for (field, kind, value) in [
+        ("MinFrameRate", PropertyType::Float, DefaultValue::Float(slowest)),
+        ("MaxFrameRate", PropertyType::Float, DefaultValue::Float(fastest)),
+        ("PrimeCount", PropertyType::Byte, DefaultValue::Byte(prime)),
+    ] {
+        p.package.property(p.texture, field, kind, 0);
+        p.package.default_value(water, field, value);
+    }
+    let (mut game, id) = open(folder, &[&p]);
+    let (source, _) = game.material_source(id, water).unwrap();
+    assert_eq!(source.wet, Some((id, export_index(water).unwrap())));
+    animated_paths(&mut game, source)
+}
+
+fn animated_paths(game: &mut Game, source: TextureSource) -> [(Vec<u8>, ImageAnimation); 2] {
+    let stage = StagePicture { texture: source.texture.unwrap(), cube: false, wet: source.wet };
+    let layers = game.source_layers(source, TextureDecode::Keep).unwrap();
+    [layers.picture, game.stage_image(stage).unwrap()].map(|picture| {
+        let (image, clock) = picture.into_parts();
+        (image.data.unwrap(), clock.unwrap())
+    })
+}
+
+#[test]
+fn a_primed_wet_texture_first_shows_the_steps_it_has_already_run() {
+    const PRIME: u8 = 64;
+    let rates = [0.0, 30.0];
+    let still = rippling("wet-unprimed", rates, 0);
+    let primed = rippling("wet-primed", rates, PRIME);
+    for ((mut expected, mut slow), (mut shown, mut ahead)) in still.into_iter().zip(primed) {
+        let source = expected.clone();
+        for _ in 0..PRIME {
+            assert!(slow.tick(0.04, 0.04));
+        }
+        slow.write(&mut expected);
+        assert_ne!(expected, source);
+        assert_eq!(shown, expected);
+        assert!(slow.tick(0.04, 0.04) && ahead.tick(0.04, 0.04));
+        slow.write(&mut expected);
+        let first = shown.clone();
+        ahead.write(&mut shown);
+        assert_ne!(shown, first);
+        assert_eq!(shown, expected);
+    }
+}
+
+#[test]
+fn a_wet_texture_steps_at_its_own_frame_rates() {
+    let cases: [(&str, [f32; 2], &[(f32, bool)]); 3] = [
+        ("wet-slow", [0.0, 10.0], &[(0.06, false), (0.06, true), (0.09, false), (0.02, true)]),
+        ("wet-fast", [0.0, 60.0], &[(0.01, false), (0.01, true), (0.02, true)]),
+        ("wet-late", [5.0, 10.0], &[(0.35, true), (0.0, true), (0.0, false)]),
+    ];
+    for (folder, rates, ticks) in cases {
+        for (mut shown, mut clock) in rippling(folder, rates, 0) {
+            for &(delta, due) in ticks {
+                let before = shown.clone();
+                assert_eq!(clock.tick(delta, f64::from(delta)), due, "{folder} after {delta}");
+                clock.write(&mut shown);
+                assert_eq!(shown != before, due, "{folder} after {delta}");
+            }
+        }
+    }
+}
+
+fn pool(class: &str, drops: i32, prime: u8) -> [(Vec<u8>, ImageAnimation); 2] {
+    let mut p = Paint::new("Water");
+    let palettes = p.package.class("Palette", None);
+    let water = p.package.class(class, Some(p.texture));
+    p.package.property(p.texture, "Palette", PropertyType::Object, 0);
+    p.package.property(p.texture, "PrimeCount", PropertyType::Byte, 0);
+    p.package.int_property(water, "NumDrops", 0);
+    let palette = p.package.palette(palettes, "Ramp", (0..=255).map(|i| [i, 255 - i, 37, 255]).collect());
+    let surface = p.package.texture(water, "Surface", vec![([8, 8], (0..64).collect())]);
+    p.package.default_value(surface, "Palette", DefaultValue::Object(palette));
+    p.package.default_value(surface, "PrimeCount", DefaultValue::Byte(prime));
+    p.package.default_int(surface, "NumDrops", drops);
+    let (mut game, id) = open(&format!("{class}-{drops}-{prime}"), &[&p]);
+    let (source, _) = game.material_source(id, surface).unwrap();
+    assert_eq!((source.texture, source.wet), (Some((id, export_index(surface).unwrap())), None));
+    animated_paths(&mut game, source)
+}
+
+fn levels(pixels: &[u8]) -> Vec<u8> {
+    pixels.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| {
+        assert_eq!([g, b, a], [255 - r, 37, 255]);
+        r
+    }).collect()
+}
+
+#[test]
+fn flat_fluid_draws_the_middle_level_and_a_wave_draws_the_first_colour() {
+    for (class, flat) in [("FluidTexture", 128u8), ("WaveTexture", 0)] {
+        for (mut shown, mut clock) in pool(class, 0, 0) {
+            assert_eq!(levels(&shown), (0..64).collect::<Vec<u8>>(), "{class}");
+            assert!(clock.tick(0.04, 0.04));
+            clock.write(&mut shown);
+            assert_eq!(levels(&shown), [flat; 64], "{class}");
+        }
+    }
+}
+
+#[test]
+fn a_drop_moves_the_fluid_levels_but_leaves_a_wave_on_the_first_colour() {
+    for (class, visible) in [("FluidTexture", true), ("WaveTexture", false)] {
+        for ((mut expected, mut slow), (mut shown, mut ahead)) in pool(class, 1, 0).into_iter().zip(pool(class, 1, 1)) {
+            assert!(slow.tick(0.04, 0.04));
+            slow.write(&mut expected);
+            assert_eq!(shown, expected, "{class}");
+            let first = levels(&shown);
+            assert_eq!(first.iter().any(|&level| level != first[0]), visible, "{class}");
+            assert!(ahead.tick(0.04, 0.04));
+            ahead.write(&mut shown);
+            let next = levels(&shown);
+            assert_eq!(next != first, visible, "{class}");
+            assert!(visible || next == [0u8; 64]);
         }
     }
 }
@@ -991,7 +1193,7 @@ fn a_reflection_that_mixes_water_and_a_cube_keeps_both_and_its_masks() {
         let (image, clock) = picture.into_parts();
         assert!(clock.is_none());
         assert_eq!(image.data.unwrap()[..3], WATER);
-        let glow = game.source_layers(source, TextureDecode::Keep).unwrap().glow.map(|glow| glow.data.unwrap());
+        let glow = game.source_layers(source, TextureDecode::Keep).unwrap().glow.map(|glow| glow.into_first_frame().data.unwrap());
         assert_eq!(glow.map(|glow| [glow[3], glow[7]]), (mode == SpecularMode::GlowAlpha).then_some(OWN));
 
         let program = game.combiner_program(at(mix)).unwrap();
@@ -1122,7 +1324,7 @@ fn the_reflection_mask_cannot_replace_the_diffuse_opacity() {
     assert!(state.shader_opacity && state.opacity.is_none());
     assert_eq!(state.blending, Some(Blending::Alpha));
     assert_eq!(game.specular_layer(source).unwrap().1.mode, SpecularMode::GlowAlpha);
-    let shine = game.source_layers(source, TextureDecode::Keep).unwrap().glow.unwrap();
+    let shine = game.source_layers(source, TextureDecode::Keep).unwrap().glow.unwrap().into_first_frame();
     assert_eq!((shine.width(), shine.height()), (1, 1));
     assert_eq!(shine.data.unwrap(), [0, 0, 0, 81]);
 
@@ -1162,16 +1364,16 @@ fn shared_opacity_preserves_animated_glass_and_an_unscaled_base_below_glow() {
     clock.write(&mut pixels);
     assert_eq!([pixels[3], pixels[7]], SECOND);
     assert_eq!(screen.specular.unwrap().1.mode, SpecularMode::GlowAlpha);
-    assert_eq!(&screen.glow.unwrap().data.unwrap()[..8], [0, 0, 0, 0, 0, 0, 0, 255]);
+    assert_eq!(&screen.glow.unwrap().into_first_frame().data.unwrap()[..8], [0, 0, 0, 0, 0, 0, 0, 255]);
 
     let lamp = game.material_texture(id, lamp, TextureDecode::Keep).unwrap();
     assert_eq!(&lamp.picture.into_first_frame().data.unwrap()[..8], [9, 9, 9, BASE[0], 9, 9, 9, BASE[1]]);
-    assert_eq!(&lamp.glow.unwrap().data.unwrap()[..8], [0, 0, 0, 0, 81, 72, 12, 255]);
+    assert_eq!(&lamp.glow.unwrap().into_first_frame().data.unwrap()[..8], [0, 0, 0, 0, 81, 72, 12, 255]);
 
     let both = game.material_texture(id, both, TextureDecode::Keep).unwrap();
     let pixels = both.picture.into_first_frame().data.unwrap();
     assert_eq!([pixels[3], pixels[7]], SECOND);
-    assert_eq!(&both.glow.unwrap().data.unwrap()[..8], [0, 0, 0, 0, 81, 72, 12, 255]);
+    assert_eq!(&both.glow.unwrap().into_first_frame().data.unwrap()[..8], [0, 0, 0, 0, 81, 72, 12, 255]);
     assert!(both.specular.is_none());
 }
 
@@ -1194,7 +1396,7 @@ fn a_repeated_glass_bitmap_leaves_the_emissive_alpha_for_reflections() {
     let texture = game.material_texture(id, tube, TextureDecode::Keep).unwrap();
     assert_eq!(texture.specular.unwrap().1.mode, SpecularMode::GlowAlpha);
     assert_eq!(&texture.picture.into_first_frame().data.unwrap()[..8], [19, 105, 167, 127, 21, 0, 94, 0]);
-    assert_eq!(&texture.glow.unwrap().data.unwrap()[..8], [0, 0, 0, SECOND[0], 0, 0, 0, SECOND[1]]);
+    assert_eq!(&texture.glow.unwrap().into_first_frame().data.unwrap()[..8], [0, 0, 0, SECOND[0], 0, 0, 0, SECOND[1]]);
     assert!(game.material_texture(id, plain, TextureDecode::Keep).unwrap().glow.is_none());
     assert!(game.material_texture(id, opaque, TextureDecode::Keep).unwrap().glow.is_some());
 }
@@ -1229,7 +1431,7 @@ fn a_combined_shader_keeps_the_tint_opacity_and_separate_reflection_mask() {
         assert_eq!((params.mode, params.coords, params.world), (SpecularMode::GlowAlpha, SpecularCoords::Cube, true));
         let faces = image.into_first_frame().data.unwrap();
         assert_eq!(faces, (100..106).flat_map(|a| [67, 151, 0, a]).collect::<Vec<_>>());
-        let glow = game.source_layers(source, TextureDecode::Keep).unwrap().glow.unwrap().data.unwrap();
+        let glow = game.source_layers(source, TextureDecode::Keep).unwrap().glow.unwrap().into_first_frame().data.unwrap();
         assert_eq!([glow[3], glow[7]], SECOND);
     }
 }
@@ -1318,7 +1520,7 @@ fn a_glow_with_the_staged_colour_keeps_its_mask_apart_from_the_opacity() {
             assert_eq!(source.glow, Some(GlowSource::StageMask(at(mask))));
             let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
             assert_eq!(picture.into_first_frame().data.unwrap()[..8], OWN.map(|a| [9, 9, 9, a]).concat());
-            assert_eq!(glow.unwrap().data.unwrap()[..8], glow_alphas.map(|a| [0, 0, 0, a]).concat());
+            assert_eq!(glow.unwrap().into_first_frame().data.unwrap()[..8], glow_alphas.map(|a| [0, 0, 0, a]).concat());
 
             let program = game.combiner_program(at(shader)).unwrap();
             let inputs: Vec<_> = program.stages.into_iter().filter_map(|stage| stage.texture).map(|input| (input.picture.texture, input.uv.len())).collect();
@@ -1430,7 +1632,7 @@ fn a_moving_glow_keeps_its_bitmap_and_rate_apart_from_the_base() {
         assert_eq!(rate, expected);
 
         let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
-        let (picture, glow) = (picture.into_first_frame(), glow.unwrap());
+        let (picture, glow) = (picture.into_first_frame(), glow.unwrap().into_first_frame());
         for bitmap in [&picture, &glow, &stripes, &plain] {
             assert_eq!(modes(bitmap), (ImageAddressMode::ClampToEdge, ImageAddressMode::Repeat));
         }
@@ -1584,7 +1786,7 @@ fn a_still_glow_and_a_reflection_keep_separate_masks() {
     let at = |reference| (id, export_index(reference).unwrap());
     let baked = Some(GlowSource::Baked([at(color), at(cover)]));
     let glow_alphas = |game: &mut Game, source| {
-        let glow = game.source_layers(source, TextureDecode::Keep).unwrap().glow.unwrap().data.unwrap();
+        let glow = game.source_layers(source, TextureDecode::Keep).unwrap().glow.unwrap().into_first_frame().data.unwrap();
         [glow[3], glow[7]]
     };
     for (shader, (mask, alphas)) in shaders.into_iter().zip([(other, OWN), (base, BASE), (cover, COVER), (color, FIRST)]) {
@@ -1600,6 +1802,119 @@ fn a_still_glow_and_a_reflection_keep_separate_masks() {
         assert_eq!((alpha, source.glow, source.specular.map(|specular| specular.mask)), (COVER, baked, mask));
         assert_eq!(glow_alphas(&mut game, source), COVER);
     }
+}
+
+#[test]
+fn the_colour_of_an_opaque_self_lit_sign_keeps_playing_under_its_mask() {
+    let mut p = Paint::new("Kiosk");
+    p.declare_glow();
+    p.package.property(p.texture, "AnimNext", PropertyType::Object, 0);
+    p.package.property(p.texture, "MaxFrameRate", PropertyType::Float, 0);
+    let [red, blue] = [[0, 0, 255, 255], [255, 0, 0, 255]].map(|pixel| p.picture("Slide", [2, 1], &[pixel; 2]));
+    p.package.default_value(red, "AnimNext", DefaultValue::Object(blue));
+    p.package.default_value(blue, "AnimNext", DefaultValue::Object(red));
+    p.package.default_value(red, "MaxFrameRate", DefaultValue::Float(10.0));
+    let mask = p.texture("Light", [64, 191]);
+    let sign = p.glowing([red; 2], mask, 0);
+    let (mut game, id) = open("looping-sign", &[&p]);
+    let section = game.material_texture(id, sign, TextureDecode::Keep).unwrap();
+    let (image, clock) = section.picture.into_parts();
+    assert_eq!(image.texture_descriptor.format, wgpu_types::TextureFormat::Bgra8UnormSrgb);
+    let mut clock = clock.expect("a masked sign must keep its own clock");
+    let mut pixels = image.data.unwrap();
+    for (delta, bgr) in [(0.0, [0, 0, 255]), (0.11, [255, 0, 0]), (0.11, [0, 0, 255])] {
+        if clock.tick(delta, 0.0) {
+            clock.write(&mut pixels);
+        }
+        assert_eq!(pixels[..3], bgr);
+        assert_eq!(pixels[4..7], bgr);
+    }
+}
+
+#[test]
+fn the_glow_mask_and_colour_can_advance_at_different_rates() {
+    let mut p = Paint::new("Clock");
+    p.declare_glow();
+    p.package.property(p.texture, "AnimNext", PropertyType::Object, 0);
+    for field in ["MinFrameRate", "MaxFrameRate"] {
+        p.package.property(p.texture, field, PropertyType::Float, 0);
+    }
+    let slides = [BASE, OWN].map(|alpha| p.texture("Slides", alpha));
+    let covers = [[50, 150], [60, 160], [40, 140]];
+    let masks = covers.map(|alpha| p.texture("Scan", alpha));
+    for (cycle, rate) in [(slides.as_slice(), 10.0), (masks.as_slice(), 30.0)] {
+        for (index, &frame) in cycle.iter().enumerate() {
+            p.package.default_value(frame, "AnimNext", DefaultValue::Object(cycle[(index + 1) % cycle.len()]));
+            for field in ["MinFrameRate", "MaxFrameRate"] {
+                p.package.default_value(frame, field, DefaultValue::Float(rate));
+            }
+        }
+    }
+    let sign = p.glowing([slides[0]; 2], masks[0], 0);
+    let (mut game, id) = open("independent-sign-clocks", &[&p]);
+    let section = game.material_texture(id, sign, TextureDecode::Keep).unwrap();
+    assert_eq!(section.state.glow_from_base, Some(GlowMask::TextureAlpha));
+    let mut layers = [section.picture, section.glow.unwrap()].map(|picture| {
+        let (image, clock) = picture.into_parts();
+        (image.data.unwrap(), clock.unwrap())
+    });
+    for i in 0..=6 {
+        let [base, mask] = layers.each_mut().map(|(frame, clock)| {
+            if i != 0 && clock.tick(0.034, 0.0) {
+                clock.write(frame);
+            }
+            [frame[3], frame[7]]
+        });
+        assert_eq!(base, [BASE, OWN][i / 3 % 2]);
+        assert_eq!(mask, covers[i % 3]);
+    }
+}
+
+#[test]
+fn live_material_choices_cross_packages_and_never_enter_the_saved_stage_cache() {
+    let mut p = Paint::new("Displays");
+    let switch = p.mover("MaterialSwitch");
+    let panner = p.mover("TexPanner");
+    let stored = p.texture("Stored", BASE);
+    let select = p.object(switch, "Select", [("Material", stored)]);
+    let wrapper = p.moved(panner, select, PAN);
+    let doubled = p.sum([select, select], AlphaOperation::Material1);
+    let mut far = Paint::new("Content");
+    far.texture("Live", OWN);
+    let (mut game, id) = open("cross-package-switch-inputs", &[&p, &far]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    let saved = at(stored);
+    let live = game.export_by_path("Content.Live").unwrap();
+    assert_ne!(id, live.0);
+    let stage_texture = |game: &mut Game| {
+        let program = game.combiner_program(at(doubled)).unwrap();
+        let textures: Vec<_> = program.stages.iter().filter_map(|s| Some(s.texture.as_ref()?.picture.texture)).collect();
+        assert!(!textures.is_empty() && textures.iter().all(|&input| input == textures[0]));
+        textures[0]
+    };
+    assert_eq!(stage_texture(&mut game), saved);
+    let mut choices = MaterialChoices::default();
+    let key = at(select);
+    choices.insert(key, Some(live));
+    let ((), reads) = game.with_material_choices(&mut choices, |game| {
+        let (source, state) = game.material_source(id, wrapper).unwrap();
+        assert_eq!(source.texture, Some(live));
+        assert!(matches!(state.uv[..], [UvModifier::Panner { .. }]));
+        assert_eq!(stage_texture(game), live);
+    });
+    assert_eq!(reads.inputs, [(key, Some(live))]);
+    assert!(!reads.cycle);
+    assert_eq!(choices[&key], Some(live));
+    assert_eq!(game.material_source(id, wrapper).unwrap().0.texture, Some(saved));
+    assert_eq!(stage_texture(&mut game), saved);
+
+    choices.insert(key, Some(at(wrapper)));
+    let (_, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, wrapper));
+    assert!(reads.cycle);
+    choices.insert(key, None);
+    let (empty, reads) = game.with_material_choices(&mut choices, |game| game.resolve(id, wrapper).0);
+    assert!(empty.is_none() && !reads.cycle);
+    assert_eq!(reads.inputs, [(key, None)]);
 }
 
 #[test]
@@ -1622,14 +1937,15 @@ fn a_monitor_that_glows_with_its_own_picture_reflects_a_flat_texture() {
     let at = |reference| (id, export_index(reference).unwrap());
     for (shader, (mask, [first, second])) in shaders.into_iter().zip([(other, OWN), (screen, BASE)]) {
         let (source, _) = game.material_source(id, shader).unwrap();
-        assert_eq!((source.texture, source.glow), (Some(at(screen)), Some(GlowSource::Baked([at(screen), at(cover)]))));
+        assert_eq!((source.texture, source.glow), (Some(at(screen)), Some(GlowSource::DiffuseMask(at(cover)))));
         let specular = source.specular.unwrap();
-        assert_eq!((specular.image, specular.cube, specular.mask), (at(flat), false, SpecularMask::Texture(at(mask))));
+        let alpha = if mask == screen { SpecularMask::BaseAlpha } else { SpecularMask::Texture(at(mask)) };
+        assert_eq!((specular.image, specular.cube, specular.mask), (at(flat), false, alpha));
         let (_, params) = game.specular_layer(source).unwrap();
         assert_eq!((params.mode, params.coords, params.world), (SpecularMode::BaseAlpha, SpecularCoords::EnvMap, true));
         let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
-        assert_eq!(picture.into_first_frame().data.unwrap()[..8], [9, 9, 9, first, 0, 0, 0, second]);
-        assert_eq!(glow.unwrap().data.unwrap()[..8], [0, 0, 0, 0, 9, 9, 9, 255]);
+        assert_eq!(picture.into_first_frame().data.unwrap()[..8], [9, 9, 9, first, 9, 9, 9, second]);
+        assert_eq!(glow.unwrap().into_first_frame().data.unwrap()[..8], [9, 9, 9, 0, 9, 9, 9, 255]);
     }
 }
 
@@ -1664,10 +1980,10 @@ fn a_reflection_mask_without_pixels_leaves_the_glow_and_its_surface() {
     let (plain, _) = game.material_source(id, ordinary).unwrap();
     let layers = |game: &mut Game, source| {
         let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
-        (picture.into_first_frame().data.unwrap(), glow.unwrap().data.unwrap())
+        (picture.into_first_frame().data.unwrap(), glow.unwrap().into_first_frame().data.unwrap())
     };
     let expected = layers(&mut game, plain);
-    assert_eq!(expected.1[..8], [0, 0, 0, 0, 9, 9, 9, 255]);
+    assert_eq!(expected.1[..8], [9, 9, 9, 0, 9, 9, 9, 255]);
     for (case, shader) in cases {
         let (source, _) = game.material_source(id, shader).unwrap();
         assert_eq!(source, plain, "{case}");
@@ -1754,6 +2070,45 @@ fn a_reflection_mask_joins_a_glow_only_on_a_plain_opaque_shader() {
         let (source, _) = game.material_source(id, material).unwrap();
         let mask = source.specular.map(|specular| specular.mask);
         assert!(!matches!(mask, Some(SpecularMask::Texture(_))), "{case}");
+    }
+}
+
+#[test]
+fn the_reflection_mask_stays_on_the_mesh_when_only_the_diffuse_moves() {
+    let mut p = Paint::new("Wheel");
+    for field in ["Specular", "SpecularityMask"] {
+        p.package.property(p.shader, field, PropertyType::Object, 0);
+    }
+    p.package.property(p.texture, "AnimNext", PropertyType::Object, 0);
+    let panner = p.mover("TexPanner");
+    let (cube, env) = p.reflection();
+    let [base, mask, film] = [BASE, OWN, SECOND].map(|a| p.texture("Metal", a));
+    p.package.default_value(film, "AnimNext", DefaultValue::Object(mask));
+    let diffuse = p.moved(panner, base, PAN);
+    let moving_mask = p.moved(panner, mask, PAN);
+    let [wheel, moved, animated] = [mask, moving_mask, film].map(|gloss| {
+        p.object(p.shader, "Wheel", [("Diffuse", diffuse), ("Opacity", base), ("Specular", env), ("SpecularityMask", gloss)])
+    });
+    let above = p.moved(panner, wheel, PAN);
+    let (mut game, id) = open("still-gloss-on-moving-colour", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    let (source, state) = game.material_source(id, wheel).unwrap();
+    assert_eq!((source.stages, source.opacity), (Some(at(wheel)), Some(Opacity::Texture(at(base)))));
+    assert_eq!(state.combiner_uv, 0);
+    let reflected = source.specular.unwrap();
+    assert_eq!((reflected.image, reflected.mask), (at(cube), SpecularMask::Texture(at(mask))));
+    let params = game.specular_layer(source).unwrap().1;
+    assert_eq!((params.mode, params.coords), (SpecularMode::GlowAlpha, SpecularCoords::Cube));
+    let layers = game.source_layers(source, TextureDecode::Keep).unwrap();
+    let shine = layers.glow.unwrap().into_first_frame().data.unwrap();
+    assert_eq!([shine[3], shine[7]], OWN);
+    let program = game.combiner_program(at(wheel)).unwrap();
+    assert_eq!(program.rgba(|input| {
+        assert_eq!(input.picture.texture, at(base));
+        if input.uv.is_empty() { [1, 2, 3, 4] } else { [5, 6, 7, 8] }
+    }), [5, 6, 7, 4]);
+    for unsupported in [moved, animated, above] {
+        assert!(game.material_source(id, unsupported).unwrap().0.stages.is_none());
     }
 }
 
@@ -1992,6 +2347,114 @@ fn a_plain_ui_bitmap_keeps_its_clamp_and_an_additive_one_drops_only_its_alpha() 
         assert_eq!(&image.data.unwrap()[..8], expected.concat());
         let ImageSampler::Descriptor(sampler) = image.sampler else { panic!("no sampler descriptor") };
         assert_eq!((sampler.address_mode_u, sampler.address_mode_v), (ImageAddressMode::ClampToEdge, ImageAddressMode::Repeat));
+    }
+}
+
+#[test]
+fn a_ui_flipbook_gives_every_frame_and_mip_the_same_alpha_rule() {
+    const FILM: [[u8; 4]; 4] = [[30, 20, 200, 255], [30, 20, 200, 128], [30, 20, 200, 0], [0, 0, 0, 64]];
+    let mut p = Paint::new("Films");
+    for (field, kind) in [("AnimNext", PropertyType::Object), ("MaxFrameRate", PropertyType::Float), ("UClampMode", PropertyType::Byte)] {
+        p.package.property(p.texture, field, kind, 0);
+    }
+    let mut reversed = FILM;
+    reversed.reverse();
+    let [first, second] = [FILM, reversed].map(|bgra| p.picture("Film", [2, 2], &bgra));
+    p.package.default_value(first, "AnimNext", DefaultValue::Object(second));
+    p.package.default_value(second, "AnimNext", DefaultValue::Object(first));
+    p.package.default_value(first, "MaxFrameRate", DefaultValue::Float(10.0));
+    p.package.default_value(first, "UClampMode", DefaultValue::Byte(1));
+    let [panner, oscillator] = ["TexPanner", "TexOscillator"].map(|class| p.mover(class));
+    let swinging = p.moved(oscillator, first, []);
+    let moving = p.moved(panner, swinging, PAN);
+    let (mut game, id) = open("ui-flipbook", &[&p]);
+
+    let over = ([[200_u8, 20, 30, 255], [100, 10, 15, 128], [0; 4], [0, 0, 0, 64]], [75, 8, 11, 112]);
+    let masked = ([[200, 20, 30, 255], [200, 20, 30, 255], [0; 4], [0; 4]], [100, 10, 15, 128]);
+    let glow = ([[200, 20, 30, 0], [200, 20, 30, 0], [200, 20, 30, 0], [0; 4]], [150, 15, 23, 0]);
+    for (material, style, movers, (pixels, mip)) in [
+        (first, None, 0, over),
+        (moving, None, 2, over),
+        (first, Some(TileStyle::Masked), 0, masked),
+        (first, Some(TileStyle::Translucent), 0, glow),
+    ] {
+        let mut turned = pixels;
+        turned.reverse();
+        let [shown, next] = [pixels, turned].map(|pixels| [pixels.as_flattened(), &mip].concat());
+        let (picture, state) = game.ui_picture(id, material, style).unwrap();
+        assert_eq!((state.uv.len(), state.frame_blend()), (movers, FrameBufferBlending::Overwrite), "{style:?}");
+        let (image, clock) = picture.into_parts();
+        assert_eq!((image.width(), image.height(), image.texture_descriptor.mip_level_count), (2, 2, 2));
+        assert_eq!(wrap_of(&image), [ImageAddressMode::ClampToEdge, ImageAddressMode::Repeat]);
+        if style.is_none() {
+            let (still, plain) = game.ui_texture(id, material).unwrap();
+            assert_eq!((&still.data, &still.texture_descriptor, still.asset_usage), (&image.data, &image.texture_descriptor, image.asset_usage));
+            assert_eq!(plain.uv, state.uv);
+        }
+        let (mut data, mut clock) = (image.data.unwrap(), clock.unwrap());
+        assert_eq!(data, shown, "{style:?}");
+        for expected in [&next, &shown] {
+            assert!(!clock.tick(0.06, 0.0));
+            assert!(clock.tick(0.06, 0.0));
+            clock.write(&mut data);
+            assert_eq!(&data, expected, "{style:?}");
+        }
+    }
+}
+
+#[test]
+fn a_flipbook_with_a_frame_that_cannot_replace_the_first_stays_still() {
+    let mut p = Paint::new("Stuck");
+    p.package.property(p.texture, "AnimNext", PropertyType::Object, 0);
+    let bgra = [[30, 20, 200, 255]; 8];
+    let [turned, looped, empty, gone, late] = [(); 5].map(|()| p.picture("Head", [4, 2], &bgra));
+    let tall = p.picture("Tall", [2, 4], &bgra);
+    let blank = p.package.texture(p.texture, "Blank", Vec::new());
+    p.package.default_value(blank, "Format", DefaultValue::Byte(5));
+    let missing = p.package.import("Gone", ("Engine", "Texture"), "Gone");
+    let fits = p.picture("Fits", [4, 2], &bgra);
+    for (frame, next) in [(turned, tall), (looped, looped), (empty, blank), (gone, missing), (late, fits), (fits, tall)] {
+        p.package.default_value(frame, "AnimNext", DefaultValue::Object(next));
+    }
+    let (mut game, id) = open("stuck-flipbooks", &[&p]);
+    for (case, head) in [("other sides", turned), ("itself", looped), ("no pixels", empty), ("no export", gone), ("a later frame", late)] {
+        for style in [None, Some(TileStyle::Masked), Some(TileStyle::Translucent)] {
+            let (image, animation) = game.ui_picture(id, head, style).expect(case).0.into_parts();
+            assert!(animation.is_none(), "{case} {style:?}");
+            let alpha = if style == Some(TileStyle::Translucent) { 0_u8 } else { 255 };
+            assert_eq!((image.width(), image.height()), (4, 2), "{case}");
+            assert_eq!(image.data.unwrap()[..32], [[200, 20, 30, alpha]; 8].concat(), "{case} {style:?}");
+        }
+        let (source, _) = game.material_source(id, head).unwrap();
+        let (image, animation) = game.source_layers(source, TextureDecode::Keep).unwrap().picture.into_parts();
+        assert!(animation.is_none(), "{case}");
+        assert_eq!(image.data.unwrap(), bgra.concat(), "{case}");
+    }
+}
+
+#[test]
+fn a_ui_texture_with_its_own_clock_never_borrows_the_flipbook_of_its_bitmap() {
+    let mut p = Paint::new("Clocks");
+    p.package.property(p.texture, "AnimNext", PropertyType::Object, 0);
+    let bgra = [[30, 20, 200, 255]; 64];
+    let next = p.picture("Next", [8, 8], &bgra);
+    let film = p.picture("Film", [8, 8], &bgra);
+    let (water, texels) = p.ripples();
+    let [movie, fire] = ["MovieTexture", "FireTexture"].map(|class| {
+        let class = p.package.class(class, Some(p.texture));
+        let texture = p.package.texture(class, "Own", vec![([8, 8], bgra.concat())]);
+        p.package.default_value(texture, "Format", DefaultValue::Byte(5));
+        texture
+    });
+    for frame in [film, texels, movie, fire] {
+        p.package.default_value(frame, "AnimNext", DefaultValue::Object(next));
+    }
+    let (mut game, id) = open("ui-own-clocks", &[&p]);
+    for style in [None, Some(TileStyle::Masked), Some(TileStyle::Translucent)] {
+        for (case, material, plays) in [("film", film, true), ("source", texels, true), ("wet", water, false), ("movie", movie, false), ("fire", fire, false)] {
+            let (picture, _) = game.ui_picture(id, material, style).expect(case);
+            assert_eq!(picture.into_parts().1.is_some(), plays, "{case} {style:?}");
+        }
     }
 }
 

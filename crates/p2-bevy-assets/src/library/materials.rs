@@ -1,6 +1,6 @@
 use super::*;
 use p2_assets::combiner::Input;
-use p2_assets::{MaterialClass, MaterialSize, OpacityOverride, SurfaceClass, read_material_size};
+use p2_assets::{GlowMask, MaterialClass, MaterialSize, OpacityOverride, SurfaceClass, read_material_size};
 use p2_package::NAME_CLASS;
 use p2_script::{Layouts, StoredValue, read_properties};
 use rustc_hash::FxHashSet;
@@ -45,6 +45,24 @@ impl Game {
         Some(SectionTexture { picture, glow, detail: self.detail_image(source), specular: self.specular_layer(source), state })
     }
 
+    pub fn with_material_choices<T>(&mut self, selected: &mut MaterialChoices, draw: impl FnOnce(&mut Self) -> T) -> (T, SwitchReads) {
+        let outer = self.switches.reads.replace(SwitchReads::default());
+        std::mem::swap(&mut self.switches.selected, selected);
+        let result = draw(self);
+        std::mem::swap(&mut self.switches.selected, selected);
+        let reads = std::mem::replace(&mut self.switches.reads, outer).unwrap_or_default();
+        (result, reads)
+    }
+
+    fn switch_input(&mut self, switch: MaterialId) -> Option<MaterialId> {
+        let input = self.switches.selected.get(&switch).copied().unwrap_or_else(|| self.saved_switch_target(switch.0, switch.1));
+        self.switches.visits = self.switches.visits.wrapping_add(1);
+        if let Some(reads) = &mut self.switches.reads && !reads.inputs.iter().any(|&(at, _)| at == switch) {
+            reads.inputs.push((switch, input));
+        }
+        input
+    }
+
     pub fn saved_switch_target(&mut self, id: PackageId, export: usize) -> Option<(PackageId, usize)> {
         let reference = self.with_objects(id, |objects, source| objects.read(source, export).ok()?.object_in("Material", source.package))?;
         self.export_of(id, reference)
@@ -61,7 +79,12 @@ impl Game {
         self.walked_source(id, material, drawn)
     }
 
+    pub(super) fn untracked_switch(&self, walk: &Walk) -> bool {
+        walk.switch.is_some() && self.switches.reads.is_none()
+    }
+
     fn walked_source(&mut self, id: PackageId, material: i32, (walk, mut state): (Walk, RenderState)) -> Option<(TextureSource, RenderState)> {
+        let whole = !self.untracked_switch(&walk) || self.export_of(id, material) == walk.switch;
         let combine = walk.combiner.and_then(|(id, export)| self.combine_source(id, export));
         let (stages, stage_glow) = if walk.opacity.is_some() {
             let masked = if combine.is_none() || walk.glow.is_some() { self.masked_shader(&walk, &state) } else { None };
@@ -72,7 +95,7 @@ impl Game {
             (shader, glow.flatten())
         } else {
             let stages = walk.combiner.filter(|&combiner| {
-                state.alpha_ref.is_none() && walk.switch.is_none_or(|switch| self.export_of(id, material) == Some(switch)) && self.combiner_program(combiner).is_some()
+                state.alpha_ref.is_none() && whole && self.combiner_program(combiner).is_some()
             });
             (stages, None)
         };
@@ -97,21 +120,30 @@ impl Game {
         let plain = combine.is_none() && stages.is_none() && walk.wet.is_none() && walk.texture.is_some() && state.uv.is_empty();
         let shared_alpha = state.shader_opacity && state.blending == Some(Blending::Alpha)
             && walk.opacity.is_none() && walk.combiner.is_none() && walk.texture.is_some();
-        state.glow_from_base = shared_alpha && walk.glow.is_some_and(|(owner, layer)| {
-            layer.material == layer.diffuse && layer.mask == layer.diffuse && self.bare_bitmap(owner, layer.diffuse) == walk.texture
-        });
-        let baked = walk.glow.filter(|_| plain && !state.glow_from_base).and_then(|(id, layer)| Some([self.still_texture(id, layer.material)?, self.still_texture(id, layer.mask)?]));
-        let moving = if plain && !state.glow_from_base && baked.is_none() { self.moving_glow(&walk, &state) } else { None };
-        let (moving, glow_uv) = moving.unzip();
-        state.glow_uv = glow_uv.unwrap_or_default();
-        let glow = stage_glow.or(baked.map(GlowSource::Baked)).or(moving);
+        let reuse = if shared_alpha {
+            Some(GlowMask::BaseAlpha)
+        } else if plain && whole && state.blending == Some(Blending::Opaque) && !state.shader_opacity
+            && walk.opacity.is_none() && state.opacity_override.is_none() && state.alpha_ref.is_none() && state.final_blend.is_none()
+        {
+            Some(GlowMask::TextureAlpha)
+        } else {
+            None
+        };
+        let glow = stage_glow.or_else(|| self.bitmap_glow(&walk, &mut state, plain, reuse));
         let detail = walk.detail.and_then(|(id, reference)| self.resolve(id, reference).0?.texture);
-        let staged_opacity = opacity.is_some() && stages.is_some() && walk.wet.is_none();
-        let mask_image = (staged_opacity || shared_alpha) && state.uv.is_empty();
-        let reflection = baked.and_then(|_| self.reflection_over_glow(&walk, &state));
-        let bake = if glow.is_none() { plain || mask_image } else { reflection.is_some() };
+        let staged_opacity = opacity.is_some() && stages.is_some();
+        let mask_image = staged_opacity || (shared_alpha && state.uv.is_empty());
+        let baked = matches!(glow, Some(GlowSource::Baked(_)));
+        let reflection = if baked { self.reflection_over_glow(&walk, &state) } else { None };
+        let bake = match glow {
+            None => plain || mask_image,
+            Some(GlowSource::DiffuseMask(_)) => walk.specular.is_some_and(|(owner, layer)| {
+                self.reflection_mask(owner, layer.mask).is_some() && walk.texture.is_some_and(|base| self.unchanging(base))
+            }),
+            _ => reflection.is_some(),
+        };
         // With a distinct opacity the glow image has room for one mask, and a baked glow already fills it.
-        let masks_clash = walk.opacity.is_some() && baked.is_some();
+        let masks_clash = walk.opacity.is_some() && baked;
         let layer = walk.specular.filter(|(_, specular)| !(masks_clash && specular.mask_is_diffuse));
         // Stages read the first UV set as the mesh holds it, so nothing above the base may move or replace it.
         let staged = plain && walk.combiner.is_none() && !state.coords_named;
@@ -122,7 +154,11 @@ impl Game {
         }
         state.specular_uv = specular_uv;
         let diffuse_opacity = shared_alpha && (glow.is_some() || specular.is_some_and(|specular| matches!(specular.mask, SpecularMask::Texture(_))));
-        let source = TextureSource { texture: walk.texture, opacity, diffuse_opacity, wet: walk.wet, combine, stages, glow, detail, specular, switch: walk.switch };
+        let switch = walk.switch.or_else(|| self.switches.reads.as_ref()?.inputs.first().map(|&(input, _)| input));
+        if let Some((_, export)) = switch {
+            state.switch.get_or_insert(export_reference(export));
+        }
+        let source = TextureSource { texture: walk.texture, opacity, diffuse_opacity, wet: walk.wet, combine, stages, glow, detail, specular, switch };
         state.class = self.surface_class(id, material);
         Some((source, state))
     }
@@ -130,9 +166,14 @@ impl Game {
     fn masked_shader(&mut self, walk: &Walk, state: &RenderState) -> Option<((PackageId, usize), Option<GlowSource>)> {
         let layer = state.opacity?;
         let layered = walk.detail.is_some() || state.darken;
-        let unsupported_mask = walk.specular.is_some_and(|(_, spec)| walk.combiner.is_none() || spec.mask_is_diffuse || !state.uv.is_empty() || walk.wet.is_some());
+        let unsupported_mask = walk.specular.is_some_and(|(owner, spec)| {
+            if walk.combiner.is_some() {
+                return spec.mask_is_diffuse || !state.uv.is_empty() || walk.wet.is_some();
+            }
+            state.combiner_uv != 0 || spec.mask_is_diffuse || self.reflection_mask(owner, spec.mask).is_none()
+        });
         let tested = state.final_blend.is_some_and(|last| last.alpha_ref.is_some());
-        let replaced = walk.switch.is_some() || state.opacity_override.is_some();
+        let replaced = self.untracked_switch(walk) || state.opacity_override.is_some();
         if layered || unsupported_mask || tested || replaced || state.blending != Some(Blending::Alpha) || !layer.plain_coords {
             return None;
         }
@@ -159,9 +200,37 @@ impl Game {
         (mask != opacity && self.unchanging(mask)).then_some(mask)
     }
 
+    fn bitmap_glow(&mut self, walk: &Walk, state: &mut RenderState, plain: bool, reuse: Option<GlowMask>) -> Option<GlowSource> {
+        let (owner, layer) = walk.glow?;
+        if let Some(mask) = reuse && layer.material == layer.diffuse && self.bare_bitmap(owner, layer.diffuse) == walk.texture {
+            match mask {
+                GlowMask::BaseAlpha if layer.mask == layer.diffuse => {
+                    state.glow_from_base = Some(mask);
+                    return None;
+                }
+                GlowMask::TextureAlpha => {
+                    if let Some(bitmap) = self.bare_bitmap(owner, layer.mask) {
+                        state.glow_from_base = Some(mask);
+                        return Some(GlowSource::DiffuseMask(bitmap));
+                    }
+                }
+                GlowMask::BaseAlpha => {}
+            }
+        }
+        if !plain {
+            return None;
+        }
+        if let (Some(color), Some(mask)) = (self.still_texture(owner, layer.material), self.still_texture(owner, layer.mask)) {
+            return Some(GlowSource::Baked([color, mask]));
+        }
+        let (moving, uv) = self.moving_glow(walk, state)?;
+        state.glow_uv = uv;
+        Some(moving)
+    }
+
     fn moving_glow(&mut self, walk: &Walk, state: &RenderState) -> Option<(GlowSource, Vec<UvModifier>)> {
         let ((owner, layer), base) = (walk.glow?, walk.texture?);
-        let extra = walk.specular.is_some() || walk.combiner.is_some() || walk.switch.is_some() || state.opacity_override.is_some();
+        let extra = walk.specular.is_some() || walk.combiner.is_some() || self.untracked_switch(walk) || state.opacity_override.is_some();
         let plain = state.blending == Some(Blending::Opaque) && state.final_blend.is_none() && !state.color_modifier && !state.coords_named;
         if extra || !plain || self.bare_bitmap(owner, layer.diffuse)? != base {
             return None;
@@ -173,14 +242,14 @@ impl Game {
         let mut own = RenderState::default();
         let glow = self.base_texture_export(owner, layer.material, &mut own, MaterialWalk::ModifiersOnly)?;
         let color = glow.texture?;
-        let altered = glow.wet.is_some() || glow.switch.is_some() || own.opacity_override.is_some() || own.final_blend.is_some() || own.color.is_some();
+        let altered = glow.wet.is_some() || self.untracked_switch(&glow) || own.opacity_override.is_some() || own.final_blend.is_some() || own.color.is_some();
         let other_coords = own.uv.is_empty() || !own.plain_coords() || own.uv_stream.is_some_and(|stream| stream != 0);
         (!altered && !other_coords && self.unchanging(color)).then_some((GlowSource::Moving { color, mask }, own.uv))
     }
 
     fn reflection_over_glow(&mut self, walk: &Walk, state: &RenderState) -> Option<(PackageId, usize)> {
         let ((owner, glow), (holder, specular)) = (walk.glow?, walk.specular?);
-        let replaced = walk.switch.is_some() || walk.wet.is_some() || walk.opacity.is_some() || state.opacity_override.is_some();
+        let replaced = self.untracked_switch(walk) || walk.wet.is_some() || walk.opacity.is_some() || state.opacity_override.is_some();
         let tinted = state.color_modifier || state.color_blend || state.color.is_some();
         let tested = state.final_blend.is_some() || state.alpha_ref.is_some();
         if replaced || tinted || tested || state.blending != Some(Blending::Opaque) || state.coords_named || !state.uv.is_empty() {
@@ -188,14 +257,18 @@ impl Game {
         }
         let mut own = RenderState::default();
         let shine = self.base_texture_export(holder, specular.material, &mut own, MaterialWalk::ModifiersOnly)?;
-        let altered = shine.wet.is_some() || shine.switch.is_some() || own.opacity_override.is_some() || own.final_blend.is_some() || own.color.is_some();
+        let altered = shine.wet.is_some() || self.untracked_switch(&shine) || own.opacity_override.is_some() || own.final_blend.is_some() || own.color.is_some();
         if altered || own.env_map.is_none() || !own.uv.is_empty() || shine.texture.or(shine.cube).is_none() {
             return None;
         }
         for input in [glow.diffuse, glow.material, glow.mask] {
             self.still_bitmap(owner, input)?;
         }
-        self.still_bitmap(holder, specular.mask).filter(|&(id, export)| self.texture_at(id, export).is_some_and(|parsed| has_pixels(&parsed)))
+        self.reflection_mask(holder, specular.mask)
+    }
+
+    fn reflection_mask(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
+        self.still_bitmap(id, material).filter(|&(id, export)| self.texture_at(id, export).is_some_and(|parsed| has_pixels(&parsed)))
     }
 
     fn still_bitmap(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
@@ -203,12 +276,25 @@ impl Game {
     }
 
     fn unchanging(&mut self, bitmap: (PackageId, usize)) -> bool {
-        self.texture_at(bitmap.0, bitmap.1).is_some_and(|parsed| parsed.texture.animation.is_none()) && self.procedural_picture(bitmap).is_none()
+        self.material_class(bitmap) != Some(MaterialClass::MovieTexture)
+            && self.texture_at(bitmap.0, bitmap.1).is_some_and(|parsed| parsed.texture.animation.is_none())
+            && self.procedural_picture(bitmap).is_none()
     }
 
     fn bare_bitmap(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
-        let texture = self.resolve(id, material).0?.texture;
-        texture.filter(|_| self.export_of(id, material) == texture)
+        let texture = self.resolve(id, material).0?.texture?;
+        let mut at = self.export_of(id, material)?;
+        // A tracked direct chain is still a bare bitmap. Never strip a modifier on the way.
+        if at != texture {
+            let reads = &self.switches.reads.as_ref()?.inputs;
+            for _ in 0..reads.len() {
+                at = reads.iter().find(|&&(switch, _)| switch == at)?.1?;
+                if at == texture {
+                    break;
+                }
+            }
+        }
+        (at == texture).then_some(texture)
     }
 
     pub(super) fn resolve(&mut self, id: PackageId, material: i32) -> (Option<Walk>, RenderState) {
@@ -241,6 +327,9 @@ impl Game {
     }
 
     fn walk_or_fallback(&mut self, (id, material): (PackageId, i32), cleared: Option<(PackageId, usize)>) -> Result<(Walk, RenderState), Option<(PackageId, i32)>> {
+        if cleared.is_some() && self.export_of(id, material) == cleared {
+            return Err(self.fallback_material(id, material));
+        }
         match self.resolve(id, material) {
             (Some(walk), state) if cleared.is_none() || walk.switch != cleared => Ok((walk, state)),
             _ => Err(self.fallback_material(id, material)),
@@ -331,7 +420,7 @@ impl Game {
             },
         };
         let own_coords = state.combiner_uv == 0 && state.combiner_uv_stream.is_none() && state.combiner_env_map.is_none();
-        let bare = own_coords && walk.switch.is_none() && walk.opacity.is_none();
+        let bare = own_coords && !self.untracked_switch(&walk) && walk.opacity.is_none();
         // A nested Combiner can look like two still images if we walk only the first input of each side.
         if let Some(root) = walk.combiner.filter(|_| staged && bare && tint.is_none())
             && let Some(StageInput { picture, uv, env_map, .. }) = self.mixed_reflection(root)
@@ -401,7 +490,7 @@ impl Game {
             return Some(Picture::new(image, Some(ImageAnimation::Movie(Box::new(movie)))));
         }
         let (image, animation) = self.decoded_image(texture, decode)?;
-        let flipbook = animation.and_then(|first| self.flipbook(texture, first, &image, decode));
+        let flipbook = animation.and_then(|rates| self.flipbook(texture, rates, &image, |parsed| texture_image(&parsed.texture, parsed.palette.as_deref(), decode)));
         Some(Picture::new(image, flipbook))
     }
 
@@ -410,7 +499,7 @@ impl Game {
         Some((texture_image(&parsed.texture, parsed.palette.as_deref(), decode)?, parsed.texture.animation))
     }
 
-    fn flipbook(&mut self, head: (PackageId, usize), rates: TextureAnimation, first: &Image, decode: TextureDecode) -> Option<Flipbook> {
+    pub(super) fn flipbook(&mut self, head: MaterialId, rates: TextureAnimation, first: &Image, decode: impl Fn(&ParsedTexture) -> Option<Image>) -> Option<Flipbook> {
         let mut frames = vec![first.data.clone()?];
         let mut seen = vec![head];
         let (mut at, mut next) = (head, Some(rates.next));
@@ -419,14 +508,15 @@ impl Game {
             if seen.contains(&at) {
                 break;
             }
-            let (image, animation) = self.decoded_image(at, decode)?;
+            let parsed = self.texture_at(at.0, at.1)?;
+            let image = decode(&parsed)?;
             let frame = image.data?;
-            if frame.len() != frames[0].len() || image.texture_descriptor.format != first.texture_descriptor.format {
+            if frame.len() != frames[0].len() || image.texture_descriptor != first.texture_descriptor {
                 return None;
             }
             frames.push(frame);
             seen.push(at);
-            next = animation.map(|animation| animation.next);
+            next = parsed.texture.animation.map(|animation| animation.next);
         }
         let clock = FlipbookClock::new(frames.len(), rates.min_frame_rate, rates.max_frame_rate);
         (frames.len() > 1).then_some(Flipbook { frames, clock })
@@ -505,46 +595,38 @@ impl Game {
         crate::texture::combined_image(combine.ops, view(&material1), view(&material2), mask, opacity.as_ref().map(view))
     }
 
-    pub fn wet_source(&mut self, source: TextureSource) -> Option<WetSource> {
-        let (wet_id, wet_export) = source.wet?;
-        let (texture_id, texture_export) = source.texture?;
-        let params = self.with_objects(wet_id, |objects, source| read_wet_params(objects, source, wet_export).ok())?;
-        let size = self.texture_at(wet_id, wet_export).and_then(|wet| wet.texture.mips.first().map(|mip| (mip.width, mip.height)));
-        let parsed = self.texture_at(texture_id, texture_export)?;
-        let palette = parsed.palette.as_ref().filter(|_| parsed.texture.format == TextureFormat::P8)?.clone();
-        let mip = parsed.texture.mips.first()?;
-        let (width, height) = size.unwrap_or((mip.width, mip.height));
-        let sim = WetSim::new(&params, width, height, mip)?;
-        let mips = vec![Mip { width, height, data: sim.indices().to_vec() }];
-        Some(WetSource { sim, texture: Texture { mips, ..parsed.texture.clone() }, palette, clock: WetClock::default() })
-    }
-
     pub fn source_layers(&mut self, source: TextureSource, decode: TextureDecode) -> Option<SourceLayers> {
+        if let Some(GlowSource::DiffuseMask(mask)) = source.glow {
+            return Some(SourceLayers { picture: self.unbaked_image(source, decode)?, glow: self.bitmap_picture(mask, decode) });
+        }
         if let Some(GlowSource::Moving { color, mask }) = source.glow
             && let Some(base) = source.texture
             && let Some((glow, _)) = self.decoded_image(color, TextureDecode::Rgba)
             && let Some(picture) = if base == mask { self.bitmap_picture(base, decode) } else { self.masked_picture(base, mask) }
         {
-            return Some(SourceLayers { picture, glow: Some(glow) });
+            return Some(SourceLayers { picture, glow: Some(Picture::still(glow)) });
         }
         let (baked, glow) = self.glow_bake(source).unzip();
         let picture = match baked.filter(|_| source.opacity.is_none() && !source.diffuse_opacity) {
-            Some(image) => Picture::new(image, self.wet_source(source)),
+            Some(image) => Picture::still(image),
             None => self.unbaked_image(source, decode)?,
         };
-        let glow = glow.or_else(|| self.alpha_glow(source));
+        let glow = glow.or_else(|| self.alpha_glow(source)).map(Picture::still);
         Some(SourceLayers { picture, glow })
     }
 
     pub(super) fn unbaked_image(&mut self, source: TextureSource, decode: TextureDecode) -> Option<Picture> {
-        let wet = if source.opacity.is_none() { self.wet_source(source) } else { None };
         if let Some(combine) = source.combine
             && let Some(image) = self.combined_image(combine, source.opacity)
         {
-            return Some(Picture::new(image, wet));
+            // A raw input clock would replace the combined pixels on its first tick.
+            return Some(Picture::still(image));
         }
-        if let Some(wet) = wet {
-            return wet_picture(wet);
+        if source.opacity.is_none()
+            && let (Some(wet), Some(texture)) = (source.wet, source.texture)
+            && let Some(picture) = self.wet_picture(wet, texture)
+        {
+            return Some(picture);
         }
         let Some(base) = source.texture else {
             let image = match source.opacity {
@@ -620,8 +702,11 @@ impl Game {
         let mut detail = None;
         let mut specular = None;
         let mut switch = None;
-        for _ in 0..MAX_HOPS {
-            let found = self.with_objects(id, |objects, source| base_texture(objects, source, material, &mut *state, mode)).ok()?;
+        let mut path = Vec::new();
+        let mut hops = 0;
+        // A chain can cross packages and return to the same switch through a modifier.
+        for _ in 0..MAX_HOPS * p2_assets::MAX_MATERIAL_DEPTH {
+            let found = self.with_objects(id, |objects, source| material_segment(objects, source, material, &mut *state, mode, true)).ok()?;
             let export = |reference: Option<i32>| reference.and_then(export_index).map(|export| (id, export));
             match state.opacity_override {
                 Some(OpacityOverride { material, outer: true, color_input, .. }) => {
@@ -646,10 +731,29 @@ impl Game {
                 BaseTexture::Texture(export) => return walk(Some((id, export_index(export)?)), None, None),
                 BaseTexture::Color => return walk(None, None, None),
                 BaseTexture::Cubemap(export) => return walk(None, Some((id, export_index(export)?)), None),
+                BaseTexture::Stop(p2_assets::StopKind::Switch, reference) => {
+                    let at = (id, export_index(reference)?);
+                    if path.contains(&at) {
+                        if let Some(reads) = &mut self.switches.reads {
+                            reads.cycle = true;
+                        }
+                        return None;
+                    }
+                    path.push(at);
+                    let (package, next) = self.switch_input(at)?;
+                    if package != id && let Some(held) = &mut state.opacity_override {
+                        held.outer = true;
+                    }
+                    (id, material) = (package, export_reference(next));
+                }
                 BaseTexture::Stop(kind, export) => return walk(None, None, Some((id, export_index(export)?, kind))),
                 BaseTexture::None if state.blending == Some(Blending::Invisible) => return walk(None, None, None),
                 BaseTexture::None => return None,
                 BaseTexture::Import(import) => {
+                    hops += 1;
+                    if hops >= MAX_HOPS {
+                        return None;
+                    }
                     if let Some(held) = &mut state.opacity_override {
                         held.outer = true;
                     }
@@ -659,10 +763,6 @@ impl Game {
         }
         None
     }
-}
-
-pub(super) fn wet_picture(wet: WetSource) -> Option<Picture> {
-    Some(Picture::new(texture_image(&wet.texture, Some(wet.palette.as_slice()), TextureDecode::Rgba)?, Some(wet)))
 }
 
 fn first_drawn<M, W>(start: Option<M>, mut step: impl FnMut(M) -> Result<W, Option<M>>) -> Option<W> {

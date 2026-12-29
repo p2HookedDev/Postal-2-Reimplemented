@@ -5,7 +5,7 @@ pub(super) mod canvas_actors;
 pub(super) mod loading;
 mod weapon_motion;
 use p2_assets::MaterialClass;
-use p2_bevy_assets::{texture_to_masked_ui_image, texture_to_ui_image};
+use p2_bevy_assets::library::Picture;
 use p2_render::hud::canvas::{CanvasFont, CanvasImage, CanvasSource, TileStyle};
 
 const FIRST_READS: [std::time::Duration; 2] = [std::time::Duration::from_millis(1), std::time::Duration::from_millis(8)];
@@ -155,39 +155,29 @@ fn read_hud_font(game: &mut Game, path: &str, mut add: impl FnMut(Image) -> Hand
     Some(CanvasFont { font, pages })
 }
 
-fn read_hud_texture(game: &mut Game, material: &str, add: impl FnMut(Image) -> Handle<Image>) -> Option<CanvasImage> {
+fn read_hud_texture(game: &mut Game, material: &str, mut add: impl FnMut(Image) -> Handle<Image>) -> Option<CanvasImage> {
     let (package, export) = game.export_by_path(material)?;
     let reference = export_reference(export);
-    let mut found = read_ui_image(game, package, reference, add)?;
-    if takes_style(game, (package, export)) {
-        found.pass = None;
-    }
-    if let Some([width, height]) = game.material_size(package, reference) {
-        found.texels = egui::vec2(width as f32, height as f32);
-    }
-    Some(found)
+    let (picture, state) = game.ui_picture(package, reference, None)?;
+    let (image, animation) = picture.into_parts();
+    let pass = (!takes_style(game, (package, export))).then(|| state.frame_blend());
+    let [width, height] = game.material_size(package, reference).unwrap_or_else(|| image.size().to_array());
+    Some(CanvasImage { image: add(image), texels: egui::vec2(width as f32, height as f32), pass, uv: state.uv, animation })
 }
 
 fn read_ui_image(game: &mut Game, package: PackageId, reference: i32, mut add: impl FnMut(Image) -> Handle<Image>) -> Option<CanvasImage> {
-    let (image, state) = game.ui_texture(package, reference)?;
-    let pass = Some(state.frame_blend());
+    let (image, _) = game.ui_texture(package, reference)?;
     let size = image.size().as_vec2();
-    Some(CanvasImage { image: add(image), texels: egui::vec2(size.x, size.y), pass })
+    Some(CanvasImage { image: add(image), texels: egui::vec2(size.x, size.y), pass: None, uv: Vec::new(), animation: None })
 }
 
 fn takes_style(game: &Game, root: (PackageId, usize)) -> bool {
     game.material_class(root).is_some_and(|class| class.is_a(MaterialClass::Texture))
 }
 
-fn read_styled_image(game: &mut Game, material: &str, style: TileStyle) -> Option<Image> {
-    let (package, export) = game.export_by_path(material).filter(|&root| takes_style(game, root))?;
-    let (package, export) = game.material_source(package, export_reference(export))?.0.texture?;
-    let parsed = game.texture(package, export_reference(export))?;
-    let (texture, palette) = (&parsed.texture, parsed.palette.as_deref());
-    match style {
-        TileStyle::Masked => texture_to_masked_ui_image(texture, palette),
-        TileStyle::Translucent => texture_to_ui_image(texture, palette, true),
-    }
+fn read_styled_image(game: &mut Game, material: &str, style: TileStyle) -> Option<Picture> {
+    let (package, export) = game.export_by_path(material)?;
+    game.ui_picture(package, export_reference(export), Some(style)).map(|(picture, _)| picture)
 }
 
 pub(super) struct LibraryReads<'a> {
@@ -204,12 +194,9 @@ impl CanvasSource for LibraryReads<'_> {
         })
     }
 
-    fn styled_texture(&mut self, material: &str, style: TileStyle, images: &mut Assets<Image>) -> Option<Option<Handle<Image>>> {
+    fn styled_texture(&mut self, material: &str, style: TileStyle) -> Option<Option<Picture>> {
         let Self { session, hud } = self;
-        hud.first_read(|_| {
-            let image = read_styled_image(open_game(&mut session.library, session.map_system.as_deref())?, material, style)?;
-            Some(images.add(image))
-        })
+        hud.first_read(|_| read_styled_image(open_game(&mut session.library, session.map_system.as_deref())?, material, style))
     }
 
     fn font(&mut self, path: &str, images: &mut Assets<Image>) -> Option<Option<CanvasFont>> {

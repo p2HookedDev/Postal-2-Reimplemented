@@ -15,15 +15,15 @@ use super::{SwitchImage, bsp_groups, mark_restyled};
 use crate::world::scene::{ModelView, SectionView, WorldPassUse, points_box};
 
 #[test]
-fn only_surfaces_a_switch_restyles_are_marked() {
+fn direct_and_wrapped_switches_both_need_individual_draws() {
     let mut images = Assets::<Image>::default();
-    let [restyled, image_only, plain] = [(); 3].map(|()| images.add(Image::default()));
+    let [restyled, wrapped, plain] = [(); 3].map(|()| images.add(Image::default()));
     let section = |image: &Handle<Image>| SectionView { texture: Some(image.clone()), chunks: Some(Arc::from(Vec::new())), ..SectionView::textured(Handle::default(), None) };
-    let mut models = [ModelView { sections: vec![section(&restyled), section(&image_only), section(&plain)], instances: Vec::new(), zone: None, casts: false }];
+    let mut models = [ModelView { sections: vec![section(&restyled), section(&wrapped), section(&plain)], instances: Vec::new(), zone: None, casts: false }];
     let switch = |image: &Handle<Image>, whole| SwitchImage { image: image.id(), whole, shown: RenderState::default() };
-    mark_restyled(&mut models, [switch(&restyled, true), switch(&image_only, false)].iter());
+    mark_restyled(&mut models, [switch(&restyled, true), switch(&wrapped, false)].iter());
     let marked: Vec<WorldPassUse> = models[0].sections.iter().map(|section| section.world_pass).collect();
-    assert_eq!(marked, [WorldPassUse::CastOnly, WorldPassUse::Drawn, WorldPassUse::Drawn]);
+    assert_eq!(marked, [WorldPassUse::CastOnly, WorldPassUse::CastOnly, WorldPassUse::Drawn]);
 }
 
 fn ray_hits<'a>(polygons: &[&'a ModelPolygon], origin: [f32; 3], dir: [f32; 3]) -> Vec<(f32, &'a ModelPolygon)> {

@@ -1,5 +1,4 @@
 use super::*;
-use super::materials::wet_picture;
 use p2_assets::{AlphaOperation, ColorOperation, MaterialClass, StopKind};
 use p2_assets::combiner::{Combine, CombinerNode, Input, MAX_STAGES, Mask, Source as Argument, StageOp, stage_program};
 
@@ -23,13 +22,16 @@ impl Game {
         if let Some(program) = self.stage_programs.get(&drawn) {
             return program.clone();
         }
+        let visits = self.switches.visits;
         let (id, export) = drawn;
         let program = if self.material_class(drawn) == Some(MaterialClass::Shader) {
             self.masked_program(id, export)
         } else {
             self.combiner_node(id, export, 0, &RenderState::default()).and_then(|node| stage_program(&node).ok())
         };
-        Arc::make_mut(&mut self.stage_programs).insert(drawn, program.clone());
+        if self.switches.visits == visits {
+            Arc::make_mut(&mut self.stage_programs).insert(drawn, program.clone());
+        }
         program
     }
 
@@ -66,7 +68,7 @@ impl Game {
     fn plain_input(&mut self, id: PackageId, material: i32) -> Option<StageInput> {
         let mut state = RenderState::default();
         let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly)?;
-        let plain = walk.switch.is_none() && state.opacity_override.is_none() && state.plain_coords();
+        let plain = !self.untracked_switch(&walk) && state.opacity_override.is_none() && state.plain_coords();
         let texture = walk.texture.filter(|_| plain)?;
         if walk.wet.is_some() {
             let parsed = self.texture_at(texture.0, texture.1)?;
@@ -111,7 +113,7 @@ impl Game {
             }
         }
         cube?;
-        if self.has_switched_input(combiner, 0) {
+        if self.switches.reads.is_none() && self.has_switched_input(combiner, 0) {
             return None;
         }
         colour_textures(&program).find(|input| !input.picture.cube).cloned()
@@ -156,7 +158,7 @@ impl Game {
                 StopKind::Combiner => self.combiner_node(package, export, depth + 1, &state).map_or(Input::Unsupported, |node| Input::Combiner(Box::new(node))),
                 StopKind::Constant(color) => Input::Constant(color),
                 StopKind::VertexColor => Input::VertexColor,
-                StopKind::Shader => Input::Unsupported,
+                StopKind::Shader | StopKind::Switch => Input::Unsupported,
             };
         }
         let (texture, cube) = match (walk.cube, walk.texture) {
@@ -173,10 +175,7 @@ impl Game {
             let cube = SpecularSource { image: picture.texture, combine: None, cube: true, env_map: None, mask: SpecularMask::None, tint: None, stages: None };
             return self.specular_image(cube);
         }
-        if let Some(wet) = self.wet_source(TextureSource { texture: Some(picture.texture), wet: picture.wet, ..TextureSource::default() }) {
-            return wet_picture(wet);
-        }
-        self.bitmap_picture(picture.texture, TextureDecode::Keep)
+        picture.wet.and_then(|wet| self.wet_picture(wet, picture.texture)).or_else(|| self.bitmap_picture(picture.texture, TextureDecode::Keep))
     }
 }
 

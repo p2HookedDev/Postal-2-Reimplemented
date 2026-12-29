@@ -93,6 +93,23 @@ impl<'a> ObjectProperties<'a> {
         })
     }
 
+    pub fn matrix(&self, name: &str) -> Option<[[f32; 4]; 4]> {
+        let mut matrix = None;
+        for layer in self.layers() {
+            let Some(StoredValue::Struct(planes)) = find(&layer.properties, name, 0) else { continue };
+            let rows = matrix.get_or_insert([[0.0; 4]; 4]);
+            for (row, plane) in rows.iter_mut().zip(["XPlane", "YPlane", "ZPlane", "WPlane"]) {
+                let Some(StoredValue::Struct(members)) = find(planes, plane, 0) else { continue };
+                for (component, axis) in row.iter_mut().zip(["X", "Y", "Z", "W"]) {
+                    if let Some(&StoredValue::Float(value)) = find(members, axis, 0) {
+                        *component = value;
+                    }
+                }
+            }
+        }
+        matrix
+    }
+
     fn members<T: Default, const N: usize>(&self, name: &str, members: [&str; N], value: impl Fn(&StoredValue) -> Option<T>) -> [T; N] {
         members.map(|member| self.member(name, 0, member).and_then(|(_, stored)| value(stored)).unwrap_or_default())
     }

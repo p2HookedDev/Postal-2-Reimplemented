@@ -64,6 +64,125 @@ fn a_color_is_tagged_with_its_struct_name_and_stored_blue_first() {
 }
 
 #[test]
+fn nested_structs_keep_missing_and_zero_members_apart_and_leave_the_next_tag_readable() {
+    const AXES: [&str; 4] = ["X", "Y", "Z", "W"];
+    let rows = [
+        ("XPlane", Some([Some(2.5), Some(0.0), None, Some(-1.0)])),
+        ("YPlane", Some([None, None, Some(4.0), None])),
+        ("ZPlane", None),
+        ("WPlane", Some([None; 4])),
+    ];
+    for earlier_names in [0, 64, 8192] {
+        let mut builder = PackageBuilder::new("Fixture");
+        builder.names.extend((0..earlier_names).map(|i| format!("Filler{i}")));
+        let [vector, matrix] = ["Vector", "Matrix"].map(|name| builder.struct_type(name));
+        let plane = builder.derived_struct("Plane", vector);
+        for (axis, owner) in AXES.into_iter().zip([vector, vector, vector, plane]) {
+            builder.property(owner, axis, PropertyType::Float, 0);
+        }
+        for (row, _) in rows {
+            builder.property(matrix, row, PropertyType::Struct(plane), 0);
+        }
+        let class = builder.class("TexMatrix", None);
+        builder.property(class, "Matrix", PropertyType::Struct(matrix), 0);
+        builder.int_property(class, "Count", 0);
+        let object = builder.object(class, "Turned");
+        let fields = rows.into_iter().filter_map(|(row, values)| {
+            let fields = AXES.into_iter().zip(values?).filter_map(|(axis, value)| Some((axis, DefaultValue::Float(value?)))).collect();
+            Some((row, DefaultValue::Struct { name: "Plane", fields }))
+        });
+        builder.default_value(object, "Matrix", DefaultValue::Struct { name: "Matrix", fields: fields.collect() });
+        builder.default_int(object, "Count", 3);
+        let bytes = builder.bytes();
+        let package = Package::parse(&bytes).unwrap();
+
+        let read = Objects::new(&NoImports).read(Source { package: &package, data: &bytes }, object as usize - 1).unwrap();
+        assert!(read.saved.properties.skipped.is_empty());
+        for (row, values) in rows {
+            let found = read.member("Matrix", 0, row).map(|(_, plane)| {
+                let StoredValue::Struct(members) = plane else { panic!("{row} is not a struct") };
+                assert!(members.skipped.is_empty());
+                AXES.map(|axis| members.values.iter().find(|member| &*member.name == axis).map(|member| member.value.clone()))
+            });
+            assert_eq!(found, values.map(|values| values.map(|value| value.map(StoredValue::Float))), "{row} after {earlier_names} names");
+        }
+        assert_eq!(read.int("Count"), 3);
+        let export = &package.exports[object as usize - 1];
+        assert_eq!(read.native_offset, export.serial_offset + export.serial_size);
+    }
+}
+
+#[test]
+fn struct_members_are_encoded_like_the_tags_of_an_object() {
+    let values = || {
+        vec![
+            ("Text", DefaultValue::Str("Wall".to_owned())),
+            ("Count", DefaultValue::Int(-7)),
+            ("Scale", DefaultValue::Float(0.5)),
+            ("Kind", DefaultValue::Byte(9)),
+            ("Lit", DefaultValue::Bool(true)),
+            ("Dark", DefaultValue::Bool(false)),
+            ("Label", DefaultValue::Name(1)),
+            ("Link", DefaultValue::Object(-64)),
+            ("Place", DefaultValue::Vector([1.0, 2.0, 3.0])),
+            ("Turn", DefaultValue::Rotator([4, 5, 6])),
+            ("Tint", DefaultValue::Color([1, 2, 3, 4])),
+            ("Inner", DefaultValue::Struct { name: "Pair", fields: vec![("Count", DefaultValue::Int(8))] }),
+        ]
+    };
+    let mut builder = PackageBuilder::new("Fixture");
+    let class = builder.class("Holder", None);
+    let [plain, nested] = ["Plain", "Nested"].map(|name| builder.object(class, name));
+    for (property, value) in values() {
+        builder.default_value(plain, property, value);
+    }
+    builder.default_value(nested, "Held", DefaultValue::Struct { name: "Holder", fields: values() });
+    let bytes = builder.bytes();
+    let package = Package::parse(&bytes).unwrap();
+    let [plain, nested] = [plain, nested].map(|object| &package.exports[object as usize - 1]);
+    let mut r = package.export_reader(&bytes, nested).unwrap();
+    let tag = package.read_tag(&mut r).unwrap().unwrap();
+    assert_eq!((tag.kind, tag.struct_name.map(|name| package.name(name))), (Some(TagKind::Struct), Some("Holder")));
+    assert_eq!(r.bytes(tag.size).unwrap(), &bytes[plain.serial_offset..][..plain.serial_size]);
+    assert!(package.read_tag(&mut r).unwrap().is_none());
+    assert!(r.at_end());
+}
+
+#[test]
+fn a_struct_tag_takes_the_shortest_size_that_holds_its_members() {
+    let text = |length| vec![("Text", DefaultValue::Str("a".repeat(length)))];
+    let cases = [
+        (Vec::new(), 1, 0),
+        (vec![("Flag", DefaultValue::Byte(7))], 4, 0),
+        (vec![("Flag", DefaultValue::Byte(7)), ("Label", DefaultValue::Name(1)), ("Other", DefaultValue::Object(-1))], 12, 0),
+        (vec![("Flag", DefaultValue::Byte(7)), ("X", DefaultValue::Float(1.0)), ("Y", DefaultValue::Float(2.0))], 16, 0),
+        (text(245), 255, 1),
+        (text(246), 256, 2),
+        (text(65524), 65535, 2),
+        (text(65525), 65536, 4),
+    ];
+    for (fields, size, width) in cases {
+        let mut builder = PackageBuilder::new("Fixture");
+        let class = builder.class("Holder", None);
+        let object = builder.object(class, "Held");
+        builder.default_value(object, "Note", DefaultValue::Struct { name: "Note", fields });
+        builder.default_int(object, "Count", 3);
+        let bytes = builder.bytes();
+        let package = Package::parse(&bytes).unwrap();
+        let mut r = package.export_reader(&bytes, &package.exports[object as usize - 1]).unwrap();
+        let start = r.pos();
+        let tag = package.read_tag(&mut r).unwrap().unwrap();
+        assert_eq!((tag.kind, tag.size, r.pos() - start), (Some(TagKind::Struct), size, 3 + width));
+        r.bytes(size).unwrap();
+        let tag = package.read_tag(&mut r).unwrap().unwrap();
+        assert_eq!((package.name(tag.name), tag.kind), ("Count", Some(TagKind::Int)));
+        assert_eq!(r.i32().unwrap(), 3);
+        assert!(package.read_tag(&mut r).unwrap().is_none());
+        assert!(r.at_end());
+    }
+}
+
+#[test]
 fn indexed_references_fill_their_own_elements_and_leave_the_next_tag_readable() {
     let mut builder = PackageBuilder::new("Fixture");
     let class = builder.class("Cubemap", None);

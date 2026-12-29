@@ -2,7 +2,7 @@
 pub(crate) enum MaterialKind {
     Texture, Cubemap, Shader, FinalBlend, ColorModifier, OpacityModifier, ConstantColor, FadeColor, VertexColor, Combiner,
     WetTexture, MaterialSwitch, Modifier, TexPanner, TexRotator, TexOscillator, TexEnvMap, TexScaler,
-    TexCoordSource, OtherTexModifier,
+    TexCoordSource, TexMatrix, OtherTexModifier,
 }
 
 macro_rules! material_classes {
@@ -50,7 +50,7 @@ material_classes! {
     FireTexture: FractalTexture => Texture,
     IceTexture: FractalTexture => Texture,
     WaterTexture: FractalTexture,
-    FluidTexture: WaterTexture,
+    FluidTexture: WaterTexture => Texture,
     WaveTexture: WaterTexture => Texture,
     WetTexture: WaterTexture => WetTexture,
     ShadowBitmapMaterial: BitmapMaterial,
@@ -71,7 +71,7 @@ material_classes! {
     TexModifier: Modifier => OtherTexModifier,
     TexCoordSource: TexModifier => TexCoordSource,
     TexEnvMap: TexModifier => TexEnvMap,
-    TexMatrix: TexModifier => OtherTexModifier,
+    TexMatrix: TexModifier => TexMatrix,
     TexOscillator: TexModifier => TexOscillator,
     TexPanner: TexModifier => TexPanner,
     TexRotator: TexModifier => TexRotator,

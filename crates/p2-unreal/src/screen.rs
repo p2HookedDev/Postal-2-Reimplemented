@@ -38,6 +38,7 @@ impl<L: LoaderRef> Vm<L> {
             material,
             colour,
             size: self.store.read_or(effect, Prop::OverlaySizeFactor, 0.0),
+            cinematics_ratio: self.cinematics(),
             at: [self.store.read_or(effect, Prop::OverlayXPos, 0.0), self.store.read_or(effect, Prop::OverlayYPos, 0.0)],
             style: ERenderStyle::from_byte(self.store.read_or(effect, Prop::OverlayStyle, 0u8)),
             alpha,

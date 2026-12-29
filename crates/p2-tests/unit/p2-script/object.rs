@@ -55,3 +55,36 @@ fn saved_tags_override_defaults_by_element_and_struct_member() {
     assert_eq!((object.byte("Format"), object.bool("bMasked"), object.float("Missing")), (5, true, 0.0));
     assert!(object.object("Skins").is_some_and(|(pkg, reference)| std::ptr::eq(pkg, &object_pkg) && reference == 7));
 }
+
+#[test]
+fn a_saved_matrix_overrides_single_components_of_its_defaults() {
+    let package = package();
+    let plane = |members: &[(&str, f32)]| {
+        let members: Vec<_> = members.iter().map(|&(axis, value)| (axis, 0, StoredValue::Float(value))).collect();
+        StoredValue::Struct(tags(&members))
+    };
+    let matrix = |planes: &[(&str, u32, StoredValue)]| StoredValue::Struct(tags(planes));
+    let layer = |values: &[(&str, u32, StoredValue)]| Layer { package: &package, properties: tags(values) };
+    let root = layer(&[
+        ("Matrix", 0, matrix(&[
+            ("XPlane", 0, plane(&[("X", 1.0), ("Y", 2.0), ("Z", 3.0), ("W", 4.0)])),
+            ("YPlane", 0, plane(&[("X", 5.0), ("Y", 6.0)])),
+        ])),
+        ("Inherited", 0, matrix(&[("WPlane", 0, plane(&[("W", 1.0)]))])),
+    ]);
+    let class = layer(&[("Matrix", 0, matrix(&[("XPlane", 0, plane(&[("Y", 20.0), ("Z", 30.0)]))]))]);
+    let saved = layer(&[
+        ("matrix", 0, matrix(&[("xplane", 0, plane(&[("y", 0.0)])), ("ZPlane", 0, plane(&[("W", 9.0)]))])),
+        ("Empty", 0, matrix(&[])),
+        ("Second", 1, matrix(&[])),
+        ("Number", 0, StoredValue::Float(1.0)),
+    ]);
+    let object = ObjectProperties { defaults: vec![Arc::new(root), Arc::new(class)].into(), saved, native_offset: 0 };
+
+    assert_eq!(object.matrix("Matrix"), Some([[1.0, 0.0, 30.0, 4.0], [5.0, 6.0, 0.0, 0.0], [0.0, 0.0, 0.0, 9.0], [0.0; 4]]));
+    assert_eq!(object.matrix("Inherited"), Some([[0.0; 4], [0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, 1.0]]));
+    assert_eq!(object.matrix("Empty"), Some([[0.0; 4]; 4]));
+    for name in ["Missing", "Second", "Number"] {
+        assert_eq!(object.matrix(name), None, "{name}");
+    }
+}

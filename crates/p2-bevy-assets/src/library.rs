@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::image::Image;
 use p2_assets::combiner::{MaskInput, StageProgram};
-use p2_assets::{BaseTexture, Blending, CombineOps, MaterialWalk, Mip, RenderState, Texture, TextureAnimation, TextureFormat, UvModifier, base_texture, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
-use p2_render_cpu::{FlipbookClock, WetClock, WetSim};
+use p2_assets::{BaseTexture, Blending, CombineOps, MaterialWalk, Mip, RenderState, Texture, TextureAnimation, TextureFormat, UvModifier, material_segment, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
+use p2_render_cpu::FlipbookClock;
 use crate::{alpha_on_color_image, cube_image, TextureDecode, texture_image, texture_with_constant_alpha, texture_with_opacity};
 use p2_package::{Loader, Package, PackageId, ResolveError, Resolved};
 use p2_script::{LayoutCache, Objects, Source};
@@ -34,12 +34,29 @@ pub struct Library {
     user_data: Option<PathBuf>,
 }
 
+type MaterialId = (PackageId, usize);
+pub type MaterialChoices = FxHashMap<MaterialId, Option<MaterialId>>;
+
+#[derive(Default, Clone, PartialEq, Eq, Debug)]
+pub struct SwitchReads {
+    pub inputs: Vec<(MaterialId, Option<MaterialId>)>,
+    pub cycle: bool,
+}
+
+#[derive(Default, Clone)]
+struct SwitchWalk {
+    selected: MaterialChoices,
+    reads: Option<SwitchReads>,
+    visits: u64,
+}
+
 #[derive(Clone)]
 pub struct Game {
     loader: Loader,
     pub system: PathBuf,
     /// Safe to keep: the loader never drops a package, so no address in its keys is reused.
     layouts: LayoutCache,
+    switches: SwitchWalk,
     stage_programs: Arc<FxHashMap<(PackageId, usize), Option<StageProgram<StageInput>>>>,
     textures: Arc<residency::Textures>,
     resident: Arc<residency::Textures>,
@@ -115,6 +132,7 @@ pub enum GlowSource {
     Baked([(PackageId, usize); 2]),
     /// The mask of a second pass that repeats the staged colour without light.
     StageMask((PackageId, usize)),
+    DiffuseMask((PackageId, usize)),
     /// A colour with its own coordinates, blended over the lit base by the mask in the base alpha.
     Moving { color: (PackageId, usize), mask: (PackageId, usize) },
 }
@@ -162,7 +180,7 @@ struct Walk {
 
 pub struct SectionTexture {
     pub picture: Picture,
-    pub glow: Option<Image>,
+    pub glow: Option<Picture>,
     pub detail: Option<Picture>,
     pub specular: Option<(Picture, SpecularParams)>,
     pub state: RenderState,
@@ -174,9 +192,15 @@ pub struct UnlitPicture {
     pub clamp: [bool; 2],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TileStyle {
+    Masked,
+    Translucent,
+}
+
 pub struct SourceLayers {
     pub picture: Picture,
-    pub glow: Option<Image>,
+    pub glow: Option<Picture>,
 }
 
 pub struct Picture {
@@ -193,17 +217,9 @@ pub struct MovieTexture {
 
 pub enum ImageAnimation {
     Movie(Box<MovieTexture>),
-    Wet(Box<WetSource>),
     Flipbook(Flipbook),
     Procedural(Box<ProceduralSource>),
     Projector(Box<ProjectorUv>),
-}
-
-pub struct WetSource {
-    sim: WetSim,
-    texture: Texture,
-    palette: Vec<[u8; 4]>,
-    clock: WetClock,
 }
 
 pub struct ParsedTexture {
@@ -214,12 +230,6 @@ pub struct ParsedTexture {
 pub struct Flipbook {
     frames: Vec<Vec<u8>>,
     clock: FlipbookClock,
-}
-
-impl From<WetSource> for ImageAnimation {
-    fn from(wet: WetSource) -> Self {
-        Self::Wet(Box::new(wet))
-    }
 }
 
 impl From<ProceduralSource> for ImageAnimation {
@@ -238,15 +248,8 @@ impl ImageAnimation {
     pub fn tick(&mut self, delta: f32, seconds: f64) -> bool {
         match self {
             Self::Movie(_) => false,
-            Self::Wet(wet) => {
-                let due = wet.clock.tick(delta);
-                if due {
-                    wet.sim.step();
-                }
-                due
-            }
             Self::Flipbook(flipbook) => flipbook.clock.tick(delta),
-            Self::Procedural(procedural) => procedural.tick(delta),
+            Self::Procedural(procedural) => procedural.tick(delta, crate::texture_quality().no_fractal_anim),
             Self::Projector(uv) => uv.tick(seconds),
         }
     }
@@ -254,7 +257,6 @@ impl ImageAnimation {
     pub fn write(&self, data: &mut [u8]) {
         match self {
             Self::Movie(_) => {}
-            Self::Wet(wet) => procedural::write_indices(wet.sim.indices(), wet.texture.masked, &wet.palette, data),
             Self::Procedural(procedural) => procedural.write(data),
             Self::Projector(uv) => uv.write(data),
             Self::Flipbook(flipbook) => {
@@ -279,6 +281,16 @@ impl Picture {
         (self.image, self.animation)
     }
 
+    pub fn sync_flipbook(&mut self, source: &ImageAnimation) {
+        if let (Some(ImageAnimation::Flipbook(target)), ImageAnimation::Flipbook(source)) = (&mut self.animation, source)
+            && target.frames.len() == source.frames.len()
+            && let Some(data) = self.image.data.as_mut()
+        {
+            target.clock.clone_from(&source.clock);
+            data.copy_from_slice(&target.frames[target.clock.shown()]);
+        }
+    }
+
     pub fn into_first_frame(self) -> Image {
         self.image
     }
@@ -296,7 +308,6 @@ impl Picture {
         let change_all = |data: &mut [u8]| data.as_chunks_mut::<4>().0.iter_mut().for_each(&change);
         match &mut self.animation {
             Some(ImageAnimation::Flipbook(flipbook)) => flipbook.frames.iter_mut().for_each(|frame| change_all(frame)),
-            Some(ImageAnimation::Wet(wet)) => wet.palette.iter_mut().for_each(&change),
             Some(ImageAnimation::Procedural(procedural)) => procedural.palette.iter_mut().for_each(&change),
             Some(ImageAnimation::Movie(_)) => self.animation = None,
             Some(ImageAnimation::Projector(_)) => return,
@@ -383,7 +394,7 @@ impl Library {
         let built = || -> Result<Game, LoadError> {
             let copies = self.user_data.as_deref().map(|data| game_folder_of(data, root, &system));
             let loader = Game::script_loader(&system, self.user_data.clone(), copies.as_deref())?;
-            Ok(Game { loader, system: system.clone(), layouts: LayoutCache::default(), stage_programs: Arc::default(), textures: Arc::default(), resident: Arc::default(), relaunches })
+            Ok(Game { loader, system: system.clone(), layouts: LayoutCache::default(), switches: SwitchWalk::default(), stage_programs: Arc::default(), textures: Arc::default(), resident: Arc::default(), relaunches })
         };
         let game = match self.games.entry(system.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => {

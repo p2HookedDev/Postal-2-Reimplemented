@@ -95,6 +95,38 @@ fn unrelated_quality_edits_and_mip_limits_with_no_effect_leave_materials_alone()
 }
 
 #[test]
+fn the_detail_bias_follows_the_device_without_changing_the_sampler_or_glow() {
+    use bevy::math::Vec4;
+    let mut app = sampler_app();
+    app.init_asset::<MeshLitMaterial>();
+    let sampler = TextureQuality::default().sampler(1, 0, 3, [ImageAddressMode::Repeat; 2]);
+    let bitmap = app.world_mut().resource_mut::<Assets<Image>>().add(image(sampler, 3));
+    let mut materials = app.world_mut().resource_mut::<Assets<MeshLitMaterial>>();
+    let mut layer = MeshLitMaterial::default();
+    layer.extension.layers.detail = Vec4::new(8.0, -0.5, 2.0, 1.0);
+    layer.extension.detail = Some(bitmap.clone());
+    let bound = materials.add(layer);
+    let bare = materials.add(MeshLitMaterial::default());
+    app.update();
+    for (bias, on, expected) in [("1.25", "True", 1.25), ("-1", "False", -1.0), ("bad", "True", -0.5)] {
+        app.insert_resource(Settings::read(|key| match key {
+            "ini:Engine.Engine.RenderDevice DetailTexMipBias" => bias,
+            "ini:Engine.Engine.RenderDevice DetailTextures" => on,
+            _ => "",
+        }.to_owned()));
+        app.update();
+        let layers = app.world().resource::<Assets<MeshLitMaterial>>();
+        let mat = layers.get(&bound).unwrap();
+        assert_eq!(mat.extension.detail.as_ref(), Some(&bitmap));
+        assert_eq!(mat.extension.layers.detail, Vec4::new(8.0, expected, 2.0, f32::from(u8::from(on == "True"))));
+        let events = app.world().resource::<Messages<AssetEvent<MeshLitMaterial>>>();
+        assert!(events.iter_current_update_messages().any(|e| e.is_modified(bound.id())));
+        assert!(!events.iter_current_update_messages().any(|e| e.is_modified(bare.id())));
+        assert!(app.world().resource::<ChangedSamplers>().images.is_empty());
+    }
+}
+
+#[test]
 fn a_detail_change_refreshes_samplers_and_materials() {
     let mut app = App::new();
     app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default()));

@@ -13,7 +13,6 @@ use p2_assets::{FadeLayer, FrameBufferBlending, RenderState, StaticMesh, UvModif
 use p2_bevy_assets::library::{SpecularCoords, SpecularParams, StageInput};
 use bevy::render::render_resource::ShaderType;
 
-pub(crate) const DETAIL_MIP_BIAS: f32 = -0.5;
 pub(crate) const STAGE_TEXTURES: usize = 8;
 pub(crate) const STAGE_CUBE: u32 = STAGE_TEXTURES as u32 + 1;
 const ARG_COMPLEMENT: u32 = 16;
@@ -32,6 +31,7 @@ pub(crate) struct StageData {
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
 pub struct ShaderLayers {
+    /// x detail UV scale, y its mip bias, z glow mode (1 staged, 2 moving, 3 base alpha, 4 separate mask), w 1 for an enabled detail image.
     pub detail: Vec4,
     /// Specular layer: x mode (0 none, 1 add, 2 times base alpha, 3 times z, 4 times emissive alpha), y 1 for world
     /// space (else camera space), z the constant mask, w coordinates (0 cube, 1 2D at env-map coordinates, 2 2D at
@@ -107,6 +107,11 @@ pub(crate) enum StageRole {
 }
 
 impl ShaderLayers {
+    pub(crate) fn set_detail_quality(&mut self, quality: p2_bevy_assets::TextureQuality) {
+        self.detail.y = quality.detail_mip_bias;
+        self.detail.w = f32::from(u8::from(quality.detail_textures));
+    }
+
     pub(crate) fn stage_role(&self) -> Option<StageRole> {
         (self.stage_count != 0).then_some(if self.specular.w == f32::from(SpecularCoords::Staged as u8) {
             StageRole::Specular
@@ -275,7 +280,7 @@ impl Layers {
             specular => (specular.map(|(image, _)| image), None),
         };
         let params = ShaderLayers {
-            detail: Vec4::new(scale, DETAIL_MIP_BIAS, 0.0, f32::from(u8::from(!p2_bevy_assets::texture_quality().detail_textures))),
+            detail: Vec4::new(scale, 0.0, 0.0, 0.0),
             specular: shader_params,
             secondary_u: Vec4::X,
             secondary_v: Vec4::Y,
@@ -323,8 +328,11 @@ impl Layers {
         if state.unlit {
             layers.params.lighting = LIGHT_UNLIT;
         }
-        if state.glow_from_base {
-            layers.params.detail.z = 3.0;
+        if let Some(mask) = state.glow_from_base {
+            layers.params.detail.z = match mask {
+                p2_assets::GlowMask::BaseAlpha => 3.0,
+                p2_assets::GlowMask::TextureAlpha => 4.0,
+            };
         }
         Self { pass, fade: state.fade, static_light_1x: state.static_light_1x == Some(true), switchable: state.switch.is_some(), ..layers }
     }
@@ -440,7 +448,12 @@ macro_rules! layered_material {
         crate::modern::modern_bound!($name);
 
         impl $name {
-            pub fn with_images(self, layers: &crate::world::shader_layers::Layers) -> Self {
+            pub fn with_images(mut self, layers: &crate::world::shader_layers::Layers) -> Self {
+                if layers.detail.is_some() {
+                    self.layers.set_detail_quality(p2_bevy_assets::texture_quality());
+                } else {
+                    self.layers.detail.w = 0.0;
+                }
                 let ([detail, specular, flat_specular], [stage_0, stage_1, stage_2, stage_3, stage_4, stage_5, stage_6, stage_7], stage_cube) = layers.images();
                 Self { detail, specular, flat_specular, stage_0, stage_1, stage_2, stage_3, stage_4, stage_5, stage_6, stage_7, stage_cube, pass: layers.pass, ..self }
             }

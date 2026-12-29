@@ -3,7 +3,7 @@ use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageS
 
 const LOD_SET_LABEL: &str = "lod set ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextureQuality {
     pub detail: [u8; 5],
     pub min_lod: i32,
@@ -11,6 +11,7 @@ pub struct TextureQuality {
     pub anisotropy: u16,
     pub trilinear: bool,
     pub detail_textures: bool,
+    pub detail_mip_bias: f32,
     pub no_fractal_anim: bool,
 }
 
@@ -21,7 +22,7 @@ impl Default for TextureQuality {
 }
 
 impl TextureQuality {
-    const DEFAULT: Self = Self { detail: [0; 5], min_lod: 0, max_lod: i32::MAX, anisotropy: 1, trilinear: true, detail_textures: true, no_fractal_anim: false };
+    const DEFAULT: Self = Self { detail: [0; 5], min_lod: 0, max_lod: i32::MAX, anisotropy: 1, trilinear: true, detail_textures: true, detail_mip_bias: -0.5, no_fractal_anim: false };
 
     pub fn detail_level(text: &str) -> u8 {
         let text = text.trim();

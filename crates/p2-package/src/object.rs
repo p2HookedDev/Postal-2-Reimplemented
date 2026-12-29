@@ -53,7 +53,8 @@ impl TagKind {
 /// Size codes 0-4 of a tag; codes 5, 6 and 7 mean the size follows the info byte as a u8, u16 or u32.
 pub const TAG_FIXED_SIZES: [usize; 5] = [1, 2, 4, 12, 16];
 pub const TAG_SIZE_IN_U8: u8 = 5;
-const TAG_SIZE_IN_U16: u8 = 6;
+pub const TAG_SIZE_IN_U16: u8 = 6;
+pub const TAG_SIZE_IN_U32: u8 = 7;
 const INFO_KIND: u8 = 0x0f;
 const INFO_SIZE_SHIFT: u8 = 4;
 const INFO_SIZE: u8 = 0x07;
