@@ -351,6 +351,9 @@ fn shared_visibility(ao: March, sky: March, up: vec3<f32>) -> vec2<f32> {
 }
 
 fn ambient_and_sky(p: Pixel) -> vec2<f32> {
+    if params.slices == 0u && params.sky_on == 0u {
+        return vec2(1.0);
+    }
     let ao_fade = 1.0 - smoothstep(AO_FADE_FROM, AO_FADE_TO, p.dist);
     let ao_reach = screen_reach(params.radius, p.dist, AO_SCREEN_SHARE);
     let ao_bias = min(length(p.here) * DEPTH_BIAS, params.radius * DEPTH_BIAS_MOST);
@@ -487,6 +490,9 @@ fn light_contact(p: Pixel) -> f32 {
             let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
             let confidence = (1.0 - smoothstep(CONTACT_TAIL_FROM, 1.0, tap.t)) * (1.0 - smoothstep(thickness * CONTACT_THICK_FADE, thickness, wide)) * smoothstep(0.0, CONTACT_EDGE_FADE, edge);
             hit += confidence * CONTACT_HIT;
+            if hit >= 1.0 {
+                break;
+            }
         }
     }
     let strength = toward.w * (1.0 - smoothstep(CONTACT_FADE_FROM, CONTACT_FADE_TO, p.dist)) * smoothstep(CONTACT_FACING_LEAST, CONTACT_FACING_FULL, facing);

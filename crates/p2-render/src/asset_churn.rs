@@ -12,11 +12,14 @@ use crate::lighting::actor_light::ActorLitMaterial;
 use crate::world::mesh_light::MeshLitMaterial;
 use crate::world::terrain_material::{TerrainLayerMaterial, TerrainMaterial};
 
+#[derive(bevy::ecs::resource::Resource, Clone, Copy, Default, Debug)]
+pub struct AssetWrites(pub [u32; 4]);
+
 pub struct AssetChurnPlugin;
 
 impl Plugin for AssetChurnPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, log_asset_churn.run_if(resource_exists::<Assets<ActorLitMaterial>>).run_if(resource_exists::<Assets<MeshLitMaterial>>));
+        app.init_resource::<AssetWrites>().add_systems(Update, log_asset_churn.run_if(resource_exists::<Assets<ActorLitMaterial>>).run_if(resource_exists::<Assets<MeshLitMaterial>>));
     }
 }
 
@@ -33,15 +36,17 @@ fn log_asset_churn(
     mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     mut actor_events: MessageReader<AssetEvent<ActorLitMaterial>>,
     mut mesh_material_events: MessageReader<AssetEvent<MeshLitMaterial>>,
+    (mut image_events, mut writes): (MessageReader<AssetEvent<Image>>, bevy::ecs::prelude::ResMut<AssetWrites>),
     mut counts: Local<[u32; 3]>,
     mut since: Local<f32>,
 ) {
     fn changed<A: Asset>(events: &mut MessageReader<AssetEvent<A>>) -> u32 {
         events.read().filter(|event| matches!(event, AssetEvent::Modified { .. })).count() as u32
     }
-    counts[0] += changed(&mut mesh_events);
-    counts[1] += changed(&mut actor_events);
-    counts[2] += changed(&mut mesh_material_events);
+    writes.0 = [changed(&mut mesh_events), changed(&mut image_events), changed(&mut actor_events), changed(&mut mesh_material_events)];
+    counts[0] += writes.0[0];
+    counts[1] += writes.0[2];
+    counts[2] += writes.0[3];
     *since += time.delta_secs();
     if *since < 1.0 {
         return;

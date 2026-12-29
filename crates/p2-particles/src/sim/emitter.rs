@@ -90,7 +90,9 @@ impl Emitter {
         &self.hits.sounds
     }
 
-    pub fn tick_colliding(&mut self, dt: f32, owner: Owner, collide: &mut Collide) {
+    /// Returns whether geometry may have changed during this step.
+    pub fn tick_colliding(&mut self, dt: f32, owner: Owner, collide: &mut Collide) -> bool {
+        let mut changed = self.owner != owner;
         self.owner = owner;
         self.hits.sounds.clear();
         self.destroyed = false;
@@ -119,6 +121,7 @@ impl Emitter {
             self.hits.spawns.clear();
             self.hits.emitter = index;
             if !e.warmed_up && ticks_per_second != 0.0 && warmup != 0.0 {
+                changed = true;
                 let ticks = (e.props.lifetime_range.center() * warmup * ticks_per_second) as i32;
                 let step = 1.0 / ticks_per_second;
                 for _ in 0..ticks {
@@ -129,12 +132,15 @@ impl Emitter {
             if !e.all_particles_dead {
                 e.inactive_time = if e.inactive { e.inactive_time + dt } else { 0.0 };
                 let limit = e.props.seconds_before_inactive;
-                if limit == 0.0 || e.inactive_time <= limit {
+                // A killed emitter must finish draining even if it never returns to view.
+                if e.props.kill_pending || limit == 0.0 || e.inactive_time <= limit {
+                    changed = true;
                     e.update(dt, &owner, &mut self.rng, &others, collide, &mut self.hits);
                 }
                 e.inactive = true;
                 all_dead = false;
                 if e.props.use_actor_forces {
+                    changed = true;
                     any_forces = true;
                     for force in self.forces.iter() {
                         e.handle_actor_force(force, dt);
@@ -143,6 +149,7 @@ impl Emitter {
                 let branches = std::mem::take(&mut e.beam_points.branches);
                 let branch_target = e.props.beam.branch_emitter.map(|target| target.min(count - 1));
                 if !self.hits.spawns.is_empty() {
+                    changed = true;
                     let scale = e.props.use_spawned_velocity_scale.then_some(e.props.spawned_velocity_scale_range);
                     let target = e.props.spawn_from_other_emitter.unwrap_or(0).min(count - 1);
                     spawn_hits(&mut self.emitters, target, &self.hits.spawns, scale, &owner, &mut self.rng);
@@ -150,16 +157,19 @@ impl Emitter {
                 if let Some(target) = branch_target
                     && !branches.is_empty()
                 {
+                    changed = true;
                     spawn_branches(&mut self.emitters, target, &branches, &owner, &mut self.rng);
                 }
             } else if e.props.auto_reset && !self.settings.auto_reset {
                 if e.time_till_reset - dt <= 0.0 {
+                    changed = true;
                     e.time_till_reset = e.props.auto_reset_time_range.rand(&mut self.rng);
                     e.reset(&mut self.rng);
                 } else {
                     e.time_till_reset -= dt;
                 }
             } else if e.props.auto_destroy && !self.settings.auto_destroy && self.endings == Endings::Decide {
+                changed = true;
                 e.props.disabled = true;
                 e.auto_disabled = true;
             }
@@ -168,14 +178,15 @@ impl Emitter {
         self.bounding_box = bounds;
         self.cylinder.update(any_forces, bounds, owner.location);
         if !all_dead {
-            return;
+            return changed;
         }
         if any_enabled && self.settings.auto_destroy {
             self.destroyed = self.endings == Endings::Decide;
-            return;
+            return changed;
         }
         if self.settings.auto_reset && !self.settings.auto_destroy {
             if self.time_till_reset - dt <= 0.0 {
+                changed = true;
                 self.global_offset = self.settings.global_offset_range.rand(&mut self.rng);
                 self.time_till_reset = self.settings.time_till_reset_range.rand(&mut self.rng);
                 for e in &mut self.emitters {
@@ -185,6 +196,7 @@ impl Emitter {
                 self.time_till_reset -= dt;
             }
         }
+        changed
     }
 
     pub fn reinitialize(&mut self, index: usize, props: EmitterProperties) {

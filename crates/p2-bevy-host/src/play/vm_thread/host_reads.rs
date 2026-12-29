@@ -9,10 +9,19 @@ impl Simulation {
         self.actors.quiet.wake(&mut self.vm.store, since);
         self.lights.written.extend_from_slice(&self.actors.quiet.written);
         self.level_lines.written.extend_from_slice(&self.actors.quiet.written);
-        self.actors.time_dilation = self.vm.time_dilation().to_bits();
+        self.set_read_dilation(self.vm.time_dilation().to_bits());
         self.actors.cull_volume = self.vm.set_cull_view(self.view.and_then(|view| view.actor));
         let hidden_pawn = photo.hidden_pawn(&self.vm);
         self.actors.view_key = ViewKey { viewed: self.view.and_then(|view| view.actor), behind: self.view.is_some_and(|view| view.behind), hidden_pawn, ..self.actors.view_key };
+    }
+
+    fn set_read_dilation(&mut self, dilation: u32) {
+        if self.actors.time_dilation == 1.0f32.to_bits() && dilation != self.actors.time_dilation {
+            // At normal speed ownership cannot affect particle time.
+            let sent = &self.actors.sent;
+            self.actors.quiet.actors.retain(|id| sent.get(id).is_some_and(|s| s.frame.emitters_disabled.is_empty()));
+        }
+        self.actors.time_dilation = dilation;
     }
 
     // HUD scripts can write objects between batches. Within a batch pass_actor only reads the VM.
@@ -46,7 +55,7 @@ impl Simulation {
                 && store.object(actor).drawn() <= sent.read_at
                 && sent.others.iter().all(|&other| store.object(other).drawn() <= sent.read_at)
         };
-        let quiet = |steady: bool, disabled: &[bool]| steady && disabled.is_empty() && !distance_limited;
+        let quiet = |steady: bool, disabled: &[bool]| steady && !distance_limited && (disabled.is_empty() || time_dilation == 1.0f32.to_bits());
         let sent = actors.sent.get_mut(&actor);
         if sent.as_deref().is_some_and(undrawn) {
             self.diagnostics.reads[0] += 1;
@@ -64,7 +73,7 @@ impl Simulation {
         mirror_native_words(vm, &mut actors.mirrored, actor, frame);
         let always = sent.as_deref().is_some_and(|sent| !sent.steady);
         self.diagnostics.reads[if always { 2 } else { 1 }] += 1;
-        if self.vm.diagnostics.tick_profile.is_some()
+        if self.diagnostics.collect_reads_by_class
             && let Some(class) = store.object(actor).class
         {
             self.diagnostics.reads_by_class.entry(class).or_default()[usize::from(always)] += 1;
@@ -347,6 +356,8 @@ mod tests {
             package.property(actor, name, PropertyType::Float, 0);
         }
         package.property(actor, "bOwnerNoSee", PropertyType::Bool, 0);
+        package.array_property(actor, "Emitters", PropertyType::Object, 0);
+        package.property(actor, "Disabled", PropertyType::Bool, 0);
         package.array_property(actor, "Skins", PropertyType::Object, 0);
         let dir = package.write_to_temp(dir).expect("the package is written");
         let mut loader = Loader::new(&dir, &["*.u".into()]).expect("the folder is read");
@@ -401,6 +412,62 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "CPU throughput probe"]
+    fn steady_emitter_read_throughput() {
+        let Fixture { mut sim, class } = fixture("steady-emitter-reads");
+        let actors: Vec<_> = (0..1000).map(|_| {
+            let actor = sim.vm.new_object(class, None);
+            let child = sim.vm.new_object(class, None);
+            assert!(sim.vm.store.set(actor, classes::Emitter::Emitters, Value::Array(vec![Value::Object(Some(child))])));
+            actor
+        }).collect();
+        let mut frame = VmFrame::default();
+        let mut samples = [0; 301];
+        for sample in &mut samples {
+            let photo = photo::PhotoMode::read(&mut sim.vm);
+            sim.begin_reads(photo);
+            sim.prepare_actor_batch();
+            let start = Instant::now();
+            for &actor in &actors {
+                sim.pass_actor(actor, &mut frame);
+            }
+            *sample = start.elapsed().as_nanos();
+        }
+        assert_eq!(frame.actor_changes.len(), actors.len());
+        assert_eq!(frame.actor_changes[0].1.emitters_disabled, [false]);
+        samples.sort_unstable();
+        eprintln!("1000 steady emitter reads median={} ns p95={} ns", samples[150], samples[285]);
+    }
+
+    #[test]
+    fn stable_emitters_wake_for_child_changes_and_slow_motion() {
+        let mut fixtures = [fixture("quiet-emitter-full"), fixture("quiet-emitter-reduced")];
+        let actor = made(&mut fixtures);
+        let child = made(&mut fixtures);
+        for f in &mut fixtures {
+            assert!(f.sim.vm.store.set(actor, classes::Emitter::Emitters, Value::Array(vec![Value::Object(Some(child))])));
+        }
+        open(&mut fixtures);
+        same_pass(&mut fixtures, &[actor]);
+        assert!(quiet(&fixtures, actor));
+        for f in &mut fixtures {
+            assert!(f.sim.vm.store.set(child, classes::ParticleEmitter::Disabled, Value::Bool(true)));
+        }
+        open(&mut fixtures);
+        assert_eq!(same_pass(&mut fixtures, &[actor]), [actor]);
+        assert!(quiet(&fixtures, actor));
+        for f in &mut fixtures {
+            f.sim.set_read_dilation(0.25f32.to_bits());
+        }
+        assert!(!quiet(&fixtures, actor));
+        same_pass(&mut fixtures, &[actor]);
+        assert!(!quiet(&fixtures, actor));
+        open(&mut fixtures);
+        same_pass(&mut fixtures, &[actor]);
+        assert!(quiet(&fixtures, actor));
+    }
+
+    #[test]
     fn changing_dilation_keeps_non_emitters_quiet() {
         let Fixture { mut sim, class } = fixture("quiet-dilation");
         let actor = sim.vm.new_object(class, None);
@@ -408,7 +475,7 @@ mod tests {
         sim.begin_reads(photo);
         pass(&mut sim, Scan::Reduced, &[actor]);
         for scale in [0.25f32, 0.75, 1.0] {
-            sim.actors.time_dilation = scale.to_bits();
+            sim.set_read_dilation(scale.to_bits());
             let before = sim.diagnostics.reads;
             let window = pass(&mut sim, Scan::Reduced, &[actor]);
             assert!(window.changes.is_empty());

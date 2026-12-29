@@ -1,7 +1,7 @@
 import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx};
 import package::p2_render::shadow_common::SUN_FACING_FADE;
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
-import package::p2_render::lamp_book::{Book, lamp_color, lamp_fade_brightness, lamp_place, lamp_reaches, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_scale, list_word, states_eye};
+import package::p2_render::lamp_book::{Book, lamp_color, lamp_fade_brightness, lamp_place, lamp_reaches, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_bias, list_word, states_eye};
 import package::p2_render::lamp_tiles::cube_atlas_shadow;
 
 fn no_lamps() -> LampLight {
@@ -65,10 +65,9 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
         return at;
     }
     var cone = 1.0;
-    let spot_scale = lamp_spot_scale(book, lamp);
-    if spot_scale > 0.0 {
-        let spot = lamp_spot(book, lamp);
-        cone = spot_cone(dot(-spot.xyz, at.to_lamp) * spot_scale + spot.w);
+    let spot = lamp_spot(book, lamp);
+    if spot.w > 0.0 {
+        cone = spot_cone(dot(-spot.xyz, at.to_lamp) * spot.w + lamp_spot_bias(book, lamp));
     }
     if cone == 0.0 {
         return at;
@@ -127,8 +126,11 @@ fn lamp_walk(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position
             }
             shadow *= last_shadow;
         }
+        if shadow <= 0.0 {
+            continue;
+        }
         sum.diffuse += lamp.shown * (lamp.facing * shadow);
-        if shadow <= 0.0 || !(gloss && lamp.share >= LAMP_GLOSS_FROM) {
+        if !(gloss && lamp.share >= LAMP_GLOSS_FROM) {
             continue;
         }
         let source = mix(lamp.radius * LAMP_SOURCE_SHARE, lamp_source_size(book, lamp.record), sized);

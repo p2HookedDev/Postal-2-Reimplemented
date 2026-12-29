@@ -3,11 +3,13 @@ use bevy::mesh::Mesh;
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use super::*;
 
+mod tails;
+
 pub struct StageTimingPlugin;
 
 const MAIN_STAGES: [&str; 8] = ["present", "HUD and menus pass", "transforms", "bounds and frusta", "camera culling", "clusters", "cascades and frusta", "light visibility"];
 const UPDATE_STAGES: [&str; 2] = ["whole update", "wait for render thread and extract"];
-const RENDER_STAGES: [&str; 8] = ["wait for main and extract", "assets and views", "specialize", "views and the wait for a frame", "queue", "sort and prepare", "bind groups", "render"];
+const RENDER_STAGES: [&str; 13] = ["wait for main and extract", "assets and views", "specialize", "views and the wait for a frame", "queue", "phase sort", "prepare resources", "batch phases", "write phase buffers", "collect phase buffers", "resource flush", "bind groups", "render"];
 const GRAPH_STAGES: [&str; 5] = ["all cameras", "finish encoders", "submit", "gpu timers", "last submit and present"];
 const PASS_STAGES: [&str; 3] = ["shadows and prepass", "main", "post"];
 const CLOCK_STAGES: [&[&str]; 5] = [&MAIN_STAGES, &UPDATE_STAGES, &RENDER_STAGES, &GRAPH_STAGES, &PASS_STAGES];
@@ -16,6 +18,7 @@ const CLOCK_STAGES: [&[&str]; 5] = [&MAIN_STAGES, &UPDATE_STAGES, &RENDER_STAGES
 struct StageClock {
     last: Option<Instant>,
     spent: Vec<f64>,
+    latest: [f64; RENDER_STAGES.len()],
     frames: u32,
 }
 
@@ -65,7 +68,9 @@ fn tick(clock: &Mutex<StageClock>, stage: Option<usize>, names: &[&str]) {
         if clock.spent.len() <= stage {
             clock.spent.resize(stage + 1, 0.0);
         }
-        clock.spent[stage] += now.duration_since(last).as_secs_f64() * 1000.0;
+        let ms = now.duration_since(last).as_secs_f64() * 1000.0;
+        clock.latest[stage] = ms;
+        clock.spent[stage] += ms;
         if let Some(name) = names.get(stage) {
             p2_host::trace_sink::record_span(p2_host::trace_sink::Lane::Stages, name, last, now);
         }
@@ -128,11 +133,24 @@ fn finish_encoders(groups: Res<RenderDrawGroups>, mut pending: ResMut<bevy::rend
 
 fn stage_list(clock: &Mutex<StageClock>, names: &[&str], frames: u32) -> String {
     let mut clock = clock.lock().unwrap_or_else(PoisonError::into_inner);
-    let frames = f64::from(frames.max(1));
-    let list: Vec<String> = names.iter().zip(&clock.spent).map(|(name, spent)| format!("{name} {:.2}", spent / frames)).collect();
+    // The render thread can finish another frame between frames_of and this lock.
+    let frames = f64::from(if names == RENDER_STAGES { clock.frames } else { frames }.max(1));
+    let mut list: Vec<String> = names.iter().zip(&clock.spent).map(|(name, spent)| format!("{name} {:.2}", spent / frames)).collect();
+    if names == RENDER_STAGES && clock.spent.len() >= 11 {
+        list.push(format!("resource preparation {:.2}", preparation(&clock.spent) / frames));
+        list.push(format!("sort and prepare {:.2}", combined(&clock.spent) / frames));
+    }
     clock.spent.clear();
     clock.frames = 0;
     list.join(", ")
+}
+
+fn preparation(stages: &[f64]) -> f64 {
+    stages[6..10].iter().sum()
+}
+
+fn combined(stages: &[f64]) -> f64 {
+    stages[5] + preparation(stages) + stages[10]
 }
 
 fn frames_of(clock: &Mutex<StageClock>) -> u32 {
@@ -177,10 +195,11 @@ pub fn log_frame_times(mut times: ResMut<FrameTimes>, time: Res<Time<Real>>, mut
         list(&mut times.totals.iter().map(|(n, t)| (*n, *t)), frames),
         list(&mut times.vm_totals.iter().map(|(n, t)| (*n, *t)), per_tick)
     );
-    if times.vm_profile == VmProfile::TickByClass {
+    let sampled = std::mem::take(&mut times.profiled_ticks);
+    if sampled > 0 {
         let mut vm: Vec<_> = times.vm_parts.drain().collect();
         vm.sort_by(|(a, a_total), (b, b_total)| b_total.cmp(a_total).then_with(|| a.cmp(b)));
-        bevy::log::info!("vm tick by class and phase (ms per game tick): {}", list(&mut vm.iter().take(16).map(|(n, t)| (n.as_str(), *t)), per_tick));
+        bevy::log::info!("vm tick by class and phase (ms per profiled tick, {sampled} of {ticks}, overlapping): {}", list(&mut vm.iter().take(16).map(|(n, t)| (n.as_str(), *t)), f64::from(sampled)));
     }
     if let Some(mut slowest) = times.take_slowest() {
         slowest.main.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
@@ -246,6 +265,30 @@ pub(super) fn settings_line(settings: &Settings) -> String {
     )
 }
 
+// Runs every frame so `Changed` covers one frame, but walks the tables once a second.
+fn sample_transforms(
+    time: Res<Time<Real>>,
+    mut since: Local<f32>,
+    local: Query<(), bevy::ecs::query::Changed<Transform>>,
+    global: Query<(Has<Mesh3d>, Has<FollowActor>, Has<FollowBone>, Has<bevy::ecs::hierarchy::ChildOf>), bevy::ecs::query::Changed<bevy::transform::components::GlobalTransform>>,
+) {
+    if !a_second_passed(&mut since, time.delta_secs()) {
+        return;
+    }
+    *since = 0.0;
+    let start = Instant::now();
+    let local_count = local.iter().count();
+    let (mut total, mut mesh, mut actor, mut bone, mut child) = (0, 0, 0, 0, 0);
+    for (m, a, b, c) in &global {
+        total += 1;
+        mesh += usize::from(m);
+        actor += usize::from(a);
+        bone += usize::from(b);
+        child += usize::from(c);
+    }
+    bevy::log::info!("transform sample: {local_count} local, {total} global changes, overlapping groups: meshes {mesh}, follow actor {actor}, follow bone {bone}, children {child}, sample {} us", start.elapsed().as_micros());
+}
+
 fn log_scene_counts(
     clocks: Res<StageClocks>,
     settings: Option<Res<Settings>>,
@@ -280,11 +323,58 @@ fn log_scene_counts(
     );
 }
 
-fn log_frame_stats(time: Res<Time<Real>>, mut since: Local<f32>) {
+fn log_frame_stats(
+    time: Res<Time<Real>>,
+    mut since: Local<f32>,
+    layer: Option<Res<p2_render::effects::liquids::layer::LayerFrame>>,
+    particles: Option<Res<p2_render::effects::particle_frame::DrawnParticles>>,
+    simulations: Option<Res<Particles>>,
+    mut totals: Local<[usize; 9]>,
+) {
+    if let Some(frame) = layer.as_deref().filter(|frame| frame.capacity > 0) {
+        totals[0] += 1;
+        totals[1] += frame.active.len();
+        totals[2] += frame.sources.len();
+        totals[3] = totals[3].max(frame.sources.len());
+        totals[4] += frame.cleared.len();
+        for (sum, n) in totals[5..].iter_mut().zip(frame.route_stats) {
+            *sum += n;
+        }
+    }
     if !a_second_passed(&mut since, time.delta_secs()) {
         return;
     }
     *since = 0.0;
+    let [samples, tiles, sources, peak, cleared, floor, wall, misses, evicted] = std::mem::take(&mut *totals);
+    if samples != 0 {
+        use p2_render::effects::particle_frame::LiquidRole;
+        let mut trails = 0;
+        let mut drawn = 0;
+        for actor in particles.iter().flat_map(|p| &p.actors) {
+            if actor.liquid.is_some_and(|liquid| matches!(liquid.role, LiquidRole::Trail | LiquidRole::Flow)) {
+                trails += 1;
+                drawn += usize::from(actor.drawn && actor.overlay.is_none());
+            }
+        }
+        let avg = |n: usize| n as f64 / samples as f64;
+        bevy::log::info!("liquid routes per frame: floor hits {:.1}, wall hits {:.1}, misses {:.1}, evictions {:.2}", avg(floor), avg(wall), avg(misses), avg(evicted));
+        bevy::log::info!(
+            "liquids over {samples} frames: active tiles {:.1}, sources {:.1} (peak {peak}), slots cleared {:.1} per frame, trail actors now {trails} ({drawn} drawn)",
+            avg(tiles), avg(sources), avg(cleared)
+        );
+    }
+    if let Some(simulations) = simulations {
+        let a = simulations.trail_activity();
+        bevy::log::info!("trail emitter bounds at sample: reused={} unsupported={} invalidated={} scaling={} expiring={} moving={}", a.stationary, a.unsupported, a.invalidated, a.scaling, a.expiring, a.moving);
+        bevy::log::info!(
+            "trail activity: {} tracked, {} undrawn, {} cacheable, {} awaiting removal, {} disabled or past inactivity timeout",
+            a.total, a.undrawn, a.cached, a.retiring, a.inactive
+        );
+        bevy::log::info!(
+            "undrawn trails: {} no timeout, {} counting down, {} draining after kill, {} empty",
+            a.no_timeout, a.counting_down, a.draining, a.empty
+        );
+    }
     let (frames, stats) = p2_host::frame_stats::take();
     for group in p2_host::frame_stats::Group::ALL {
         let line: Vec<String> = stats.iter().filter(|(stat, ..)| stat.group() == group).map(|(stat, average, most)| format!("{} {average:.1}/{most}", stat.name())).collect();
@@ -453,6 +543,10 @@ impl Plugin for StageTimingPlugin {
         use p2_render::world::view::SceneViewSystems;
         use bevy::render::RenderSystems as Stage;
         use bevy_egui::EguiPostUpdateSet;
+        let frame_tails = std::env::var_os("P2_FRAME_TAILS").is_none_or(|value| value != "0");
+        if frame_tails {
+            tails::install(app);
+        }
         let clocks = StageClocks::default();
         let render_clock = Clock::<RENDER_CLOCK>(clocks.render.clone());
         let graph_clock = Clock::<GRAPH_CLOCK>(clocks.graph.clone());
@@ -472,12 +566,16 @@ impl Plugin for StageTimingPlugin {
         let triangles = MeshTriangles::default();
         app.insert_resource(triangles.clone());
         app.add_systems(Update, (log_stage_timing, log_scene_counts, log_frame_times, log_frame_stats, log_drawn_kinds));
+        #[cfg(all(debug_assertions, not(feature = "profile")))]
+        if frame_tails {
+            app.world_mut().get_resource_or_init::<FrameTimes>().vm_profile = VmProfile::Sampled;
+        }
         #[cfg(feature = "profile")]
         {
             app.world_mut().get_resource_or_init::<FrameTimes>().vm_profile = VmProfile::TickByClass;
         }
         app.add_systems(First, mark::<UPDATE_CLOCK, 1>);
-        app.add_systems(Last, mark::<UPDATE_CLOCK, 0>);
+        app.add_systems(Last, (sample_transforms, mark::<UPDATE_CLOCK, 0>).chain());
         app.add_systems(
             PostUpdate,
             (
@@ -500,7 +598,12 @@ impl Plugin for StageTimingPlugin {
         render.insert_resource(triangles);
         render.add_systems(bevy::render::Render, count_mesh_triangles.in_set(Stage::Cleanup));
         render.add_systems(bevy::render::Render, count_draw_groups.after(Stage::PhaseSort).before(Stage::Render));
-        render.add_systems(bevy::render::Render, p2_host::frame_stats::close_frame.after(Stage::Render).before(Stage::Cleanup));
+        if frame_tails {
+            render.add_systems(bevy::render::Render, tails::count_views.after_ignore_deferred(Stage::PhaseSort).before_ignore_deferred(Stage::Render));
+            render.add_systems(bevy::render::Render, tails::finish_render_sample.after(Stage::Cleanup).before(Stage::PostCleanup));
+        } else {
+            render.add_systems(bevy::render::Render, p2_host::frame_stats::close_frame.after(Stage::Cleanup).before(Stage::PostCleanup));
+        }
         render.add_systems(
             RenderGraph,
             (
@@ -527,9 +630,14 @@ impl Plugin for StageTimingPlugin {
                 mark::<RENDER_CLOCK, 2>.after(Stage::Specialize).before(Stage::PrepareViews),
                 mark::<RENDER_CLOCK, 3>.after(Stage::PrepareViews).before(Stage::Queue),
                 mark::<RENDER_CLOCK, 4>.after(Stage::QueueSweep).before(Stage::PhaseSort),
-                mark::<RENDER_CLOCK, 5>.after(Stage::PrepareResourcesFlush).before(Stage::PrepareBindGroups),
-                mark::<RENDER_CLOCK, 6>.after(Stage::PrepareBindGroups).before(Stage::Render),
-                mark::<RENDER_CLOCK, 7>.after(Stage::Render).before(Stage::Cleanup),
+                mark::<RENDER_CLOCK, 5>.after_ignore_deferred(Stage::PhaseSort).before_ignore_deferred(Stage::PrepareResources).before_ignore_deferred(mark::<RENDER_CLOCK, 6>),
+                mark::<RENDER_CLOCK, 6>.after_ignore_deferred(Stage::PrepareResources).before_ignore_deferred(Stage::PrepareResourcesBatchPhases).before_ignore_deferred(mark::<RENDER_CLOCK, 7>),
+                mark::<RENDER_CLOCK, 7>.after_ignore_deferred(Stage::PrepareResourcesBatchPhases).before_ignore_deferred(Stage::PrepareResourcesWritePhaseBuffers).before_ignore_deferred(mark::<RENDER_CLOCK, 8>),
+                mark::<RENDER_CLOCK, 8>.after_ignore_deferred(Stage::PrepareResourcesWritePhaseBuffers).before_ignore_deferred(Stage::PrepareResourcesCollectPhaseBuffers).before_ignore_deferred(mark::<RENDER_CLOCK, 9>),
+                mark::<RENDER_CLOCK, 9>.after_ignore_deferred(Stage::PrepareResourcesCollectPhaseBuffers).before_ignore_deferred(Stage::PrepareResourcesFlush).before_ignore_deferred(mark::<RENDER_CLOCK, 10>),
+                mark::<RENDER_CLOCK, 10>.after(Stage::PrepareResourcesFlush).before(Stage::PrepareBindGroups),
+                mark::<RENDER_CLOCK, 11>.after(Stage::PrepareBindGroups).before(Stage::Render),
+                mark::<RENDER_CLOCK, 12>.after(Stage::Render).before(Stage::Cleanup),
                 mark::<GRAPH_CLOCK, 4>.after(Stage::Render).before(Stage::Cleanup),
                 mark::<RENDER_CLOCK, -1>.after(Stage::PostCleanup),
             ),

@@ -97,6 +97,7 @@ pub(in crate::play) struct RenderFrame {
 
 #[derive(Default)]
 pub(in crate::play) struct ParticleFrame {
+    pub(in crate::play) retired_reports: Vec<p2_unreal::emitter::EmitterReport>,
     pub(in crate::play) forces: Vec<(ObjectId, Arc<[ActorForce]>)>,
     pub(in crate::play) beam_ends: Vec<((ObjectId, usize), Vec<Option<Vector>>)>,
     pub(in crate::play) fluid_touchers: Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>,
@@ -110,8 +111,16 @@ pub(in crate::play) struct ParticleFrame {
 
 #[derive(Default)]
 pub(in crate::play) struct DiagnosticFrame {
+    pub(in crate::play) timing: Option<ReportTiming>,
     pub(in crate::play) times: Vec<(&'static str, Duration)>,
     pub(in crate::play) profile: FxHashMap<String, Duration>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReportTiming {
+    pub(crate) first_input: Option<Instant>,
+    pub(crate) submitted: Instant,
+    pub(crate) finished: Instant,
 }
 
 impl VmFrame {
@@ -247,7 +256,8 @@ impl RenderFrame {
 
 impl ParticleFrame {
     fn recycle(&mut self) {
-        let Self { forces, beam_ends, fluid_touchers, commands, plings, fluid_inits, emitter_changes, emitter_settings, level_lines } = self;
+        let Self { retired_reports, forces, beam_ends, fluid_touchers, commands, plings, fluid_inits, emitter_changes, emitter_settings, level_lines } = self;
+        retired_reports.clear();
         forces.clear();
         beam_ends.clear();
         fluid_touchers.clear();
@@ -260,7 +270,7 @@ impl ParticleFrame {
     }
 
     fn carry_from(&mut self, old: &mut Self) {
-        let Self { forces: _, beam_ends: _, fluid_touchers: _, commands, plings, fluid_inits, emitter_changes, emitter_settings, level_lines } = old;
+        let Self { retired_reports: _, forces: _, beam_ends: _, fluid_touchers: _, commands, plings, fluid_inits, emitter_changes, emitter_settings, level_lines } = old;
         self.commands.splice(0..0, commands.drain(..));
         self.plings.splice(0..0, plings.drain(..));
         self.fluid_inits.splice(0..0, fluid_inits.drain(..));
@@ -272,7 +282,8 @@ impl ParticleFrame {
 
 impl DiagnosticFrame {
     fn recycle(&mut self) {
-        let Self { times, profile } = self;
+        let Self { timing, times, profile } = self;
+        *timing = None;
         times.clear();
         profile.clear();
     }

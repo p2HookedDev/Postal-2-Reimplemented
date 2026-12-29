@@ -23,11 +23,14 @@ fn sun(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_i
     let size = textureDimensions(depth);
     let z = textureLoad(depth, min(pixel, size - 1u), 0);
     let live = all(pixel < size) && z > 0.0;
-    let position = view_at(view.world_from_clip, viewport_uv(vec2<f32>(pixel) + 0.5, view.viewport), z);
-    let normal = select(vec3(0.0), normalize(textureLoad(normals, min(pixel, size - 1u), 0).xyz * 2.0 - 1.0), textureDimensions(normals).x > 1u);
-    let serves = sun_tiles_drawn(book);
     var sun = 0u;
     if live {
+        let position = view_at(view.world_from_clip, viewport_uv(vec2<f32>(pixel) + 0.5, view.viewport), z);
+        var normal = vec3(0.0);
+        if textureDimensions(normals).x > 1u {
+            normal = normalize(textureLoad(normals, pixel, 0).xyz * 2.0 - 1.0);
+        }
+        let serves = sun_tiles_drawn(book);
         var held = vec3(1.0);
         if serves {
             held = vec3(0.0, 1.0, mix(ROOFED_SKY, 1.0, atlas_sky(book, position, normal)));

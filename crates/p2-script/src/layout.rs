@@ -127,7 +127,7 @@ impl StructLayout {
 }
 
 #[derive(Default, Clone)]
-pub struct LayoutCache(FxHashMap<(usize, usize), Arc<StructLayout>>);
+pub struct LayoutCache(Arc<FxHashMap<(usize, usize), Arc<StructLayout>>>);
 
 pub(crate) fn layout_key(package: &Package, export: usize) -> (usize, usize) {
     (std::ptr::from_ref(package) as usize, export)
@@ -173,7 +173,7 @@ where
         let layout = self.build(resolver, src, export);
         self.depth -= 1;
         let layout = Arc::new(layout?);
-        self.cache.0.insert(key, Arc::clone(&layout));
+        Arc::make_mut(&mut self.cache.0).insert(key, Arc::clone(&layout));
         Ok(layout)
     }
 

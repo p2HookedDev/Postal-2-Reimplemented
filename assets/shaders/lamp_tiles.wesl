@@ -136,7 +136,6 @@ fn atlas_sun(book: Book, position: vec3<f32>, normal: vec3<f32>) -> f32 {
 const SKY_TAPS: u32 = 2u * u32(SKY_WALL_ALONG) + 4u;
 
 fn cube_atlas_shadow(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f32>) -> f32 {
-    let tile = lamp_tile(book, owner);
     let held = lamp_shadow(book, owner);
     let from_owner = position - lamp_place(book, owner).xyz;
     let distance_to = length(from_owner);
@@ -152,12 +151,13 @@ fn cube_atlas_shadow(book: Book, owner: u32, position: vec3<f32>, ground: vec3<f
             return near.x;
         }
     }
+    let tile = lamp_tile(book, owner);
     if tile.z == 0u {
         return mix(1.0, near.x, near.y);
     }
     let side = f32(tile.z);
     let toward = -from_owner / max(distance_to, 1e-4);
-    let texel = 2.0 * abs(face_view(from_owner, cube_face(from_owner)).z) / side;
+    let texel = 2.0 * max(max(abs(from_owner.x), abs(from_owner.y)), abs(from_owner.z)) / side;
     let tilt = shadow_tilt(ground, toward);
     let moved = from_owner + ground * (texel * SHADOW_NORMAL_OFFSET);
     let face = cube_face(moved);

@@ -1,6 +1,13 @@
 use super::*;
 
 impl PlayWorld {
+    /// A frame without particle presentation must never resubmit stale VM state.
+    pub(crate) fn recycle_emitter_reports(&mut self) {
+        if self.emitter_reports.is_empty() {
+            std::mem::swap(&mut self.emitter_reports, &mut self.frame.particles.retired_reports);
+        }
+    }
+
     pub fn take_spawned(&mut self) -> Vec<Spawned> {
         std::mem::take(&mut self.frame.kept.spawned)
     }
@@ -180,6 +187,10 @@ impl PlayWorld {
 
     pub fn take_travel(&mut self) -> Option<String> {
         self.frame.kept.travel.take()
+    }
+
+    pub(crate) fn report_timing(&self) -> Option<ReportTiming> {
+        self.frame.diagnostics.timing.filter(|_| self.presented() && !self.game_paused() && self.frame.kept.travel.is_none())
     }
 
     pub fn presented(&self) -> bool {

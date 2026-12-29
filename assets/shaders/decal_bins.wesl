@@ -101,7 +101,7 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
         corners[index] = at.xyz / at.w;
     }
     workgroupBarrier();
-    if near_bits != 0u {
+    if near_bits != 0u && index < bins.grid.w {
         var low = corners[0];
         var high = corners[0];
         for (var corner = 1u; corner < 8u; corner++) {
@@ -111,8 +111,8 @@ fn bin(@builtin(workgroup_id) tile: vec3<u32>, @builtin(local_invocation_id) lan
         let middle = (low + high) * 0.5;
         let spread = (high - low) * 0.5 + ROUNDING * max(abs(low), abs(high));
         for (var decal = index; decal < bins.grid.w; decal += 256u) {
-            let tag = decals[decal].tag;
             if may_meet(decal, middle, spread) && meets(decal) {
+                let tag = decals[decal].tag;
                 if (tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
                     atomicOr(&liquid_mask[decal / 32u], 1u << (decal % 32u));
                 } else {

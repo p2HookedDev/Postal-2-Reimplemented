@@ -469,6 +469,35 @@ fn cull_distances_are_rebuilt_only_for_a_new_world_or_a_changed_actor() {
     shown.changed.insert(actor);
     world.run_system(system).expect("the facts are published");
     assert_eq!(facts(&world), (built.wrapping_add(1), Some(800.0)));
+    world.run_system(system).expect("same distance");
+    assert_eq!(facts(&world), (built.wrapping_add(1), Some(800.0)));
+    let mut play = world.resource_mut::<Play>();
+    let shown = play.world_mut().unwrap();
+    shown.actors.get_mut(&actor).unwrap().gone = true;
+    world.run_system(system).expect("remove dead actor");
+    assert_eq!(facts(&world), (built.wrapping_add(2), None));
+}
+
+#[test]
+fn travel_freezes_the_scene_but_unloading_clears_the_world_even_if_paused() {
+    use p2_render::world::frame_facts::FrameFacts;
+    let mut play = Play::default();
+    play.set(Some(PlayWorld::with_actors([])));
+    let mut world = World::new();
+    world.insert_resource(play);
+    world.init_resource::<FrameFacts>();
+    let system = world.register_system(publish_frame_facts);
+    world.run_system(system).unwrap();
+    world.resource_mut::<Play>().take_vm();
+    world.run_system(system).unwrap();
+    let retained = world.resource::<FrameFacts>();
+    assert!(retained.in_play && retained.paused);
+    let version = retained.cull_version;
+    world.resource_mut::<Play>().set(None);
+    world.run_system(system).unwrap();
+    assert_eq!(*world.resource::<FrameFacts>(), FrameFacts { paused: true, cull_version: version.wrapping_add(1), ..Default::default() });
+    world.run_system(system).unwrap();
+    assert_eq!(world.resource::<FrameFacts>().cull_version, version.wrapping_add(1));
 }
 
 #[test]

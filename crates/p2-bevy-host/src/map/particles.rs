@@ -20,6 +20,25 @@ use sprites::fill_draw_buffers;
 use bounds::{apply_zone, particles_box, set_overlay};
 use report::emitter_report;
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct TrailActivity {
+    pub total: usize,
+    pub undrawn: usize,
+    pub cached: usize,
+    pub stationary: usize,
+    pub unsupported: usize,
+    pub invalidated: usize,
+    pub scaling: usize,
+    pub expiring: usize,
+    pub moving: usize,
+    pub retiring: usize,
+    pub inactive: usize,
+    pub no_timeout: usize,
+    pub counting_down: usize,
+    pub draining: usize,
+    pub empty: usize,
+}
+
 pub struct ParticleReport {
     pub name: String,
     pub distance: f32,
@@ -36,6 +55,7 @@ pub(super) struct ParticleActor {
     pub(super) parent: Entity,
     draws: Vec<EmitterDraw>,
     objects: Vec<ObjectId>,
+    cached_live: Option<usize>,
     bounds: Option<(Vec3, Vec3)>,
     zone_box: Option<[Vec3; 3]>,
     overlay: Option<usize>,
@@ -71,6 +91,7 @@ struct Turn {
     here: Vec3,
     seen: bool,
     seen_box: Option<(Vec3, Vec3)>,
+    live_before_tick: usize,
 }
 
 const PARALLEL_EMITTERS: usize = 32;
@@ -100,6 +121,7 @@ pub(super) fn particle_collision(world: &StaticWorld, lines: &LineOverlay, sourc
 #[derive(Resource, Default)]
 pub struct Particles {
     pub(super) actors: Vec<ParticleActor>,
+    actor_slots: FxHashMap<ObjectId, usize>,
     pub(super) particle_emitters: FxHashMap<ObjectId, (usize, usize)>,
     pub(super) waiting_sprites: Vec<SpriteActor>,
     pub(super) waiting_coronas: Vec<CoronaActor>,
@@ -142,6 +164,7 @@ impl Session {
             return;
         }
         let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else { return };
+        let start = t.particles.actors.len();
         for (actor, emitter) in emitters {
             let (objects, emitter_meshes, name, explosion) = (emitter.objects, emitter.meshes, emitter.name, emitter.blast);
             let fogless = emitter.settings.disable_fogging;
@@ -160,9 +183,9 @@ impl Session {
                         }
                         Some(_) => {}
                         None => {
-                            if !t.spawned.spawn_builds.iter().any(|build| build.key == key) {
-                                let build = ModelBuild::start(game, t.assets, &self.vm_animations, &self.animations, key.clone());
-                                t.spawned.spawn_builds.push(build);
+                            if !t.spawned.spawn_builds.contains_key(&key) {
+                                let build = ModelBuild::start(game, t.assets, &self.vm_animations, &self.animations, &key);
+                                t.spawned.spawn_builds.insert(key.clone(), build);
                             }
                             pending_model = Some(key);
                         }
@@ -193,7 +216,7 @@ impl Session {
             t.times.add("spawned: emitters: log", started);
             let started = std::time::Instant::now();
             let seed = t.particles.actors.len() as u32 + 1;
-            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, bounds: None, zone_box: None, overlay: None, name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
+            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, cached_live: None, bounds: None, zone_box: None, overlay: None, name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
             t.times.add("spawned: emitters: simulation", started);
             let started = std::time::Instant::now();
             if let Some(world) = t.play.world_mut() {
@@ -201,7 +224,7 @@ impl Session {
             }
             t.times.add("spawned: emitters: watch", started);
         }
-        t.particles.index_particle_emitters();
+        t.particles.index_particle_emitters(start);
     }
 
     pub(super) fn retexture_particles(&mut self, t: &mut SpawnTargets) {
@@ -225,9 +248,14 @@ impl Session {
 }
 
 impl Particles {
-    fn index_particle_emitters(&mut self) {
-        self.particle_emitters.clear();
-        for (at, p) in self.actors.iter().enumerate() {
+    // Compaction rebuilds both maps, so a reused object ID never aliases a survivor.
+    fn index_particle_emitters(&mut self, start: usize) {
+        if start == 0 {
+            self.particle_emitters.clear();
+            self.actor_slots.clear();
+        }
+        for (at, p) in self.actors.iter().enumerate().skip(start) {
+            self.actor_slots.entry(p.actor).or_insert(at);
             for (index, &object) in p.objects.iter().enumerate() {
                 self.particle_emitters.entry(object).or_insert((at, index));
             }
@@ -245,8 +273,51 @@ impl Particles {
         sight.drawn.extend(self.actors.iter().filter(|p| p.drawn).map(|p| p.actor));
     }
 
+    pub(crate) fn trail_activity(&self) -> TrailActivity {
+        let mut counts = TrailActivity::default();
+        for p in &self.actors {
+            if !matches!(p.liquid, Some(LiquidRole::Trail | LiquidRole::Flow)) {
+                continue;
+            }
+            counts.total += 1;
+            counts.cached += usize::from(p.cached_live.is_some());
+            counts.retiring += usize::from(p.removal == Removal::Asked);
+            let emitters = p.simulation.emitters();
+            for emitter in emitters {
+                use p2_particles::BoundsReuse;
+                match emitter.bounds_reuse() {
+                    BoundsReuse::Reused => counts.stationary += 1,
+                    BoundsReuse::Unsupported => counts.unsupported += 1,
+                    BoundsReuse::Invalidated => counts.invalidated += 1,
+                    BoundsReuse::Scaling => counts.scaling += 1,
+                    BoundsReuse::Expiring => counts.expiring += 1,
+                    BoundsReuse::Moving => counts.moving += 1,
+                }
+            }
+            let paused = emitters.iter().all(|e| {
+                let props = e.props();
+                props.disabled || (!props.kill_pending && props.seconds_before_inactive != 0.0 && e.inactive_for() > props.seconds_before_inactive)
+            });
+            counts.inactive += usize::from(paused);
+            if p.drawn {
+                continue;
+            }
+            counts.undrawn += 1;
+            if emitters.iter().all(|e| e.live_particles() == 0) {
+                counts.empty += 1;
+            } else if emitters.iter().any(|e| !e.props().disabled && e.props().kill_pending) {
+                counts.draining += 1;
+            } else if emitters.iter().any(|e| !e.props().disabled && e.props().seconds_before_inactive == 0.0) {
+                counts.no_timeout += 1;
+            } else if !paused {
+                counts.counting_down += 1;
+            }
+        }
+        counts
+    }
+
     pub fn particle_counts(&self) -> (usize, usize) {
-        (self.actors.len(), self.actors.iter().flat_map(|p| p.simulation.emitters()).map(|e| e.live_particles()).sum())
+        (self.actors.len(), self.actors.iter().map(|p| p.cached_live.unwrap_or_else(|| p.simulation.emitters().iter().map(|e| e.live_particles()).sum())).sum())
     }
 
     pub fn particles_in_view(&self, world: &PlayWorld, camera: &Transform, range: f32, count: usize) -> Vec<ParticleReport> {
@@ -295,13 +366,14 @@ impl Particles {
                 }
                 _ => false,
             };
+            particles.cached_live = None;
             particles.simulation.set_properties(index, properties);
             if retextured {
                 self.retextured.push(emitter);
             }
         }
         for (actor, settings) in world.take_emitter_settings() {
-            if let Some(p) = self.actors.iter_mut().find(|p| p.actor == actor) {
+            if let Some(p) = self.actor_slots.get(&actor).and_then(|&slot| self.actors.get_mut(slot)) {
                 p.simulation.set_settings(settings);
             }
         }
@@ -313,9 +385,10 @@ impl Particles {
                 | ParticleCommand::KeepAlive(e) => {
                     self.particle_emitter(e)
                 }
-                ParticleCommand::Kill(actor) => self.actors.iter_mut().find(|p| p.actor == actor).map(|p| (p, 0)),
+                ParticleCommand::Kill(actor) => self.actor_slots.get(&actor).and_then(|&slot| self.actors.get_mut(slot)).map(|p| (p, 0)),
             };
             if let Some((particles, index)) = target {
+                particles.cached_live = None;
                 apply_command(&mut particles.simulation, index, command);
             }
         }
@@ -329,6 +402,7 @@ impl Particles {
                 }
                 draw.pending_model = None;
                 if let (Some(SpawnModel::Static { sections, .. }), Some(emitter)) = (model, p.simulation.emitters().get(index)) {
+                    p.cached_live = None;
                     draw.mesh_reach = Some(mesh_reach(sections, meshes));
                     self.born_meshes.push(MeshEmitterLook { parent: p.parent, order: index as u32, sections: sections.clone(), props: emitter.props().clone() });
                 }
@@ -348,6 +422,7 @@ fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::
         here: Vec3::from(to_bevy(location)),
         seen: false,
         seen_box: None,
+        live_before_tick: 0,
     }
 }
 
@@ -371,6 +446,45 @@ pub(super) fn present_particles(mut t: ParticleParams) {
         t.particles.publish_sight(sight);
     }
     t.times.add("particles", started);
+}
+
+fn mark_particle_visibility(p: &mut ParticleActor, hidden: bool, in_frustum_now: bool) -> usize {
+    let mut live = 0;
+    let emitters = p.simulation.emitters_mut();
+    let single = p.cached_live.filter(|_| emitters.len() == 1);
+    for emitter in emitters {
+        let count = single.unwrap_or_else(|| emitter.live_particles());
+        live += count;
+        if p.drawn || count == 0 {
+            emitter.mark_rendered();
+        }
+    }
+    p.peak = p.peak.max(live);
+    if live > 0 {
+        let frames = &mut p.frames;
+        *(if p.drawn { &mut frames.drawn } else if hidden { &mut frames.hidden } else if !in_frustum_now { &mut frames.out_of_view } else { &mut frames.zone_unseen }) += 1;
+    }
+    live
+}
+
+fn simulate_particles(
+    actors: &mut [ParticleActor],
+    slots: &mut Vec<DrawnActor>,
+    simulate: impl Fn((&mut ParticleActor, &mut DrawnActor)) + Sync,
+) {
+    slots.resize_with(actors.len(), Default::default);
+    let pool = bevy::tasks::ComputeTaskPool::get();
+    if actors.len() < PARALLEL_EMITTERS {
+        actors.iter_mut().zip(slots.iter_mut()).for_each(simulate);
+    } else {
+        let share = actors.len().div_ceil(pool.thread_num().max(1)).max(PARALLEL_EMITTERS / 2);
+        let simulate = &simulate;
+        pool.scope(|scope| {
+            for (emitters, slots) in actors.chunks_mut(share).zip(slots.chunks_mut(share)) {
+                scope.spawn(async move { emitters.iter_mut().zip(slots).for_each(simulate) });
+            }
+        });
+    }
 }
 
 fn update_particles(t: &mut ParticleParams) {
@@ -406,8 +520,6 @@ fn update_particles(t: &mut ParticleParams) {
             removed.push(p.actor);
             return false;
         }
-        let live: usize = p.simulation.emitters().iter().map(|e| e.live_particles()).sum();
-        p.peak = p.peak.max(live);
         sync_disabled(p, &actor.emitters_disabled);
         (p.fluid, p.burning) = (FluidType::from_byte(world.natives.read(p.actor, Fluid::MyType)), world.natives.read(p.actor, Fluid::bOnFire));
         if p.removal == Removal::Asked && !p.simulation.settings().auto_destroy {
@@ -422,50 +534,38 @@ fn update_particles(t: &mut ParticleParams) {
         let in_frustum_now = in_frustum(with_here(p.bounds));
         let drawn = !hidden && zone_seen && in_frustum_now;
         (p.zone_seen, p.drawn) = (zone_seen, drawn);
-        if live > 0 {
-            let frames = &mut p.frames;
-            *(if drawn { &mut frames.drawn } else if hidden { &mut frames.hidden } else if !in_frustum_now { &mut frames.out_of_view } else { &mut frames.zone_unseen }) += 1;
-        }
-        for emitter in p.simulation.emitters_mut() {
-            if drawn || emitter.live_particles() == 0 {
-                emitter.mark_rendered();
-            }
-        }
-        if p.simulation.emitters().iter().any(|e| e.props().use_actor_forces) {
+        let live_before_tick = mark_particle_visibility(p, hidden, in_frustum_now);
+        if turn.step.is_some() && p.simulation.emitters().iter().any(|e| e.props().use_actor_forces) {
             p.simulation.set_actor_forces(world.actor_forces(p.actor));
         }
         for ((_, index), locations) in beam_ends.iter().filter(|((actor, _), _)| *actor == p.actor) {
             p.simulation.set_beam_hit_actors(*index, locations);
         }
-        p.turn = turn;
+        p.turn = Turn { live_before_tick, ..turn };
         true
     });
     let simulate = |(p, slot): (&mut ParticleActor, &mut DrawnActor)| {
-        let source = lines.source(p.actor.0);
-        let mut collide = |start: Vector, end: Vector| collision.as_deref().and_then(|world| particle_collision(world, &lines, source, start, end));
-        if let Some(step) = p.turn.step {
-            p.simulation.tick_colliding(step, p.turn.owner, &mut collide);
-        }
-        p.turn.seen_box = if p.turn.hidden { None } else { particles_box(p) };
+        let changed = p.turn.step.is_some_and(|step| {
+            let source = lines.source(p.actor.0);
+            let mut collide = |start: Vector, end: Vector| collision.as_deref().and_then(|world| particle_collision(world, &lines, source, start, end));
+            p.simulation.tick_colliding(step, p.turn.owner, &mut collide)
+        });
+        p.turn.seen_box = if p.turn.hidden {
+            None
+        } else if changed || p.cached_live.is_none() {
+            particles_box(p)
+        } else {
+            p.bounds
+        };
+        p.cached_live = (!changed && !p.turn.hidden).then_some(p.turn.live_before_tick);
         p.turn.seen = !p.turn.hidden && p.zone_seen && in_frustum(p.turn.seen_box);
         fill_draw_buffers(p, slot, p.turn.seen, view);
     };
-    let slots = &mut t.drawn.actors;
-    slots.resize_with(particles.actors.len(), Default::default);
-    let pool = bevy::tasks::ComputeTaskPool::get();
-    if particles.actors.len() < PARALLEL_EMITTERS {
-        particles.actors.iter_mut().zip(slots.iter_mut()).for_each(simulate);
-    } else {
-        let share = particles.actors.len().div_ceil(pool.thread_num().max(1)).max(PARALLEL_EMITTERS / 2);
-        let simulate = &simulate;
-        pool.scope(|scope| {
-            for (emitters, slots) in particles.actors.chunks_mut(share).zip(slots.chunks_mut(share)) {
-                scope.spawn(async move { emitters.iter_mut().zip(slots).for_each(simulate) });
-            }
-        });
-    }
-    world.emitter_reports.clear();
-    for p in &mut particles.actors {
+    simulate_particles(&mut particles.actors, &mut t.drawn.actors, simulate);
+    // A render update can replace a report before the VM takes it, so every field is overwritten.
+    world.recycle_emitter_reports();
+    world.emitter_reports.truncate(particles.actors.len());
+    for (index, p) in particles.actors.iter_mut().enumerate() {
         let Turn { here, seen_box, .. } = p.turn;
         p.bounds = seen_box;
         apply_zone(&mut t.commands, &mut t.zones, p, (leaves, here));
@@ -479,10 +579,14 @@ fn update_particles(t: &mut ParticleParams) {
                 p.removal = Removal::Asked;
             }
         }
-        world.emitter_reports.push(emitter_report(p));
+        if let Some(report) = world.emitter_reports.get_mut(index) {
+            *report = emitter_report(p, std::mem::take(&mut report.emitters));
+        } else {
+            world.emitter_reports.push(emitter_report(p, Vec::new()));
+        }
     }
     if !removed.is_empty() {
-        particles.index_particle_emitters();
+        particles.index_particle_emitters(0);
     }
     let beams = || particles.actors.iter().flat_map(|p| p.simulation.emitters().iter().enumerate().filter(|(_, e)| e.props().beam.end_by == BeamEnd::Actor).map(move |(index, e)| ((p.actor, index), &e.props().beam.end_points)));
     let mut held = world.beam_tags.iter();
@@ -514,6 +618,7 @@ fn sync_disabled(p: &mut ParticleActor, disabled: &[bool]) {
         if let Some(draw) = p.draws.get_mut(index)
             && draw.disabled != now
         {
+            p.cached_live = None;
             draw.disabled = now;
             if let Some(emitter) = p.simulation.emitters_mut().get_mut(index) {
                 emitter.set_disabled(now);

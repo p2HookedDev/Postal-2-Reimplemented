@@ -1,5 +1,13 @@
 use super::*;
 
+pub(in crate::map) type AnimationPackages = HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>;
+
+#[derive(Default)]
+pub(in crate::map) struct AnimationReads {
+    pub(in crate::map) shared: Arc<AnimationPackages>,
+    pub(in crate::map) new: AnimationPackages,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct VmAnimations(Option<(Arc<Loader>, p2_unreal::MeshAnimations)>);
 
@@ -23,7 +31,7 @@ impl VmAnimations {
 
     pub(crate) fn animate(
         &self,
-        cache: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+        cache: &mut AnimationReads,
         game: &Game,
         mesh_id: PackageId,
         handles: Vec<Handle<Mesh>>,
@@ -31,7 +39,9 @@ impl VmAnimations {
         prefer: &[&str],
     ) -> Option<(AnimatedMesh, String)> {
         let (pkg, data) = game.data(mesh_id);
-        let animations = cache.entry(mesh_id).or_insert_with(|| self.package(game.package_name(mesh_id), pkg, data));
+        let animations = cache.shared.get(&mesh_id).unwrap_or_else(|| {
+            cache.new.entry(mesh_id).or_insert_with(|| self.package(game.package_name(mesh_id), pkg, data))
+        });
         animate_mesh_with(pkg, animations, handles, mesh, prefer)
     }
 }

@@ -28,7 +28,7 @@ use p2_host::settings::{ModernLevel, Settings};
 use bounds::apply_bounds;
 use light::{ActorLight, ParticleLights};
 use mesh_particles::{MeshPool, PoolMaterialKey, PoolSlot};
-use sprites::{MIN_QUADS, SpriteGrid, grid_capacity, sprite_box, sprite_grid, upload_records, write_sprite_records};
+use sprites::{MIN_QUADS, SpriteGrid, grid_capacity, sprite_box, sprite_grid, reserve_records, write_sprite_records};
 use sparks::{fill_sparks, spark_mesh};
 use strips::{empty_quads, fill_beams, fill_smooth_strip, fill_strip};
 
@@ -47,6 +47,7 @@ pub struct ParticleDrawSystems;
 impl Plugin for ParticleDrawPlugin {
     fn build(&self, app: &mut App) {
         init_drawing_resources(app);
+        crate::gpu::records::install_record_stream::<ParticleDraws>(app);
         app.init_resource::<sprites::ParticleProjectors>();
         app.add_systems(PostUpdate, draw_particles.in_set(ParticleDrawSystems));
     }
@@ -63,6 +64,7 @@ pub struct ParticleDraws {
 #[derive(Default)]
 pub(crate) struct ActorDraw {
     emitters: Vec<EmitterDraw>,
+    geometry_hidden: bool,
     drawn_bounds: Option<(Vec3, Vec3)>,
     overlay: Option<usize>,
     light: ActorLight,
@@ -124,6 +126,12 @@ pub fn draw_particles(
                 commands.entity(entity).insert(layer);
             }
         }
+        // The first hidden frame still runs, to retire meshes and pool slots.
+        let hidden = !slot.seen && slot.mesh_reach.is_none() && slot.emitters.iter().all(|e| e.meshes.is_empty());
+        if hidden && actor.geometry_hidden {
+            continue;
+        }
+        actor.geometry_hidden = hidden;
         for (order, (draw, emitter)) in actor.emitters.iter_mut().zip(&slot.emitters).enumerate() {
             if let Some(pool) = &mut draw.pool {
                 pool.place(&mut commands, &mut pool_slots, slot, order as u32, &emitter.meshes, (&mut assets.standard_materials, &mut assets.animated));
@@ -133,15 +141,23 @@ pub fn draw_particles(
             MeshWrites { commands: &mut commands, meshes: &mut assets.meshes, records: &mut records, liquid_flow: flow, liquids };
         let (bounds, newly_shown) = fill_emitter_meshes(&mut writes, actor, slot, drawn.eye);
         write_sprite_records(&mut writes, actor, slot, bounds, projectors);
-        let changed = newly_shown || bounds != actor.drawn_bounds;
+        let previous = actor.drawn_bounds;
         actor.drawn_bounds = bounds;
-        apply_bounds(&mut writes, actor, changed);
+        apply_bounds(&mut writes, actor, previous, newly_shown);
     }
     if !records.is_empty() && let Some(buffers) = assets.sprite_buffers.as_deref_mut() {
-        upload_records(buffers, &PARTICLE_SPRITES, &records);
+        reserve_records(buffers, &PARTICLE_SPRITES, &records);
     }
     draws.records = records;
     times.add("particle drawing", started);
+}
+
+impl crate::gpu::records::RecordSource for ParticleDraws {
+    const BUFFER: Handle<ShaderBuffer> = PARTICLE_SPRITES;
+
+    fn bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.records)
+    }
 }
 
 impl ParticleDraws {
@@ -178,7 +194,7 @@ impl ParticleDraws {
         let part = TranslucentDraw::Part { actor: parent, order };
         let entity = commands.spawn((model, MeshMaterial3d(material), part)).id();
         *self.emitter(parent, order) = EmitterDraw {
-            mesh: Some(EmitterMesh { entity, mesh, shown: false, strip_key: None, written: false }),
+            mesh: Some(EmitterMesh { entity, mesh, shown: false, strip_key: None, geometry: None, written: false }),
             grid,
             accepts_projectors: props.accepts_projectors,
             pool: None,
@@ -214,6 +230,8 @@ struct EmitterMesh {
     mesh: Handle<Mesh>,
     shown: bool,
     strip_key: Option<u64>,
+    // Unpadded bounds never include the previous frame's sibling meshes.
+    geometry: Option<(Vec3, Vec3)>,
     written: bool,
 }
 
@@ -244,7 +262,7 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
     let flow = writes.liquid_flow;
     let ours = writes.liquids && slot.liquid.is_some();
     for (draw, DrawnEmitter { sprites, strip, beams, sparks, shape, .. }) in actor.emitters.iter_mut().zip(&slot.emitters) {
-        let EmitterDraw { mesh: Some(EmitterMesh { entity, mesh, shown, strip_key: drawn_key, written }), grid, .. } = draw else { continue };
+        let EmitterDraw { mesh: Some(EmitterMesh { entity, mesh, shown, strip_key: drawn_key, geometry, written }), grid, .. } = draw else { continue };
         let EmitterShape { kind, facing, beam_scale, sheets } = *shape;
         let visible = slot.seen && !ours && (strip.len() > 1 || !sprites.is_empty() || !beams.is_empty() || !sparks.is_empty());
         if *shown != visible {
@@ -291,11 +309,13 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
                     }
                 };
                 mesh_written(written_as);
+                mesh.final_aabb = None;
+                *geometry = mesh.get_aabb().map(|aabb| (Vec3::from(aabb.min()), Vec3::from(aabb.max())));
                 *drawn_key = key;
                 *written = true;
             }
-            if let Some(aabb) = writes.meshes.get(&*mesh).and_then(|mesh| mesh.get_aabb()) {
-                bounds = Some(union(bounds, (Vec3::from(aabb.min()), Vec3::from(aabb.max()))));
+            if let Some(own) = *geometry {
+                bounds = Some(union(bounds, own));
             }
         }
     }
@@ -335,6 +355,41 @@ mod tests {
         app.world_mut().resource_mut::<DrawnParticles>().actors.clear();
         app.update();
         assert!(app.world().resource::<ParticleDraws>().actors.is_empty());
+    }
+
+    #[test]
+    fn stationary_strips_lose_a_distant_siblings_bounds_in_the_same_frame() {
+        let mut app = App::new();
+        init_drawing_resources(&mut app);
+        app.add_systems(Update, draw_particles);
+        let parent = app.world_mut().spawn(Transform::default()).id();
+        let kind = EmitterKind::Strip;
+        let props = p2_particles::EmitterProperties { kind, ..Default::default() };
+        let strip = [0.0, 10.0, 20.0].map(|x| StripPoint { location: [x, 0.0, 0.0].into(), size: 2.0, color: [255; 4] }).to_vec();
+        let shape = EmitterShape { kind, facing: Some(Vec3::Y), ..Default::default() };
+        let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
+        drawn.born.push(EmitterLook { parent, order: 0, image: Handle::default(), props, name: String::new(), fogless: false });
+        drawn.actors.push(DrawnActor { parent, seen: true, mesh_reach: Some((Vec3::splat(900.0), Vec3::splat(950.0))),
+            emitters: vec![DrawnEmitter { strip, shape, ..Default::default() }], ..Default::default() });
+        let state = |app: &App| {
+            let draw = &app.world().resource::<ParticleDraws>().actors[&parent];
+            let emitted = draw.emitters[0].mesh.as_ref().unwrap();
+            let mesh = app.world().resource::<Assets<Mesh>>().get(&emitted.mesh).unwrap();
+            let bounds = app.world().get::<bevy::camera::primitives::Aabb>(emitted.entity).unwrap();
+            (emitted.strip_key, draw.drawn_bounds, mesh.get_aabb().unwrap().center, bounds.center, mesh.count_vertices())
+        };
+        app.update();
+        let initial = state(&app);
+        assert!(initial.1.unwrap().1.x >= 950.0);
+        app.world_mut().resource_mut::<DrawnParticles>().actors[0].mesh_reach = None;
+        app.update();
+        let after = state(&app);
+        assert!(after.0.is_some() && after.0 == initial.0);
+        assert!(after.1.unwrap().1.x < 100.0);
+        assert!(after.2.abs_diff_eq(after.3, 0.001));
+        assert_eq!(after.4, initial.4);
+        app.update();
+        assert_eq!(state(&app), after);
     }
 
     #[test]

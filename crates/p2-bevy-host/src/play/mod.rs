@@ -128,6 +128,7 @@ fn finish_saves_on_exit(mut exits: MessageReader<AppExit>) {
 #[derive(Resource)]
 pub struct Play {
     world: Option<PlayWorld>,
+    retaining_scene: bool,
     generation: u64,
     pub threaded: bool,
     canvas: HudCanvas,
@@ -146,6 +147,7 @@ pub(crate) struct PipelineProxy;
 
 #[derive(Default)]
 struct InputBacklog {
+    first_input: Option<Instant>,
     typed: String,
     key_events: Vec<(&'static str, bool)>,
     mouse: [f32; 2],
@@ -154,6 +156,7 @@ struct InputBacklog {
 
 impl InputBacklog {
     fn drop_held_input(&mut self) {
+        self.first_input = None;
         self.mouse = [0.0; 2];
         self.typed.clear();
         self.key_events.retain(|&(_, pressed)| !pressed);
@@ -164,6 +167,7 @@ impl Default for Play {
     fn default() -> Self {
         Self {
             world: None,
+            retaining_scene: false,
             generation: 0,
             threaded: true,
             canvas: HudCanvas { size: [1024.0, 768.0], hud_inset: 0.0, window_pixels: [0, 0], frame_seconds: 0.0 },
@@ -276,6 +280,7 @@ impl Play {
 
     pub fn set(&mut self, world: Option<PlayWorld>) {
         self.world = world;
+        self.retaining_scene = false;
         self.generation += 1;
         self.clock = StepClock::default();
         self.frame_clock = StepClock::default();
@@ -295,6 +300,7 @@ impl Play {
 
     pub fn take_vm(&mut self) -> Option<Vm<Arc<Loader>>> {
         let mut world = self.world.take()?;
+        self.retaining_scene = true;
         self.generation += 1;
         world.wait(VmWait::UntilBack);
         match world.sim {
@@ -417,6 +423,9 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     play.canvas.frame_seconds = time.delta_secs();
     let Some(world) = play.world.as_mut() else { return };
     play.waited += time.delta_secs();
+    if input.playing && (input.mouse != [0.0; 2] || !input.key_events.is_empty() || !input.typed.is_empty()) {
+        play.backlog.first_input.get_or_insert_with(Instant::now);
+    }
     play.backlog.typed.push_str(&std::mem::take(&mut input.typed));
     play.backlog.key_events.append(&mut input.key_events);
     play.backlog.toggle_fullscreen |= std::mem::take(&mut input.toggle_fullscreen);
@@ -436,6 +445,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         if held {
             play.waited = 0.0;
             play.backlog.drop_held_input();
+            world.frame.diagnostics.timing = None;
             world.frame_time = 0.0;
         }
         world.changed.clear();
@@ -481,6 +491,7 @@ fn look_ahead(play: Res<Play>, input: Res<PlayerInput>, mut play_cameras: PlayCa
 }
 
 fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, backlog: &mut InputBacklog, times: &FrameTimes, step: f32, canvas: HudCanvas) -> Job {
+    let submitted = Instant::now();
     let DrawnActors { models, attached, cameras: drawing_cameras, shadow_only, movers, mut mark_sight, mut drawn_entities } = drawn;
     world.followed.clear();
     world.visible.clear();
@@ -514,6 +525,8 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
     watched.clear();
     watched.extend(world.watched.iter().copied());
     Job {
+        submitted,
+        first_input: backlog.first_input.take(),
         frame,
         step,
         playing: input.playing,
@@ -567,9 +580,9 @@ fn follow_actors(
             continue;
         }
         let Some(actor) = world.actor(follow.actor) else { continue };
-        let distance = viewer.map(|viewer| (actor.location - viewer).size());
+        let distance = || viewer.map(|viewer| (actor.location - viewer).size());
         let mirrored = !canvas_drawn && actor.seen == Seen::InChildScenes;
-        let hidden = actor.gone || actor.vertex_mesh_gated || (!canvas_drawn && (actor.seen == Seen::Nowhere || !(actors_shown || actor.brush))) || lod.is_some_and(|lod| !lod.drawn_at(distance));
+        let hidden = actor.gone || actor.vertex_mesh_gated || (!canvas_drawn && (actor.seen == Seen::Nowhere || !(actors_shown || actor.brush))) || lod.is_some_and(|lod| !lod.drawn_at(distance()));
         shown.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
         if mirrored != was_mirrored {
             if mirrored {
@@ -598,11 +611,16 @@ fn follow_actors(
 
 fn publish_actor_frames(
     play: Res<Play>,
-    mut lit: Query<(&p2_render::lighting::actor_light::ActorLit, &mut p2_render::lighting::actor_light::ActorFrame), Without<PipelineProxy>>,
+    mut generation: Local<Option<u64>>,
+    mut lit: Query<(bevy::ecs::change_detection::Ref<p2_render::lighting::actor_light::ActorLit>, &mut p2_render::lighting::actor_light::ActorFrame), Without<PipelineProxy>>,
 ) {
     use p2_render::lighting::actor_light::{ActorFrame, ActorPlace};
     let world = play.world();
+    let reset = generation.replace(play.generation()) != Some(play.generation());
     for (lit, mut frame) in &mut lit {
+        if !reset && !lit.is_changed() && !frame.is_added() && frame.base.is_none() && !world.is_some_and(|world| world.changed(lit.actor)) {
+            continue;
+        }
         let actor = world.and_then(|world| world.actor(lit.actor));
         let place = world.and_then(|world| world.tick_place(lit.actor));
         frame.set_if_neq(ActorFrame {
@@ -618,9 +636,35 @@ fn publish_frame_lights(play: Res<Play>, frame: ResMut<p2_render::lighting::bsp_
     p2_render::lighting::bsp_light::FrameLights::publish(frame, &lights);
 }
 
-fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_facts::FrameFacts>, mut culls: Local<FxHashMap<ObjectId, f32>>, mut generation: Local<Option<u64>>) {
+fn update_cull_distances(world: &PlayWorld, facts: &mut p2_render::world::frame_facts::FrameFacts, new_world: bool) {
+    let reach = |actor: ObjectId| {
+        let distance = world.natives.read(actor, p2_unreal::classes::Actor::CullDistance);
+        (distance > 0.0 && world.actor(actor).is_some_and(|a| !a.gone)).then_some(distance)
+    };
+    let mut dirty = new_world;
+    if new_world {
+        facts.cull_distances.clear();
+        facts.cull_distances.extend(world.actors.keys().filter_map(|&actor| Some((actor, reach(actor)?))));
+    } else {
+        for &actor in &world.changed {
+            if let Some(distance) = reach(actor) {
+                dirty |= facts.cull_distances.insert(actor, distance) != Some(distance);
+            } else if !facts.cull_distances.is_empty() {
+                dirty |= facts.cull_distances.remove(&actor).is_some();
+            }
+        }
+    }
+    if dirty {
+        facts.cull_version = facts.cull_version.wrapping_add(1);
+    }
+}
+
+fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_facts::FrameFacts>, mut generation: Local<Option<u64>>) {
     let Some(world) = play.world() else {
-        if !facts.paused {
+        if facts.in_play && !play.retaining_scene {
+            let version = facts.cull_version.wrapping_add(1);
+            *facts.into_inner() = p2_render::world::frame_facts::FrameFacts { paused: true, cull_version: version, ..Default::default() };
+        } else if !facts.paused || facts.game_step != 0.0 || !facts.person_hits.is_empty() || !facts.heads_lost.is_empty() || !facts.fluid_hits.is_empty() {
             let facts = facts.into_inner();
             facts.paused = true;
             facts.game_step = 0.0;
@@ -641,14 +685,7 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     facts.cutscene = world.cutscene();
     facts.eye_to_view_target = world.eye_to_view_target();
     let new_world = generation.replace(play.generation()) != Some(play.generation());
-    let reach = |actor: ObjectId| Some(world.natives.read(actor, p2_unreal::classes::Actor::CullDistance)).filter(|&reach| reach > 0.0);
-    let differs = |actor: &ObjectId| facts.cull_distances.get(actor).copied() != world.actor(*actor).and(reach(*actor));
-    if new_world || world.changed.iter().any(differs) {
-        culls.clear();
-        culls.extend(world.actors.keys().filter_map(|&actor| Some((actor, reach(actor)?))));
-        std::mem::swap(&mut *culls, &mut facts.cull_distances);
-        facts.cull_version = facts.cull_version.wrapping_add(1);
-    }
+    update_cull_distances(world, facts, new_world);
     facts.person_hits.clear();
     facts.person_hits.extend_from_slice(world.person_hits());
     facts.heads_lost.clear();

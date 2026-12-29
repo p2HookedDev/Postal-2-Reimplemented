@@ -8,6 +8,29 @@ use crate::classes;
 
 const INTERACTIONS: &str = "interactions";
 
+#[derive(Debug, Default)]
+pub(super) struct PendingTicks(Vec<u64>);
+
+impl PendingTicks {
+    fn include(&mut self, actors: &[ObjectId]) {
+        for &ObjectId(id) in actors {
+            let word = id as usize / 64;
+            if word >= self.0.len() {
+                self.0.resize(word + 1, 0);
+            }
+            self.0[word] |= 1u64 << (id % 64);
+        }
+    }
+
+    fn contains(&self, ObjectId(id): ObjectId) -> bool {
+        self.0.get(id as usize / 64).is_some_and(|bits| bits & (1u64 << (id % 64)) != 0)
+    }
+
+    fn finish(&mut self, ObjectId(id): ObjectId) {
+        self.0[id as usize / 64] &= !(1u64 << (id % 64));
+    }
+}
+
 impl<L: LoaderRef> Vm<L> {
     pub fn login(&mut self, options: &str) -> Result<Option<(ObjectId, Option<ObjectId>)>, Error> {
         let Some(level) = self.level() else { return Ok(None) };
@@ -295,20 +318,20 @@ impl<L: LoaderRef> Vm<L> {
         let paused = self.paused();
         let mut seen = ObjectId::from_index(self.store.objects.len() as u32);
         let mut pending = std::mem::take(&mut self.store.dynamic_ids.pending);
-        pending.clear();
-        pending.resize(actors.len(), true);
+        pending.0.clear();
+        pending.include(&actors);
         let mut waiting = Vec::new();
         let mut next = 0;
         while let Some(&actor) = actors.get(next) {
             next += 1;
-            self.tick_after_owner(actor, &actors, &mut pending, delta, &mut waiting, errors);
+            self.tick_after_owner(actor, &mut pending, delta, &mut waiting, errors);
             self.join_spawned(&mut seen, paused, &mut actors, &mut pending);
         }
         let mut ticked = true;
         while ticked && !waiting.is_empty() {
             ticked = false;
             for actor in std::mem::take(&mut waiting).into_iter().rev() {
-                ticked |= self.tick_after_owner(actor, &actors, &mut pending, delta, &mut waiting, errors);
+                ticked |= self.tick_after_owner(actor, &mut pending, delta, &mut waiting, errors);
                 let joined = actors.len();
                 self.join_spawned(&mut seen, paused, &mut actors, &mut pending);
                 waiting.extend_from_slice(&actors[joined..]);
@@ -319,7 +342,7 @@ impl<L: LoaderRef> Vm<L> {
         self.store.dynamic_ids.pending = pending;
     }
 
-    fn join_spawned(&self, seen: &mut ObjectId, paused: bool, actors: &mut Vec<ObjectId>, pending: &mut Vec<bool>) {
+    fn join_spawned(&self, seen: &mut ObjectId, paused: bool, actors: &mut Vec<ObjectId>, pending: &mut PendingTicks) {
         let end = ObjectId::from_index(self.store.objects.len() as u32);
         if *seen == end {
             return;
@@ -327,24 +350,22 @@ impl<L: LoaderRef> Vm<L> {
         let ticks = |&actor: &ObjectId| {
             !self.store.is_deleted(actor) && !self.store.read_or(actor, classes::Actor::bStatic, false) && (!paused || self.store.read_or(actor, classes::Actor::bAlwaysTick, false))
         };
+        let first = actors.len();
         actors.extend(self.store.actor_ids.range(*seen..end).copied().filter(ticks));
-        pending.resize(actors.len(), true);
+        pending.include(&actors[first..]);
         *seen = end;
     }
 
-    fn tick_after_owner(&mut self, actor: ObjectId, list: &[ObjectId], pending: &mut [bool], delta: f32, waiting: &mut Vec<ObjectId>, errors: &mut Vec<(String, Error)>) -> bool {
+    fn tick_after_owner(&mut self, actor: ObjectId, pending: &mut PendingTicks, delta: f32, waiting: &mut Vec<ObjectId>, errors: &mut Vec<(String, Error)>) -> bool {
         if self.store.is_deleted(actor) {
             return false;
         }
-        let is_pending = |other: ObjectId| list.binary_search(&other).is_ok_and(|at| pending[at]);
-        let waits_for = |vm: &Self, property: crate::native::Field<Option<ObjectId>>| vm.store.read_or(actor, property, None).is_some_and(|other| is_pending(other) && !vm.store.is_deleted(other));
+        let waits_for = |vm: &Self, property: crate::native::Field<Option<ObjectId>>| vm.store.read_or(actor, property, None).is_some_and(|other| pending.contains(other) && !vm.store.is_deleted(other));
         if waits_for(self, classes::Actor::Owner) || (self.store.is_a(actor, Kind::Pawn) && waits_for(self, classes::Pawn::Controller)) {
             waiting.push(actor);
             return false;
         }
-        if let Ok(at) = list.binary_search(&actor) {
-            pending[at] = false;
-        }
+        pending.finish(actor);
         let started = self.profile_start();
         if let Err(e) = self.tick_actor(actor, delta) {
             errors.push((self.store.object(actor).path.clone(), e));
@@ -392,6 +413,20 @@ fn attach_target(wanted: NameId, actors: &[ObjectId], tags: &[NameId]) -> Option
 mod tests {
     use super::{attach_target, server_travel_url};
     use crate::{NameId, ObjectId, TravelUrl};
+
+    #[test]
+    fn pending_ticks_preserve_finished_owners_when_new_actors_join() {
+        let mut pending = super::PendingTicks::default();
+        pending.include(&[ObjectId(0), ObjectId(63), ObjectId(64), ObjectId(1024)]);
+        pending.finish(ObjectId(63));
+        pending.include(&[ObjectId(65), ObjectId(1100)]);
+        for id in 0..1200 {
+            assert_eq!(pending.contains(ObjectId(id)), matches!(id, 0 | 64 | 65 | 1024 | 1100));
+        }
+        pending.0.clear();
+        pending.include(&[ObjectId(1100)]);
+        assert!(!pending.contains(ObjectId(64)));
+    }
 
     #[test]
     fn server_travel_keeps_the_level_url_and_restart_reloads_it() {

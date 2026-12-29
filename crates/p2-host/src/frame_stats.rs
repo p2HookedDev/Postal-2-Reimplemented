@@ -2,6 +2,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stat {
+    PortalWalkHits,
+    PortalWalks,
+    ChildWalks,
+    ChildWalkHits,
+    AnimatedBytes,
+    CullSaved,
+    ScreenHits,
+    ScreenMisses,
+    LatePipelines,
+    WorldCullBytes,
+    WorldBindGroups,
+    RecordBytes,
+    RecordSaved,
+    LiquidSourceBytes,
     AtlasDraws,
     AtlasCpuMicros,
     AtlasPlanMicros,
@@ -40,13 +54,15 @@ pub enum Stat {
 pub enum Group {
     LampShadows,
     ScreenPasses,
+    World,
 }
 
 impl Group {
-    pub const ALL: [Self; 2] = [Self::LampShadows, Self::ScreenPasses];
+    pub const ALL: [Self; 3] = [Self::LampShadows, Self::ScreenPasses, Self::World];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::World => "world buffers",
             Self::LampShadows => "lamp shadows",
             Self::ScreenPasses => "screen passes",
         }
@@ -54,7 +70,21 @@ impl Group {
 }
 
 impl Stat {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 46] = [
+        Self::PortalWalkHits,
+        Self::PortalWalks,
+        Self::ChildWalks,
+        Self::ChildWalkHits,
+        Self::AnimatedBytes,
+        Self::CullSaved,
+        Self::ScreenHits,
+        Self::ScreenMisses,
+        Self::LatePipelines,
+        Self::WorldCullBytes,
+        Self::WorldBindGroups,
+        Self::RecordBytes,
+        Self::RecordSaved,
+        Self::LiquidSourceBytes,
         Self::AtlasDraws,
         Self::AtlasCpuMicros,
         Self::AtlasPlanMicros,
@@ -91,6 +121,20 @@ impl Stat {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::PortalWalkHits => "portal walks reused",
+            Self::PortalWalks => "portal walks run",
+            Self::ChildWalks => "child walks",
+            Self::ChildWalkHits => "child walks reused",
+            Self::AnimatedBytes => "animated upload bytes",
+            Self::CullSaved => "cull bytes skipped",
+            Self::ScreenHits => "binding cache hits",
+            Self::ScreenMisses => "binding cache misses",
+            Self::LatePipelines => "late pipelines",
+            Self::WorldCullBytes => "cull upload bytes",
+            Self::WorldBindGroups => "bind groups built",
+            Self::RecordBytes => "sprite and drop bytes",
+            Self::RecordSaved => "sprite and drop bytes skipped",
+            Self::LiquidSourceBytes => "liquid source bytes",
             Self::AtlasDraws => "atlas draws",
             Self::AtlasCpuMicros => "atlas cpu us",
             Self::AtlasPlanMicros => "atlas planning us",
@@ -128,7 +172,8 @@ impl Stat {
 
     pub fn group(self) -> Group {
         match self {
-            Self::BounceViews | Self::BounceKiloPixels | Self::BounceMips | Self::AoViews | Self::AoDispatches | Self::AoKiloPixels | Self::SunScreenViews | Self::SunScreenKiloPixels => Group::ScreenPasses,
+            Self::ScreenHits | Self::ScreenMisses | Self::BounceViews | Self::BounceKiloPixels | Self::BounceMips | Self::AoViews | Self::AoDispatches | Self::AoKiloPixels | Self::SunScreenViews | Self::SunScreenKiloPixels => Group::ScreenPasses,
+            Self::PortalWalkHits | Self::PortalWalks | Self::ChildWalks | Self::ChildWalkHits | Self::AnimatedBytes | Self::CullSaved | Self::LatePipelines | Self::WorldCullBytes | Self::WorldBindGroups | Self::RecordBytes | Self::RecordSaved | Self::LiquidSourceBytes => Group::World,
             _ => Group::LampShadows,
         }
     }
@@ -141,7 +186,7 @@ static MOST: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 
 fn stat_index(stat: Stat) -> usize {
-    Stat::ALL.iter().position(|&known| known == stat).unwrap_or(0)
+    stat as usize
 }
 
 pub fn add(stat: Stat, value: u64) {
@@ -161,6 +206,10 @@ impl Drop for Timed {
 
 pub fn timed(stat: Stat) -> Timed {
     Timed { stat, started: std::time::Instant::now() }
+}
+
+pub fn current(stat: Stat) -> u64 {
+    FRAME[stat_index(stat)].load(Ordering::Relaxed)
 }
 
 pub fn close_frame() {

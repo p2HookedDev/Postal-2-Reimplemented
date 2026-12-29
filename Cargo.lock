@@ -4096,6 +4096,7 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "chrono",
+ "indexmap",
  "p2-assets",
  "p2-bevy-assets",
  "p2-collision",

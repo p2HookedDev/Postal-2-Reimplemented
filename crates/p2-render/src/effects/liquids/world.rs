@@ -78,9 +78,15 @@ fn deposits(drawn: &DrawnParticles, feeds: &mut Vec<Feeding>) {
             LiquidRole::Trail => feeds.extend(splats.map(fed)),
             LiquidRole::Flow => feeds.extend(splats.map(fed).filter(|feeding| feeding.face().is_none())),
             _ => {
-                let floor = splats.map(|splat| (splat.0.color[3], fed(splat))).filter(|(_, feeding)| feeding.face().is_none());
-                let Some((_, widest)) = floor.clone().max_by(|a, b| a.1.radius.total_cmp(&b.1.radius)) else { continue };
-                let shown = floor.map(|(alpha, _)| f32::from(alpha) / 255.0).fold(0.0, f32::max);
+                let mut floor = splats.filter(|(_, normal)| normal.z > 0.5).map(|(sprite, normal)| (sprite.color[3], fed((sprite, normal))));
+                let Some((mut alpha, mut widest)) = floor.next() else { continue };
+                for (opacity, candidate) in floor {
+                    alpha = alpha.max(opacity);
+                    if !candidate.radius.total_cmp(&widest.radius).is_lt() {
+                        widest = candidate;
+                    }
+                }
+                let shown = f32::from(alpha) / 255.0;
                 feeds.push(Feeding { feed: Feed::Hold(film_of(kind) * shown), ..widest });
             }
         }
@@ -125,7 +131,7 @@ pub(super) fn step_liquids(
     mut kicks: ResMut<Kicks>,
     mut air: Option<ResMut<AirLiquids>>,
     mut poured: Local<Vec<(Vector, f32)>>,
-    mut held_back: Local<Vec<Feeding>>,
+    (mut held_back, mut scratch): (Local<Vec<Feeding>>, Local<Vec<Feeding>>),
     mut commands: Commands,
     mut times: Option<ResMut<FrameTimes>>,
 ) {
@@ -144,9 +150,10 @@ pub(super) fn step_liquids(
         }
         return;
     }
-    let mut feeds = Vec::new();
+    scratch.clear();
+    let feeds = &mut *scratch;
     if let Some(drawn) = drawn.as_deref() {
-        deposits(drawn, &mut feeds);
+        deposits(drawn, feeds);
     }
     let lift = facts.origin.y;
     let cap = drop_cap(level);
@@ -163,7 +170,7 @@ pub(super) fn step_liquids(
                 volume = kicks.splash_back(landing, at, facts.level_time, &mut air.drops, cap);
             }
         }
-        smear(&LiquidLanding { volume, ..*landing }, at, |spot| layer.floor_at(spot, lift, HOLD_BAND), &mut feeds);
+        smear(&LiquidLanding { volume, ..*landing }, at, |spot| layer.floor_at(spot, lift, HOLD_BAND), feeds);
     }
     poured.retain(|&(_, when)| (0.0..POURED_SECONDS).contains(&(facts.level_time - when)));
     feeds.extend(facts.fluid_hits.iter().filter(|hit| hit.kind != FluidType::Blood || !poured.iter().any(|&(at, _)| (at - hit.at).size() < POURED_REACH)).map(impact));
@@ -176,7 +183,7 @@ pub(super) fn step_liquids(
     frame.film_life = fluid_life(settings.as_deref().map_or(NORMAL_FLUID_DETAIL, Settings::fluid_detail), FILM_LIFE);
     let level = Level { collision: collision.as_deref().and_then(|collision| collision.0.as_ref()), origin: facts.origin, now: facts.level_time };
     let tiled = Instant::now();
-    layer.frame(&feeds, level, steps, &mut commands, &mut frame);
+    layer.frame(feeds, level, steps, &mut commands, &mut frame);
     let kicked = Instant::now();
     kicks.strike(drawn.as_deref().map_or(&[][..], |drawn| &drawn.blasts), facts.level_time);
     kicks.hand(layer.floor_tiles(), layer.plane_tiles(facts.origin), facts.origin.y, facts.level_time, &mut frame);
@@ -283,5 +290,15 @@ mod tests {
         assert_eq!(fed(LiquidRole::Flow), [(1.0, None)]);
         assert_eq!(fed(LiquidRole::Puddle), [(1.0, None)]);
         assert!(fed(LiquidRole::Stream).is_empty());
+
+        let mut puddle = actor(LiquidRole::Puddle);
+        let mut last = sprite(6.0, flat);
+        last.color[3] = 100;
+        puddle.emitters[0].sprites.push(last);
+        let mut feeds = Vec::new();
+        deposits(&DrawnParticles { actors: vec![puddle], ..Default::default() }, &mut feeds);
+        assert_eq!(feeds.len(), 1);
+        assert_eq!(feeds[0].at.x, 6.0);
+        assert_eq!(feeds[0].feed, Feed::Hold(film_of(FluidType::Urine)));
     }
 }

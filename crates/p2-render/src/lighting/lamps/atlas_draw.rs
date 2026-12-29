@@ -394,7 +394,16 @@ fn warm_pipelines<'c>(
     layouts: &CasterLayouts,
     pipelines: &mut [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 4],
 ) -> usize {
-    casters
+    let plain = |layout: &MeshVertexBufferLayoutRef| {
+        layout.0.attribute_ids().len() == 3 && layout.0.contains(Mesh::ATTRIBUTE_POSITION)
+            && layout.0.contains(Mesh::ATTRIBUTE_NORMAL) && layout.0.contains(Mesh::ATTRIBUTE_UV_0)
+    };
+    let rigid = pipelines[Skin::Rigid as usize * 2].keys().find(|layout| plain(layout)).cloned()
+        .or_else(|| meshes.iter().find(|(_, mesh)| plain(&mesh.layout)).map(|(_, mesh)| mesh.layout.clone()));
+    let waiting = rigid.is_some_and(|layout| {
+        pipeline_for(pipelines, cache, layouts, &layout, Skin::Rigid, false).is_some_and(|id| cache.get_render_pipeline(id).is_none())
+    });
+    usize::from(waiting) + casters
         .filter(|caster| {
             let Some(mesh) = meshes.get(caster.mesh) else { return true };
             let skin = if caster.joints.is_some() { Skin::Skinned } else { Skin::Rigid };
@@ -684,6 +693,12 @@ struct SquareProps {
 }
 
 impl SquareProps {
+    fn invalidate(&mut self, shifted: bool, dirty: &[RestingProp]) {
+        if shifted || self.key.is_some_and(|(view, lamp)| dirty.iter().any(|prop| touches_square(view, lamp, prop))) {
+            self.key = None;
+        }
+    }
+
     fn update(&mut self, view: TileView, lamp: Option<u32>, props: &[RestingProp]) -> bool {
         if self.key == Some((view, lamp)) {
             return false;
@@ -756,6 +771,9 @@ impl CubeAtlasState {
     fn start(&mut self, bake: usize, band: (u32, u32, u32), largest: u32) {
         *self = Self { bake, band, shelves: Some(Shelves::new(band.1, band.0, band.2, largest)), ..std::mem::take(self) };
         self.props_dirty = true;
+        for cached in &mut self.square_props {
+            cached.key = None;
+        }
         (self.frames, self.held, self.sides, self.waiting, self.drawn, self.published, self.seen) = Default::default();
         (self.bodies, self.prev_lits, self.mover_sigs, self.moved, self.square_movers, self.previous_props, self.retry, self.sun, self.sun_drawn, self.sun_movers, self.sun_retry, self.giants) = Default::default();
     }
@@ -1036,11 +1054,14 @@ pub(super) fn draw_cube_atlas(
     let eye = view.world_from_view.translation();
     cube.place_views(bake, &sun, eye);
     let dirty = if std::mem::take(&mut cube.props_dirty) {
-        for cached in &mut cube.square_props {
-            cached.key = None;
-        }
         let dirty = changed_footprints(&cube.previous_props, &resting.0);
-        cube.previous_props.clone_from(&resting.0);
+        if !dirty.is_empty() {
+            let shifted = cube.previous_props.iter().map(|p| p.entity).ne(resting.0.iter().map(|p| p.entity));
+            for cached in &mut cube.square_props {
+                cached.invalidate(shifted, &dirty);
+            }
+            cube.previous_props.clone_from(&resting.0);
+        }
         dirty
     } else {
         Vec::new()
@@ -1299,9 +1320,26 @@ mod tests {
         assert!(cache.update(view, Some(8), &props));
         assert!(cache.indices.is_empty());
         assert!(cache.update(view, Some(7), &props));
-        cache.key = None;
+        let mut unrelated = props[0].clone();
+        unrelated.light.lamp = Some(8);
+        cache.invalidate(false, &[unrelated]);
+        assert!(!cache.update(view, Some(7), &props));
+        cache.invalidate(false, &props);
+        assert!(cache.update(view, Some(7), &props));
+        cache.invalidate(true, &[]);
         assert!(cache.update(view, Some(7), &[]));
         assert!(cache.indices.is_empty());
+    }
+
+    #[test]
+    fn atlas_restart_drops_square_membership_even_when_the_new_map_is_empty() {
+        let mut cube = CubeAtlasState::default();
+        let view = TileView::Lamp { at: Vec3::ZERO, radius: 100.0 };
+        cube.square_props[0].key = Some((view, None));
+        cube.square_props[0].indices.push(42);
+        cube.start(1, (0, 2048, 2048), SMALLEST_SIDE);
+        assert!(cube.square_props[0].update(view, None, &[]));
+        assert!(cube.square_props[0].indices.is_empty());
     }
 
     #[test]

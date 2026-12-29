@@ -214,7 +214,11 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
                 if fresh == 0u {
                     continue;
                 }
-                let facing = saturate(dot(view_normal(unpack_normal(other.y)), -toward)) * saturate(dot(normal, toward));
+                let receiver = saturate(dot(normal, toward));
+                if receiver == 0.0 {
+                    continue;
+                }
+                let facing = saturate(dot(view_normal(unpack_normal(other.y)), -toward)) * receiver;
                 if facing == 0.0 {
                     continue;
                 }
@@ -253,7 +257,11 @@ fn widen(in: FullscreenOutput) -> @location(0) vec4<f32> {
             }
             let off_plane = abs(dot(plane, view_position(full, other_z) - here));
             let near = f32((3 - abs(x)) * (3 - abs(y)));
-            let weight = near * max(1.0 - off_plane / tolerance, 0.0) * facing_likeness(normal, unpack_normal(other.y));
+            let plane_weight = max(1.0 - off_plane / tolerance, 0.0);
+            if plane_weight == 0.0 {
+                continue;
+            }
+            let weight = near * plane_weight * facing_likeness(normal, unpack_normal(other.y));
             sum += vec4(textureLoad(source, at, 0).rgb * weight, weight);
         }
     }

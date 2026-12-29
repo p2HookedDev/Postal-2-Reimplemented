@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpu::records::changed_records;
 use bevy::diagnostic::FrameCount;
 use bevy::ecs::change_detection::DetectChanges;
 
@@ -21,7 +22,11 @@ enum ZoneTest {
 #[derive(Default)]
 pub(super) struct Uploaded {
     zones: Option<(BufferId, BufferId)>,
-    views: Option<(BufferId, Vec<u8>)>,
+    views: Option<BufferId>,
+    sets: Vec<u8>,
+    planes: Vec<u8>,
+    previous: Vec<u8>,
+    scratch: Vec<u8>,
 }
 
 pub(super) fn prepare_world_views(
@@ -41,19 +46,21 @@ pub(super) fn prepare_world_views(
         Some(volumes) => {
             let zones = (built.zone_sets.id(), built.zone_planes.id());
             if zones_changed || uploaded.zones != Some(zones) {
-                let mut set_bytes = Vec::with_capacity(volumes.sets.len() * 16);
-                volumes.sets.iter().for_each(|set| push_u32s(&mut set_bytes, set));
-                queue.write_buffer(&built.zone_sets, 0, &set_bytes);
-                let plane_bytes: Vec<u8> = volumes.planes.iter().flat_map(|plane| plane.to_array()).flat_map(f32::to_le_bytes).collect();
-                queue.write_buffer(&built.zone_planes, 0, &plane_bytes);
+                let replace = uploaded.zones != Some(zones);
+                upload(&queue, &built.zone_sets, &mut uploaded.sets, bytemuck::cast_slice(&volumes.sets), replace);
+                upload(&queue, &built.zone_planes, &mut uploaded.planes, bytemuck::cast_slice(&volumes.planes), replace);
                 uploaded.zones = Some(zones);
             }
             ZoneTest::ViewVolumes
         }
-        None => ZoneTest::Reached,
+        None => {
+            uploaded.zones = None;
+            ZoneTest::Reached
+        }
     };
     let clip_from_world = |view: &ExtractedView| view.clip_from_world.unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
-    let mut bytes = Vec::with_capacity(MAX_VIEWS * VIEW_STRIDE as usize);
+    let mut bytes = std::mem::take(&mut uploaded.scratch);
+    bytes.clear();
     let mut slot = 0u32;
     let mut add = |entity: Entity, had: Option<&WorldCullSlot>, planes: [Vec4; 6], zones: [u32; 8], test: ZoneTest| {
         if slot as usize >= MAX_VIEWS {
@@ -77,9 +84,21 @@ pub(super) fn prepare_world_views(
     }
     built.live_views = slot;
     let views = built.views.id();
-    if !bytes.is_empty() && uploaded.views.as_ref().is_none_or(|(held, held_bytes)| *held != views || *held_bytes != bytes) {
-        queue.write_buffer(&built.views, 0, &bytes);
-        uploaded.views = Some((views, bytes));
+    let replace = uploaded.views != Some(views);
+    upload(&queue, &built.views, &mut uploaded.previous, &bytes, replace);
+    uploaded.views = Some(views);
+    uploaded.scratch = bytes;
+}
+
+fn upload(queue: &RenderQueue, buffer: &Buffer, old: &mut Vec<u8>, new: &[u8], replace: bool) {
+    use p2_host::frame_stats::{Stat, add};
+    let range = changed_records(if replace { &[] } else { old }, new);
+    add(Stat::CullSaved, (new.len() - range.len()) as u64);
+    old.resize(new.len(), 0);
+    if !range.is_empty() {
+        queue.write_buffer(buffer, range.start as u64, &new[range.clone()]);
+        add(Stat::WorldCullBytes, range.len() as u64);
+        old[range.clone()].copy_from_slice(&new[range]);
     }
 }
 
@@ -114,4 +133,52 @@ fn cull_world(pass: &WorldPass, cache: &PipelineCache, context: &mut RenderConte
     }
     drop(compute);
     span.end(context.command_encoder());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_records;
+
+    #[test]
+    #[ignore = "CPU upload preparation probe"]
+    fn cull_upload_probe() {
+        use std::{hint::black_box, time::Instant};
+        let sets = vec![[1u32, 2, 3, 4]; 512];
+        let mut previous = bytemuck::cast_slice::<_, u8>(&sets).to_vec();
+        previous[2048] ^= 1;
+        let start = Instant::now();
+        for _ in 0..10_000 {
+            let mut bytes = Vec::with_capacity(sets.len() * 16);
+            for set in black_box(&sets) {
+                super::push_u32s(&mut bytes, set);
+            }
+            black_box(bytes);
+        }
+        let old = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..10_000 {
+            let range = changed_records(black_box(&previous), bytemuck::cast_slice(black_box(&sets)));
+            assert_eq!(range, 2048..2064);
+        }
+        eprintln!("10k cull preparations, 512 zone records, one edit: {old:?} -> {:?}, 8192 -> 16 bytes", start.elapsed());
+    }
+
+    #[test]
+    fn upload_covers_every_changed_record_and_replaced_buffer() {
+        let old = [0; 128];
+        for mask in 0..256 {
+            let mut new = old;
+            for i in 0..8 {
+                new[i * 16 + 7] = ((mask >> i) & 1) as u8;
+            }
+            let span = changed_records(&old, &new);
+            let mut result = old;
+            result[span.clone()].copy_from_slice(&new[span.clone()]);
+            assert_eq!(result, new);
+            assert_eq!(span.is_empty(), mask == 0);
+        }
+        assert_eq!(changed_records(&[], &old), 0..128);
+        assert_eq!(changed_records(&old, &old[..64]), 0..64);
+        assert_eq!(changed_records(&old, &[]), 0..0);
+    }
 }

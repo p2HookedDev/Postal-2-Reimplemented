@@ -6,48 +6,40 @@ use super::sprites::grid_place;
 use crate::effects::particle_frame::OCCLUSION_MARGIN;
 use super::{ActorDraw, EmitterMesh, MeshWrites};
 
+/// Keeps the sort centre common to all the actor's translucent draws.
 pub fn pad_bounds(mesh: &mut Mesh, min: Vec3, max: Vec3) {
-    use bevy::mesh::VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
-    if let Some(Float32x3(positions)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
-        positions.extend([min.to_array(), max.to_array()]);
-    }
-    if let Some(Float32x3(normals)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) {
-        normals.extend([[0.0, 1.0, 0.0]; 2]);
-    }
-    for uvs in [Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_UV_1] {
-        if let Some(Float32x2(uvs)) = mesh.attribute_mut(uvs) {
-            uvs.extend([[0.0; 2]; 2]);
-        }
-    }
-    if let Some(Float32x4(colors)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
-        colors.extend([[0.0; 4]; 2]);
-    }
+    mesh.final_aabb = Some(bevy::shape::Aabb3d { min: min.into(), max: max.into() });
 }
 
 pub(crate) fn occlusion_aabb(min: Vec3, max: Vec3) -> Aabb {
     Aabb::from_min_max(min - Vec3::splat(OCCLUSION_MARGIN), max + Vec3::splat(OCCLUSION_MARGIN))
 }
 
-pub(super) fn apply_bounds(writes: &mut MeshWrites, actor: &mut ActorDraw, changed: bool) {
+pub(super) fn apply_bounds(writes: &mut MeshWrites, actor: &mut ActorDraw, previous: Option<(Vec3, Vec3)>, newly_shown: bool) {
+    let changed = newly_shown || previous != actor.drawn_bounds;
     if let Some((min, max)) = actor.drawn_bounds {
         for draw in &mut actor.emitters {
-            let Some(EmitterMesh { entity, mesh, shown: true, strip_key, written }) = &mut draw.mesh else { continue };
+            let Some(EmitterMesh { entity, mesh, shown: true, written, .. }) = &mut draw.mesh else { continue };
             if draw.grid.is_some() {
                 if changed {
-                    writes.commands.entity(*entity).insert(grid_place(min, max));
+                    let (transform, bounds) = grid_place(min, max);
+                    if !newly_shown && previous.is_some_and(|(lo, hi)| (lo + hi) / 2.0 == transform.translation) {
+                        writes.commands.entity(*entity).insert(bounds);
+                    } else {
+                        writes.commands.entity(*entity).insert((transform, bounds));
+                    }
                 }
                 continue;
             }
-            if !std::mem::take(written) {
-                if changed {
-                    *strip_key = None;
-                }
+            if !std::mem::take(written) && !changed {
                 continue;
             }
             if let Some(mut mesh) = writes.meshes.get_mut(&*mesh) {
                 pad_bounds(&mut mesh, min, max);
             }
-            writes.commands.entity(*entity).insert(occlusion_aabb(min, max));
+            if changed {
+                writes.commands.entity(*entity).insert(occlusion_aabb(min, max));
+            }
         }
     }
 }
@@ -62,7 +54,7 @@ mod tests {
     use p2_particles::SpriteParticle;
 
     #[test]
-    fn padded_emitter_meshes_sort_by_the_actors_centre() {
+    fn emitter_meshes_sort_by_the_actors_centre_without_padding_any_vertices() {
         let sprite = |x: f32| SpriteParticle {
             location: [x, 0.0, 0.0].into(),
             previous: [x, 0.0, 0.0].into(),
@@ -85,8 +77,9 @@ mod tests {
         for mesh in &mut meshes {
             pad_bounds(mesh, min, max);
             assert_eq!(Vec3::from(mesh.get_aabb().expect("bounds").center), (min + max) / 2.0);
-            assert_eq!(mesh.count_vertices(), 6);
-            assert!(mesh.indices().expect("indices").iter().all(|i| i < 4), "the padding is drawn");
+            assert_eq!(mesh.count_vertices(), 4);
+            assert!(mesh.attributes().all(|(_, values)| values.len() == 4));
+            assert_eq!(mesh.indices().unwrap().len(), 6);
         }
     }
 

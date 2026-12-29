@@ -191,7 +191,7 @@ fn layer(floor_at_row: impl Fn(usize) -> f32) -> (App, Arc<Mutex<Vec<u8>>>) {
     let mut slots = vec![LayerSlot::default(); 4];
     (slots[0].around[4], slots[0].around[5], slots[1].around[3], slots[1].around[4]) = (0, 1, 0, 1);
     (slots[1].atlas_x, slots[1].atlas_y) = (SLOT_SIDE, 0);
-    world.insert_resource(LayerFrame { capacity: 4, level: 1, steps: 1, slots, active: vec![0, 1], sources: Vec::new(), kicks: Vec::new(), cleared: vec![0, 1], floors, atlas: Some(atlas.id()), reach: None, film_life: FILM_LIFE });
+    world.insert_resource(LayerFrame { capacity: 4, level: 1, steps: 1, slots, active: vec![0, 1], sources: Vec::new(), kicks: Vec::new(), cleared: vec![0, 1], route_stats: [0; 4], floors, atlas: Some(atlas.id()), reach: None, film_life: FILM_LIFE });
     (app, frames)
 }
 

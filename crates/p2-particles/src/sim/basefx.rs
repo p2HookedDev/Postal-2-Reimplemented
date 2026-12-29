@@ -97,6 +97,7 @@ pub(super) fn independent_origin(props: &EmitterProperties, owner: &super::Owner
 impl Emitter {
     pub fn set_properties(&mut self, index: usize, props: EmitterProperties) {
         let Some(e) = self.emitters.get_mut(index) else { return };
+        e.sprite_bounds = None;
         let disabled = e.props.disabled;
         let real_projection_normal =
             if props.real_projection_normal == Vector::ZERO { e.props.real_projection_normal } else { props.real_projection_normal };
@@ -130,6 +131,9 @@ impl Emitter {
 
     pub fn bounds(&self, index: usize, reach: f32) -> Option<(Vector, Vector)> {
         let e = self.emitters.get(index).filter(|e| !e.props.disabled)?;
+        if reach == 2.0 && let Some(bounds) = e.sprite_bounds {
+            return Some((bounds.min, bounds.max));
+        }
         let world = e.to_world(self.owner);
         let (strip, beam) = (e.props.kind == EmitterKind::Strip, e.props.kind == EmitterKind::Beam);
         let mut bounds = None;
@@ -147,7 +151,7 @@ impl Emitter {
     }
 }
 
-fn grow(bounds: &mut Option<Bounds>, at: Vector, reach: f32) {
+pub(super) fn grow(bounds: &mut Option<Bounds>, at: Vector, reach: f32) {
     let (start, reach) = (bounds.unwrap_or(Bounds { min: at, max: at }), Vector::new(reach, reach, reach));
     *bounds = Some(start.union(Bounds { min: at - reach, max: at + reach }));
 }

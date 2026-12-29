@@ -89,17 +89,23 @@ pub struct LoadedPackage {
 
 #[derive(Debug, Default, Clone)]
 pub struct Loader {
-    files: FxHashMap<Caseless, PathBuf>,
+    files: Arc<FxHashMap<Caseless, PathBuf>>,
     system_dir: PathBuf,
     system_ini: PathBuf,
-    search: Vec<(String, Option<String>)>,
-    paths: Vec<String>,
+    search: Arc<[(String, Option<String>)]>,
+    paths: Arc<[String]>,
+    loaded: Arc<PackageSet>,
+    frozen: bool,
+    package_remap: Arc<FxHashMap<Caseless, Vec<String>>>,
+}
+
+/// Ids belong to exactly this set. Loaders that diverge may assign the same id twice.
+#[derive(Debug, Default, Clone)]
+struct PackageSet {
     packages: Vec<Arc<LoadedPackage>>,
     ids: FxHashMap<Caseless, PackageId>,
     ids_by_address: FxHashMap<usize, PackageId>,
     resolved_imports: Vec<Box<[OnceLock<Resolved>]>>,
-    frozen: bool,
-    package_remap: FxHashMap<Caseless, Vec<String>>,
 }
 
 pub fn search_paths(ini: &str) -> Vec<String> {
@@ -177,7 +183,7 @@ impl Loader {
         let listed = search_paths(&text);
         let mut paths: Vec<String> = listed.iter().flat_map(|path| [mirror(path).map(|copy| copy.to_string_lossy().into_owned()), Some(path.clone())]).flatten().collect();
         paths.extend_from_slice(extra);
-        Ok(Self { package_remap: package_remap(&text), system_ini, paths: listed, ..Self::new(system_dir, &paths)? })
+        Ok(Self { package_remap: Arc::new(package_remap(&text)), system_ini, paths: listed.into(), ..Self::new(system_dir, &paths)? })
     }
 
     pub fn new(system_dir: &Path, search_paths: &[String]) -> Result<Self, ResolveError> {
@@ -204,7 +210,7 @@ impl Loader {
                 }
             }
         }
-        Ok(Self { files, system_dir: system_dir.to_path_buf(), search, paths: search_paths.to_vec(), ..Self::default() })
+        Ok(Self { files: Arc::new(files), system_dir: system_dir.to_path_buf(), search: search.into(), paths: search_paths.into(), ..Self::default() })
     }
 
     pub fn find_file(&self, name: &str) -> Option<PathBuf> {
@@ -264,11 +270,12 @@ impl Loader {
     }
 
     fn push(&mut self, key: Caseless, loaded: Arc<LoadedPackage>) -> PackageId {
-        let id = PackageId(self.packages.len());
-        self.ids_by_address.insert(std::ptr::from_ref(&loaded.package) as usize, id);
-        self.resolved_imports.push(loaded.package.imports.iter().map(|_| OnceLock::new()).collect());
-        self.packages.push(loaded);
-        self.ids.insert(key, id);
+        let set = Arc::make_mut(&mut self.loaded);
+        let id = PackageId(set.packages.len());
+        set.ids_by_address.insert(std::ptr::from_ref(&loaded.package) as usize, id);
+        set.resolved_imports.push(loaded.package.imports.iter().map(|_| OnceLock::new()).collect());
+        set.packages.push(loaded);
+        set.ids.insert(key, id);
         id
     }
 
@@ -287,7 +294,7 @@ impl Loader {
     }
 
     pub fn package(&self, id: PackageId) -> &LoadedPackage {
-        &self.packages[id.0]
+        &self.loaded.packages[id.0]
     }
 
     pub fn resolve(&mut self, id: PackageId, reference: i32) -> Result<Option<Resolved>, ResolveError> {
@@ -299,11 +306,11 @@ impl Loader {
     }
 
     pub fn resolve_import(&mut self, id: PackageId, index: usize) -> Result<Resolved, ResolveError> {
-        if let Some(&resolved) = self.resolved_imports[id.0].get(index).and_then(OnceLock::get) {
+        if let Some(&resolved) = self.loaded.resolved_imports[id.0].get(index).and_then(OnceLock::get) {
             return Ok(resolved);
         }
         let top = self.top_package(id, index)?;
-        let loaded = Arc::clone(&self.packages[id.0]);
+        let loaded = Arc::clone(&self.loaded.packages[id.0]);
         let top = loaded.package.name(top);
         self.load(top)?;
         match self.resolve_loaded_import(id, index) {
@@ -417,10 +424,10 @@ impl Loader {
 
     pub fn load_imported(&mut self, classes: &[&str]) -> Result<usize, ResolveError> {
         let (mut scanned, mut count) = (0, 0);
-        while scanned < self.packages.len() {
+        while scanned < self.loaded.packages.len() {
             let mut wanted: Vec<String> = Vec::new();
-            for index in scanned..self.packages.len() {
-                let pkg = &self.packages[index].package;
+            for index in scanned..self.loaded.packages.len() {
+                let pkg = &self.loaded.packages[index].package;
                 for (i, import) in pkg.imports.iter().enumerate() {
                     if classes.iter().any(|c| pkg.name(import.class_name).eq_ignore_ascii_case(c))
                         && let Ok(name) = self.top_package(PackageId(index), i).map(|top| pkg.name(top))
@@ -432,7 +439,7 @@ impl Loader {
                     }
                 }
             }
-            scanned = self.packages.len();
+            scanned = self.loaded.packages.len();
             for name in wanted {
                 self.load(&name)?;
                 count += 1;
@@ -441,20 +448,34 @@ impl Loader {
         Ok(count)
     }
 
+    pub fn shares_packages(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.loaded, &other.loaded)
+    }
+
     pub fn adopt(&mut self, other: &Self) {
-        let mut added: Vec<(&Caseless, PackageId)> = other.ids.iter().filter(|(key, _)| !self.ids.contains_key(*key)).map(|(k, &id)| (k, id)).collect();
+        if self.shares_packages(other) {
+            return;
+        }
+        if self.loaded.packages.len() < other.loaded.packages.len()
+            && Arc::ptr_eq(&self.files, &other.files)
+            && self.loaded.packages.iter().zip(&other.loaded.packages).all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            self.loaded = Arc::clone(&other.loaded);
+            return;
+        }
+        let mut added: Vec<(&Caseless, PackageId)> = other.loaded.ids.iter().filter(|(key, _)| !self.loaded.ids.contains_key(*key)).map(|(k, &id)| (k, id)).collect();
         added.sort_by_key(|(_, id)| id.0);
         for (key, id) in added {
-            self.push(key.clone(), Arc::clone(&other.packages[id.0]));
+            self.push(key.clone(), Arc::clone(&other.loaded.packages[id.0]));
         }
     }
 
     pub fn loaded_id(&self, name: &str) -> Option<PackageId> {
-        self.ids.get(&name as &dyn Text).copied()
+        self.loaded.ids.get(&name as &dyn Text).copied()
     }
 
     pub fn id_of(&self, package: &Package) -> Option<PackageId> {
-        self.ids_by_address.get(&(std::ptr::from_ref(package) as usize)).copied()
+        self.loaded.ids_by_address.get(&(std::ptr::from_ref(package) as usize)).copied()
     }
 
     pub fn loaded_export(&self, id: PackageId, reference: i32) -> Option<(PackageId, usize)> {
@@ -481,7 +502,7 @@ impl Loader {
     }
 
     fn resolve_import_at(&self, id: PackageId, index: usize, depth: usize) -> Result<Resolved, ResolveError> {
-        let cached = self.resolved_imports[id.0].get(index).ok_or(ResolveError::BadReference(-(index as i32) - 1))?;
+        let cached = self.loaded.resolved_imports[id.0].get(index).ok_or(ResolveError::BadReference(-(index as i32) - 1))?;
         if let Some(&resolved) = cached.get() {
             return Ok(resolved);
         }
@@ -718,7 +739,7 @@ mod tests {
 
     #[test]
     fn a_frozen_loader_loads_no_new_package() {
-        let mut loader = Loader { files: [(Caseless("Engine".into()), PathBuf::from("Engine.u"))].into_iter().collect(), ..Loader::default() };
+        let mut loader = Loader { files: Arc::new([(Caseless("Engine".into()), PathBuf::from("Engine.u"))].into_iter().collect()), ..Loader::default() };
         loader.freeze();
         assert!(matches!(loader.load("Engine"), Err(ResolveError::Frozen(name)) if name == "Engine"));
     }
@@ -772,8 +793,31 @@ mod tests {
     }
 
     #[test]
+    fn loader_forks_share_reads_and_isolate_imports_when_package_ids_diverge() {
+        let mut main = Loader::default();
+        let map = importer(&mut main);
+        let mut worker = main.clone();
+        assert!(Arc::ptr_eq(&main.loaded, &worker.loaded));
+        let old = with_thing(&mut worker, "Old", NAME_LOD_MESH);
+        assert!(!Arc::ptr_eq(&main.loaded, &worker.loaded));
+        assert_eq!(worker.resolve_loaded(map, -2).unwrap().package, old);
+        assert!(main.resolve_loaded(map, -2).is_none());
+        let mut clean = main.clone();
+        clean.adopt(&worker);
+        assert!(Arc::ptr_eq(&clean.loaded, &worker.loaded));
+        let different = add(&mut main, "Different", &[], &[]);
+        assert_eq!(old, different);
+        main.adopt(&worker);
+        let remapped = main.resolve_loaded(map, -2).unwrap().package;
+        assert_ne!(remapped, different);
+        assert_eq!(main.id_of(&worker.package(old).package), Some(remapped));
+        assert_eq!(worker.resolve_loaded(map, -2).unwrap().package, old);
+        assert_eq!(main.package(different).name, "Different");
+    }
+
+    #[test]
     fn a_missing_import_is_found_in_the_last_listed_remap_target_holding_it() {
-        let mut loader = Loader { package_remap: package_remap("[PackageRemap]\nOld=Missing\nOld=Early\nold=New\n"), ..Loader::default() };
+        let mut loader = Loader { package_remap: Arc::new(package_remap("[PackageRemap]\nOld=Missing\nOld=Early\nold=New\n")), ..Loader::default() };
         add(&mut loader, "Old", &[], &[]);
         with_thing(&mut loader, "Early", NAME_LOD_MESH);
         let new = with_thing(&mut loader, "New", NAME_LOD_MESH);
@@ -783,7 +827,7 @@ mod tests {
 
     #[test]
     fn the_import_fails_at_the_first_missing_remap_target() {
-        let mut loader = Loader { package_remap: package_remap("[PackageRemap]\nOld=Early\nOld=Missing\n"), ..Loader::default() };
+        let mut loader = Loader { package_remap: Arc::new(package_remap("[PackageRemap]\nOld=Early\nOld=Missing\n")), ..Loader::default() };
         add(&mut loader, "Old", &[], &[]);
         with_thing(&mut loader, "Early", NAME_LOD_MESH);
         let map = importer(&mut loader);
@@ -801,7 +845,7 @@ mod tests {
         for lod_mesh_flags in [RF_PUBLIC, 0] {
             let mut loader = Loader::default();
             let old = add(&mut loader, "Old", &classes, &[(-2, "Thing"), (-3, "Thing")]);
-            Arc::get_mut(&mut loader.packages[old.0]).unwrap().package.exports[1].object_flags = lod_mesh_flags;
+            Arc::get_mut(&mut Arc::make_mut(&mut loader.loaded).packages[old.0]).unwrap().package.exports[1].object_flags = lod_mesh_flags;
             let map = importer(&mut loader);
             let resolved = loader.resolve_import(map, 1);
             if lod_mesh_flags == RF_PUBLIC {
@@ -815,7 +859,7 @@ mod tests {
     #[test]
     fn without_a_remap_target_holding_it_the_import_still_fails() {
         for ini in ["", "[PackageRemap]\nOther=New\n", "[PackageRemap]\nOld=New\n"] {
-            let mut loader = Loader { package_remap: package_remap(ini), ..Loader::default() };
+            let mut loader = Loader { package_remap: Arc::new(package_remap(ini)), ..Loader::default() };
             add(&mut loader, "Old", &[], &[]);
             with_thing(&mut loader, "New", NAME_MESH);
             let map = importer(&mut loader);

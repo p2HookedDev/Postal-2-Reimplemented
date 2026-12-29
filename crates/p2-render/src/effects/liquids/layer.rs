@@ -131,7 +131,8 @@ impl Default for LayerSlot {
     }
 }
 
-#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct LayerSource {
     pub x: f32,
     pub y: f32,
@@ -189,6 +190,7 @@ pub struct LayerFrame {
     pub active: Vec<u32>,
     pub sources: Vec<LayerSource>,
     pub cleared: Vec<u32>,
+    pub route_stats: [usize; 4],
     pub floors: Vec<(u32, Arc<Vec<f32>>)>,
     pub atlas: Option<AssetId<Image>>,
     pub reach: Option<AssetId<ShaderBuffer>>,
@@ -207,6 +209,7 @@ impl Default for LayerFrame {
             sources: Vec::new(),
             kicks: Vec::new(),
             cleared: Vec::new(),
+            route_stats: [0; 4],
             floors: Vec::new(),
             atlas: None,
             reach: None,
@@ -241,6 +244,19 @@ pub(crate) struct PlaneKey {
     pub(crate) v: i32,
 }
 
+#[derive(Default)]
+struct PlaneDirections([u64; (TOP_PITCH - CEILING + 1) as usize]);
+
+impl PlaneDirections {
+    fn include(&mut self, key: PlaneKey) {
+        self.0[(key.pitch - CEILING) as usize] |= 1_u64 << key.yaw;
+    }
+
+    fn contains(&self, yaw: i32, pitch: i32) -> bool {
+        self.0[(pitch - CEILING) as usize] & (1_u64 << yaw) != 0
+    }
+}
+
 impl PlaneKey {
     fn at(at: Vector, normal: Vector) -> Self {
         let yaw = (normal.y.atan2(normal.x) / (TAU / YAWS as f32)).round() as i32;
@@ -249,11 +265,32 @@ impl PlaneKey {
     }
 
     fn on(yaw: i32, pitch: i32, at: Vector) -> Self {
+        let (yaw, pitch) = Self::orientation(yaw, pitch);
+        Self::project(yaw, pitch, at).0
+    }
+
+    fn orientation(yaw: i32, pitch: i32) -> (i32, i32) {
         let pitch = pitch.clamp(CEILING, TOP_PITCH);
         let yaw = if pitch == CEILING { 0 } else { yaw.rem_euclid(YAWS) };
-        let key = Self { yaw, pitch, offset: 0, u: 0, v: 0 };
-        let [u, v] = column(key.flat(at));
-        Self { offset: (at.dot(key.normal()) / PLANE_SNAP).round() as i32, u, v, ..key }
+        (yaw, pitch)
+    }
+
+    fn axes(yaw: i32, pitch: i32) -> [Vector; 3] {
+        const COUNT: usize = ((TOP_PITCH - CEILING + 1) * YAWS) as usize;
+        static AXES: std::sync::LazyLock<[[Vector; 3]; COUNT]> = std::sync::LazyLock::new(|| {
+            std::array::from_fn(|i| {
+                let key = PlaneKey { yaw: i as i32 % YAWS, pitch: CEILING + i as i32 / YAWS, offset: 0, u: 0, v: 0 };
+                [key.normal(), key.along(), key.across()]
+            })
+        });
+        AXES[((pitch - CEILING) * YAWS + yaw) as usize]
+    }
+
+    fn project(yaw: i32, pitch: i32, at: Vector) -> (Self, f32) {
+        let [normal, along, across] = Self::axes(yaw, pitch);
+        let [u, v] = column(Vector::new(at.dot(along), at.dot(across), 0.0));
+        let distance = at.dot(normal);
+        (Self { yaw, pitch, offset: (distance / PLANE_SNAP).round() as i32, u, v }, distance)
     }
 
     fn normal(self) -> Vector {
@@ -278,6 +315,7 @@ impl PlaneKey {
         self.normal().dot(Vector::new(origin.x, origin.z, origin.y))
     }
 
+    #[cfg(test)]
     fn flat(self, at: Vector) -> Vector {
         Vector::new(at.dot(self.along()), at.dot(self.across()), 0.0)
     }
@@ -519,6 +557,32 @@ pub struct LiquidLayer {
     spare: f32,
     no_room: bool,
     by_slot: Vec<Vec<LayerSource>>,
+    routes: Vec<Option<(Vector, Route)>>,
+    route_lift: f32,
+    planes_changed: bool,
+    evictions: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    Floor(TileKey),
+    Wall(Vector, PlaneKey),
+}
+
+// Births and deaths in one emitter can shift every following feed.
+fn align_routes(routes: &mut Vec<Option<(Vector, Route)>>, feeds: &[Feeding]) {
+    let (old, new) = (routes.len(), feeds.len());
+    if old == new {
+        return;
+    }
+    let tail = routes.iter().rev().zip(feeds.iter().rev()).take_while(|(route, feed)| route.is_some_and(|(at, _)| at == feed.at)).count();
+    if new > old {
+        routes.resize(new, None);
+    }
+    if tail > 0 {
+        routes.copy_within(old - tail..old, new - tail);
+    }
+    routes.truncate(new);
 }
 
 pub(crate) fn make_liquid_atlas(mut layer: ResMut<LiquidLayer>, mut images: ResMut<Assets<Image>>, buffers: Option<ResMut<Assets<ShaderBuffer>>>, mut commands: Commands) {
@@ -631,23 +695,39 @@ fn floor_under(key: TileKey, floors: &[f32], at: Vector, lift: f32) -> Option<f3
 }
 
 impl LiquidLayer {
-    fn layer_near(&self, [x, y]: [i32; 2], at: Vector, lift: f32, reach: f32) -> Option<TileKey> {
-        (0..MOST_LAYERS)
-            .map(|layer| TileKey { x, y, layer })
-            .filter_map(|key| {
-                let tile = self.tiles.get(&key)?;
-                let (floor, far, untraced) = match tile.floors.as_deref().filter(|_| tile.span.is_some()) {
-                    Some(floors) => {
-                        let middle = texel_middle(key, texel_at(key, at));
-                        (floor_under(key, floors, at, lift)?, (middle.x - at.x).hypot(middle.y - at.y), false)
-                    }
-                    None => (tile.first_z, 0.0, true),
-                };
-                let off = (floor - at.z).abs();
-                (off < reach + far.min(SEED_RISE)).then_some((key, untraced, off))
-            })
-            .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
-            .map(|(key, ..)| key)
+    fn nearby_layers(&self, [x, y]: [i32; 2], at: Vector, lift: f32, reach: f32) -> impl Iterator<Item = (TileKey, bool, f32)> + '_ {
+        let base = TileKey { x, y, layer: 0 };
+        let texel = texel_at(base, at);
+        (0..MOST_LAYERS).filter_map(move |layer| {
+            let key = TileKey { layer, ..base };
+            let tile = self.tiles.get(&key)?;
+            let Some(floors) = tile.floors.as_deref().filter(|_| tile.span.is_some()) else {
+                let off = (tile.first_z - at.z).abs();
+                return (off < reach).then_some((key, true, off));
+            };
+            let floor = *floors.get(texel).filter(|&&z| z < WALL)? - lift;
+            let off = (floor - at.z).abs();
+            if off < reach {
+                return Some((key, false, off));
+            }
+            let middle = texel_middle(key, texel);
+            let far = (middle.x - at.x).hypot(middle.y - at.y);
+            (off < reach + far.min(SEED_RISE)).then_some((key, false, off))
+        })
+    }
+
+    fn layer_near(&self, column: [i32; 2], at: Vector, lift: f32, reach: f32) -> Option<TileKey> {
+        let mut best = None;
+        for (key, pending, distance) in self.nearby_layers(column, at, lift, reach) {
+            // Layers are visited in order, so this keeps the first match on equal heights.
+            if !pending && distance == 0.0 {
+                return Some(key);
+            }
+            if best.is_none_or(|(_, untraced, off)| (pending, distance) < (untraced, off)) {
+                best = Some((key, pending, distance));
+            }
+        }
+        best.map(|(key, ..)| key)
     }
 
     pub(super) fn floor_tiles(&self) -> impl Iterator<Item = (Vector, [f32; 2], u32)> {
@@ -703,6 +783,7 @@ impl LiquidLayer {
             }
         }
         self.free = (0..capacity).rev().collect();
+        self.routes.clear();
         self.reached.clear();
         self.emitted.clear();
         self.taken.clear();
@@ -710,7 +791,7 @@ impl LiquidLayer {
     }
 
     fn tile(&mut self, column: [i32; 2], at: Vector, level: Level, cleared: &mut Vec<u32>, commands: &mut Commands) {
-        if self.layer_near(column, at, level.origin.y, FEED_REACH).is_some() {
+        if (self.no_room && self.free.is_empty()) || self.nearby_layers(column, at, level.origin.y, FEED_REACH).next().is_some() {
             return;
         }
         let key = TileKey { x: column[0], y: column[1], layer: 0 };
@@ -862,6 +943,7 @@ impl LiquidLayer {
                 (_, Some((key, _))) => self.drop_plane(key, commands),
                 _ => self.no_room = true,
             }
+            self.evictions += usize::from(!self.free.is_empty());
         }
         self.free.pop()
     }
@@ -882,22 +964,48 @@ impl LiquidLayer {
 
     fn drop_plane(&mut self, key: PlaneKey, commands: &mut Commands) {
         if let Some(tile) = self.planes.remove(&key) {
+            self.planes_changed = true;
             self.release(tile, commands);
         }
     }
 
-    fn plane_near(&self, at: Vector, normal: Vector) -> PlaneKey {
+    fn plane_directions(&self) -> PlaneDirections {
+        let mut directions = PlaneDirections::default();
+        for &key in self.planes.keys() {
+            directions.include(key);
+        }
+        directions
+    }
+
+    fn plane_near(&self, at: Vector, normal: Vector, directions: &PlaneDirections) -> PlaneKey {
         let snapped = PlaneKey::at(at, normal);
-        (-1..=1)
-            .flat_map(|turn| (-1..=1).flat_map(move |tilt| (-2..=2).map(move |step| (turn, tilt, step))))
-            .filter_map(|(turn, tilt, step)| {
-                let near = PlaneKey::on(snapped.yaw + turn, snapped.pitch + tilt, at);
-                let key = PlaneKey { offset: near.offset + step, ..near };
-                let off = (at.dot(key.normal()) - key.plane()).abs();
-                (off <= PLANE_JOIN && self.planes.contains_key(&key)).then_some((key, off))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(snapped, |(key, _)| key)
+        if self.planes.is_empty() {
+            return snapped;
+        }
+        let mut best = snapped;
+        let mut closest = f32::INFINITY;
+        // Keep the original iteration order. Equal distances favor the first plane.
+        for turn in -1..=1 {
+            for tilt in -1..=1 {
+                let (yaw, pitch) = PlaneKey::orientation(snapped.yaw + turn, snapped.pitch + tilt);
+                if !directions.contains(yaw, pitch) {
+                    continue;
+                }
+                let (near, distance) = PlaneKey::project(yaw, pitch, at);
+                for step in -2..=2 {
+                    let key = PlaneKey { offset: near.offset + step, ..near };
+                    let off = (distance - key.plane()).abs();
+                    if off < closest && off <= PLANE_JOIN && self.planes.contains_key(&key) {
+                        if off == 0.0 {
+                            return key;
+                        }
+                        closest = off;
+                        best = key;
+                    }
+                }
+            }
+        }
+        best
     }
 
     fn plane_tile(&mut self, key: PlaneKey, level: Level, cleared: &mut Vec<u32>, commands: &mut Commands) {
@@ -907,15 +1015,15 @@ impl LiquidLayer {
         let Some(slot) = self.free_slot(level.now, commands) else { return };
         let shift = key.shift(level.origin);
         let tracing = level.collision.cloned().map(|collision| AsyncComputeTaskPool::get().spawn(async move { trace_plane(&*collision, key, shift) }));
+        self.planes_changed = true;
         self.planes.insert(key, Tile::new(slot, key.plane(), key.plane() + shift, level.now, tracing));
         cleared.push(slot);
     }
 
-    fn feed_plane(&mut self, feeding: &Feeding, level: Level, by_slot: &mut [Vec<LayerSource>], cleared: &mut Vec<u32>, commands: &mut Commands) {
-        let Some(normal) = feeding.face() else { return };
-        let plane = self.plane_near(feeding.at, normal);
-        let flat = plane.flat(feeding.at);
-        let ground = plane.plane() + plane.shift(level.origin);
+    fn feed_plane(&mut self, plane: PlaneKey, feeding: &Feeding, level: Level, by_slot: &mut [Vec<LayerSource>], cleared: &mut Vec<u32>, commands: &mut Commands) {
+        let [normal, along, across] = PlaneKey::axes(plane.yaw, plane.pitch);
+        let flat = Vector::new(feeding.at.dot(along), feeding.at.dot(across), 0.0);
+        let ground = plane.plane() + normal.dot(Vector::new(level.origin.x, level.origin.z, level.origin.y));
         for [u, v] in touched(flat, feeding.reach() + ROOM) {
             self.plane_tile(PlaneKey { u, v, ..plane }, level, cleared, commands);
         }
@@ -928,38 +1036,7 @@ impl LiquidLayer {
         }
     }
 
-    pub(crate) fn frame(&mut self, feeds: &[Feeding], level: Level, steps: u32, commands: &mut Commands, frame: &mut LayerFrame) {
-        let (now, lift) = (level.now, level.origin.y);
-        let Some(atlas) = self.atlas.clone() else { return };
-        frame.floors.clear();
-        frame.cleared.clear();
-        self.no_room = false;
-        let mut by_slot = std::mem::take(&mut self.by_slot);
-        by_slot.iter_mut().for_each(Vec::clear);
-        by_slot.resize_with(self.capacity as usize, Vec::new);
-        for feeding in feeds {
-            if feeding.face().is_some() {
-                self.feed_plane(feeding, level, &mut by_slot, &mut frame.cleared, commands);
-                continue;
-            }
-            for column in touched(feeding.at, feeding.reach() + ROOM) {
-                self.tile(column, feeding.at, level, &mut frame.cleared, commands);
-                if feeding.burning
-                    && let Some(tile) = self.layer_near(column, feeding.at, lift, BESIDE_REACH).and_then(|key| self.tiles.get_mut(&key))
-                {
-                    tile.burnt = now;
-                }
-            }
-            for column in touched(feeding.at, feeding.reach()) {
-                let Some(key) = self.layer_near(column, feeding.at, lift, FEED_REACH) else { continue };
-                let Some(tile) = self.tiles.get_mut(&key) else { continue };
-                tile.last_fed = now;
-                let local = (feeding.at - key.corner()) * (1.0 / TEXEL);
-                tile.feed(layer_source(feeding, local, feeding.at.z + lift, feeding.grade()), &mut by_slot);
-            }
-        }
-        self.spread(level, &mut frame.cleared, commands);
-        let kept = frame.film_life * IDLE_LIVES;
+    fn retire_idle(&mut self, now: f32, kept: f32, commands: &mut Commands) {
         let idle = |tile: &Tile| now - tile.last_fed > kept && now - tile.wet > WET_GRACE && now - tile.burnt > SCORCH_LIFE;
         let idle_tiles: Vec<TileKey> = self.tiles.iter().filter(|(_, tile)| idle(tile)).map(|(&key, _)| key).collect();
         for key in idle_tiles {
@@ -969,6 +1046,81 @@ impl LiquidLayer {
         for key in idle_planes {
             self.drop_plane(key, commands);
         }
+    }
+
+    fn finish_routes(&mut self, routes: &mut [Option<(Vector, Route)>], landed: bool, hits: [usize; 2], frame: &mut LayerFrame) {
+        let floors_changed = landed || self.links_stale;
+        if floors_changed || self.planes_changed {
+            for route in routes.iter_mut() {
+                if route.is_some_and(|(_, key)| match key { Route::Floor(_) => floors_changed, Route::Wall(..) => self.planes_changed }) {
+                    *route = None;
+                }
+            }
+        }
+        self.planes_changed = false;
+        frame.route_stats = [hits[0], hits[1], routes.len() - hits[0] - hits[1], self.evictions];
+    }
+
+    pub(crate) fn frame(&mut self, feeds: &[Feeding], level: Level, steps: u32, commands: &mut Commands, frame: &mut LayerFrame) {
+        let (now, lift) = (level.now, level.origin.y);
+        let Some(atlas) = self.atlas.clone() else { return };
+        frame.floors.clear();
+        frame.cleared.clear();
+        self.no_room = false;
+        self.evictions = 0;
+        let mut hits = [0usize; 2];
+        let mut by_slot = std::mem::take(&mut self.by_slot);
+        by_slot.iter_mut().for_each(Vec::clear);
+        by_slot.resize_with(self.capacity as usize, Vec::new);
+        let mut directions = self.plane_directions();
+        let mut routes = std::mem::take(&mut self.routes);
+        align_routes(&mut routes, feeds);
+        for (feeding, route) in feeds.iter().zip(&mut routes) {
+            let previous = route.take().filter(|(at, _)| *at == feeding.at).map(|(_, key)| key);
+            if let Some(normal) = feeding.face() {
+                let plane = match previous {
+                    Some(Route::Wall(axis, key)) if !self.planes_changed && axis == normal => { hits[1] += 1; key }
+                    _ => self.plane_near(feeding.at, normal, &directions),
+                };
+                *route = Some((feeding.at, Route::Wall(normal, plane)));
+                directions.include(plane);
+                self.feed_plane(plane, feeding, level, &mut by_slot, &mut frame.cleared, commands);
+                continue;
+            }
+            // Resolved before neighbours claim slots. A later allocation can evict the chosen floor.
+            let centre = column(feeding.at);
+            let mut selected = None;
+            let mut generation = frame.cleared.len();
+            for column in touched(feeding.at, feeding.reach() + ROOM) {
+                if column == centre {
+                    selected = match previous {
+                        Some(Route::Floor(key)) if self.route_lift == lift && !self.links_stale => { hits[0] += 1; Some(key) }
+                        _ => self.layer_near(column, feeding.at, lift, FEED_REACH),
+                    };
+                    *route = selected.map(|key| (feeding.at, Route::Floor(key)));
+                    generation = frame.cleared.len();
+                }
+                if column != centre || selected.is_none() {
+                    self.tile(column, feeding.at, level, &mut frame.cleared, commands);
+                }
+                if feeding.burning
+                    && let Some(tile) = self.layer_near(column, feeding.at, lift, BESIDE_REACH).and_then(|key| self.tiles.get_mut(&key))
+                {
+                    tile.burnt = now;
+                }
+            }
+            for column in touched(feeding.at, feeding.reach()) {
+                let cached = selected.filter(|_| column == centre && generation == frame.cleared.len());
+                let Some(key) = cached.or_else(|| self.layer_near(column, feeding.at, lift, FEED_REACH)) else { continue };
+                let Some(tile) = self.tiles.get_mut(&key) else { continue };
+                tile.last_fed = now;
+                let local = (feeding.at - key.corner()) * (1.0 / TEXEL);
+                tile.feed(layer_source(feeding, local, feeding.at.z + lift, feeding.grade()), &mut by_slot);
+            }
+        }
+        self.spread(level, &mut frame.cleared, commands);
+        let kept = frame.film_life * IDLE_LIVES;
+        self.retire_idle(now, kept, commands);
         for (&key, tile) in &mut self.planes {
             take_trace(tile, frame, &mut by_slot);
             if tile.decal.is_none() {
@@ -998,6 +1150,9 @@ impl LiquidLayer {
             }
             tile.placed = transform;
         }
+        self.finish_routes(&mut routes, !landed.is_empty(), hits, frame);
+        self.routes = routes;
+        self.route_lift = lift;
         if !landed.is_empty() || self.links_stale {
             self.relink();
         }
@@ -1448,6 +1603,103 @@ mod tests {
     }
 
     #[test]
+    fn quantized_wall_search_keeps_orientation_and_first_tie() {
+        let mut layer = LiquidLayer::default();
+        for yaw in -1..=YAWS {
+            for pitch in CEILING - 1..=TOP_PITCH + 1 {
+                let at = Vector::new(-256.0 + yaw as f32, pitch as f32 * 33.25, 30.0);
+                let key = PlaneKey::on(yaw, pitch, at);
+                let [u, v] = column(key.flat(at));
+                let offset = (at.dot(key.normal()) / PLANE_SNAP).round() as i32;
+                assert_eq!((key.u, key.v, key.offset), (u, v, offset));
+                let normal = key.normal();
+                let snap = PlaneKey::at(at, normal);
+                layer.planes.clear();
+                assert_eq!(layer.plane_near(at, normal, &layer.plane_directions()), snap);
+                let mut expected = snap;
+                let mut best = f32::INFINITY;
+                for turn in -1..=1 {
+                    for tilt in -1..=1 {
+                        for step in -2..=2 {
+                            let near = PlaneKey::on(snap.yaw + turn, snap.pitch + tilt, at);
+                            let candidate = PlaneKey { offset: near.offset + step, ..near };
+                            if (candidate.offset + candidate.yaw).rem_euclid(3) != 0 {
+                                continue;
+                            }
+                            layer.planes.insert(candidate, Tile::new(0, 0.0, 0.0, 0.0, None));
+                            let off = (at.dot(candidate.normal()) - candidate.plane()).abs();
+                            if off <= PLANE_JOIN && off < best {
+                                best = off;
+                                expected = candidate;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(layer.plane_near(at, normal, &layer.plane_directions()), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn nearby_floor_search_preserves_height_order_and_edge_reach() {
+        let mut layer = LiquidLayer::default();
+        let base = TileKey { x: -1, y: 1, layer: 0 };
+        let at = base.corner() + Vector::new(1.0, 1.0, 0.0);
+        for (index, z) in [0.0, 4.0, -4.0, WALL].into_iter().enumerate() {
+            let mut tile = Tile::new(index as u32, z, z, 0.0, None);
+            if index != 0 {
+                tile.span = Some([z; 2]);
+                tile.floors = Some(Arc::new(vec![z; (SIDE * SIDE) as usize]));
+            }
+            layer.tiles.insert(TileKey { layer: index as i32, ..base }, tile);
+        }
+        let pick = |pos, reach| layer.layer_near([-1, 1], pos, 0.0, reach).map(|key| key.layer);
+        assert_eq!(pick(at, 5.0), Some(1));
+        assert_eq!(pick(at + Vector::new(0.0, 0.0, -4.0), 10.0), Some(2), "a later traced exact match beats the pending layer and the first traced floor");
+        assert_eq!(pick(at, 4.0), Some(0));
+        assert_eq!(pick(at + Vector::new(0.0, 0.0, -2.0), 5.0), Some(2));
+        assert_eq!(pick(at + Vector::new(-10.0, 0.0, 0.0), 1.0), Some(1));
+    }
+
+    #[test]
+    #[ignore = "CPU throughput probe, run explicitly with --ignored --nocapture"]
+    fn liquid_feed_throughput() {
+        let world = World::new();
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        let mut images = Assets::<Image>::default();
+        let mut layer = LiquidLayer { atlas: Some(new_liquid_atlas(&mut images)), ..Default::default() };
+        let mut frame = LayerFrame::default();
+        let level = Level { collision: None, origin: Vec3::ZERO, now: 1.0 };
+        for wall in [false, true] {
+            layer.reset(&mut commands, 128);
+            let feeds: Vec<_> = (0..4096).map(|i| {
+                let x = (i * 13 % 599) as f32 - 300.0;
+                let y = (i * 71 % 613) as f32 - 300.0;
+                let (at, normal) = if wall {
+                    (Vector::new(x, 21.0, y), Vector::new(0.0, -1.0, 0.0))
+                } else {
+                    (Vector::new(x, y, 0.0), Vector::new(0.0, 0.0, 1.0))
+                };
+                Feeding { at, radius: 5.0, kind: FluidType::Blood, feed: Feed::Hold(0.3), burning: false, normal }
+            }).collect();
+            layer.frame(&feeds, level, 1, &mut commands, &mut frame);
+            for tile in layer.tiles.values_mut() {
+                tile.span = Some([0.0; 2]);
+                tile.floors = Some(Arc::new(vec![0.0; (SIDE * SIDE) as usize]));
+            }
+            let mut samples = [0; 51];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                layer.frame(std::hint::black_box(&feeds), level, 1, &mut commands, &mut frame);
+                *sample = start.elapsed().as_micros();
+            }
+            samples.sort_unstable();
+            eprintln!("wall={wall} sources={} median={} us p95={} us", frame.sources.len(), samples[25], samples[48]);
+        }
+    }
+
+    #[test]
     fn a_floor_feed_makes_floor_tiles_and_others_plane_tiles() {
         let world = World::new();
         let mut queue = CommandQueue::default();
@@ -1461,13 +1713,28 @@ mod tests {
         assert!(layer.tiles.contains_key(&TileKey { x: 0, y: 0, layer: 0 }) && layer.planes.is_empty());
         let floors = layer.tiles.len();
         let splat = Feeding { at: Vector::new(10.0, 50.6, 100.0), normal: Vector::new(0.0, -1.0, 0.0), ..drop };
-        layer.frame(&[splat], level, 0, &mut commands, &mut frame);
+        let adjacent = Feeding { at: Vector::new(10.0, 51.2, 100.0), ..splat };
+        layer.frame(&[splat, adjacent], level, 0, &mut commands, &mut frame);
         let key = PlaneKey { yaw: 48, pitch: 0, offset: -25, u: 0, v: 0 };
         assert_eq!((layer.tiles.len(), layer.planes.contains_key(&key)), (floors, true));
-        assert_eq!(frame.slots[layer.planes[&key].slot as usize].sources, 1);
+        assert_eq!(frame.slots[layer.planes[&key].slot as usize].sources, 2, "the second hit finds the wall created earlier this frame");
         let planes = layer.planes.len();
-        layer.frame(&[Feeding { at: Vector::new(10.0, 51.2, 100.0), ..splat }], level, 0, &mut commands, &mut frame);
+        layer.frame(&[adjacent], level, 0, &mut commands, &mut frame);
+        assert_eq!(frame.slots[layer.planes[&key].slot as usize].sources, 1);
         assert_eq!(layer.planes.len(), planes, "a hit a step off the plane joins its tiles");
+        assert!(matches!(layer.routes[0], Some((_, Route::Wall(_, _)))));
+        let changed = Feeding { feed: Feed::Hold(0.7), radius: 4.0, ..adjacent };
+        layer.frame(&[changed], level, 1, &mut commands, &mut frame);
+        assert_eq!(frame.route_stats, [0, 1, 0, 0]);
+        let cached = frame.sources.clone();
+        layer.frame(&[splat, changed], level, 1, &mut commands, &mut frame);
+        assert_eq!(frame.route_stats, [0, 1, 1, 0], "the existing wall feed shifted right");
+        layer.frame(&[changed], level, 1, &mut commands, &mut frame);
+        assert_eq!(frame.route_stats, [0, 1, 0, 0], "the surviving wall feed shifted left");
+        assert_eq!(frame.sources, cached);
+        layer.routes.clear();
+        layer.frame(&[changed], level, 1, &mut commands, &mut frame);
+        assert_eq!(frame.sources, cached);
         let ceiling = Feeding { at: Vector::new(10.0, 20.0, 300.0), normal: Vector::new(0.0, 0.0, -1.0), ..drop };
         layer.frame(&[ceiling], level, 0, &mut commands, &mut frame);
         assert!(layer.planes.contains_key(&PlaneKey { yaw: 0, pitch: -9, offset: -150, u: 0, v: 0 }));
@@ -1496,6 +1763,32 @@ mod tests {
     }
 
     #[test]
+    fn floor_sources_are_rebuilt_across_tile_edges_without_accumulating() {
+        let world = World::new();
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        let mut images = Assets::<Image>::default();
+        let mut layer = LiquidLayer { atlas: Some(new_liquid_atlas(&mut images)), ..Default::default() };
+        let mut frame = LayerFrame::default();
+        layer.reset(&mut commands, 8);
+        let level = Level { collision: None, origin: Vec3::ZERO, now: 1.0 };
+        let edge = Feeding { at: Vector::new(-1.0, 128.0, 0.0), radius: 5.0, kind: FluidType::Blood, feed: Feed::Hold(0.3), burning: true, normal: Vector::new(0.0, 0.0, 1.0) };
+        layer.frame(&[edge], level, 1, &mut commands, &mut frame);
+        assert_eq!(layer.tiles.len(), 2);
+        for tile in layer.tiles.values_mut() {
+            tile.span = Some([0.0; 2]);
+            tile.floors = Some(Arc::new(vec![0.0; (SIDE * SIDE) as usize]));
+        }
+        for count in [2, 1, 0] {
+            layer.frame(&[edge, edge][..count], level, 1, &mut commands, &mut frame);
+            assert_eq!(frame.sources.len(), count * 2);
+            for tile in layer.tiles.values() {
+                assert_eq!(frame.slots[tile.slot as usize].sources as usize, count);
+            }
+        }
+    }
+
+    #[test]
     fn a_full_layer_gives_a_slot_again_once_a_tile_idles() {
         let world = World::new();
         let mut queue = CommandQueue::default();
@@ -1511,6 +1804,7 @@ mod tests {
         layer.frame(&[far, near, far], at(0.5), 0, &mut commands, &mut frame);
         assert!(layer.no_room && layer.tiles.contains_key(&near_key) && !layer.tiles.contains_key(&far_key));
         layer.frame(&[far], at(2.0), 0, &mut commands, &mut frame);
+        assert_eq!(frame.route_stats[3], 1);
         assert!(!layer.no_room && layer.tiles.contains_key(&far_key) && !layer.tiles.contains_key(&near_key));
     }
 

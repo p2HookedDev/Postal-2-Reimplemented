@@ -3,14 +3,14 @@ use std::path::PathBuf;
 
 use bevy::asset::Assets;
 use bevy::ecs::change_detection::{DetectChangesMut, Mut};
-use bevy::ecs::prelude::{Commands, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Commands, Component, Entity, On, Query, Res, ResMut, Resource, With};
 use bevy::ecs::system::SystemParam;
 use bevy::image::Image;
 use bevy::math::Vec3;
 use bevy::mesh::Mesh;
 use bevy::pbr::StandardMaterial;
 use bevy::render::renderer::RenderDevice;
-use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::time::{Real, Time};
 use bevy::transform::components::Transform;
 use bevy::window::{PrimaryWindow, Window};
@@ -33,7 +33,12 @@ const MB: f64 = 1024.0 * 1024.0;
 pub(super) struct Dump {
     pub(super) requested: bool,
     pub(super) run: Option<Run>,
+    writes: Vec<bevy::tasks::Task<()>>,
+    waiting: f32,
 }
+
+#[derive(Component)]
+pub(super) struct DumpCapture;
 
 pub(super) struct Run {
     folder: PathBuf,
@@ -68,8 +73,26 @@ pub(super) fn advance_dump(
     time: Res<Time<Real>>,
     compiling: Option<Res<CompilingPipelines>>,
     mut commands: Commands,
+    captures: Query<Entity, With<DumpCapture>>,
 ) {
+    dump.writes.retain(|task| !task.is_finished());
     let shots = if view.is_some() { DebugView::ALL.len() } else { 1 };
+    let finishing = dump.run.as_ref().is_some_and(|run| run.shot >= shots);
+    if !captures.is_empty() || dump.writes.len() >= 2 || (finishing && !dump.writes.is_empty()) {
+        dump.waiting += time.delta_secs();
+        if dump.waiting < DUMP_HOLD_LIMIT {
+            return;
+        }
+        bevy::log::warn!("dump capture timed out, restoring the previous view");
+        for entity in &captures {
+            commands.entity(entity).try_despawn();
+        }
+        if let Some(run) = dump.run.as_mut() {
+            run.shot = shots;
+        }
+        dump.writes.clear();
+    }
+    dump.waiting = 0.0;
     let mut window = windows.iter_mut().next();
     if std::mem::take(&mut dump.requested) && dump.run.is_none() {
         dump.run = start(&sources, &overlay.summary).map(|folder| Run {
@@ -96,7 +119,20 @@ pub(super) fn advance_dump(
     run.hold = None;
     if run.shot < shots {
         let name = shot_name(DebugView::ALL[run.shot]);
-        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(run.folder.join(name)));
+        let path = run.folder.join(name);
+        commands.spawn((Screenshot::primary_window(), DumpCapture)).observe(move |event: On<ScreenshotCaptured>, mut dump: ResMut<Dump>| {
+            let path = path.clone();
+            let image = event.image.clone();
+            dump.writes.push(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                match image.try_into_dynamic() {
+                    Ok(image) => match image.into_rgb8().save(&path) {
+                        Ok(()) => bevy::log::info!("Screenshot saved to {}", path.display()),
+                        Err(error) => bevy::log::error!("Saving {} failed: {error}", path.display()),
+                    },
+                    Err(error) => bevy::log::error!("Converting {} failed: {error}", path.display()),
+                }
+            }));
+        });
         run.shot += 1;
         return;
     }

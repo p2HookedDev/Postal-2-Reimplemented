@@ -190,6 +190,7 @@ fn follow_moved_meshes(world: &mut World) -> bool {
         }
         for &(slot, first_index) in built.mesh_chunks.get(&id).into_iter().flatten() {
             let at = u64::from(slot) * CHUNK_SIZE;
+            p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldCullBytes, 8);
             queue.write_buffer(&built.chunks, at + CHUNK_FIRST_INDEX_AT, &(new_index + first_index).to_le_bytes());
             queue.write_buffer(&built.chunks, at + CHUNK_BASE_VERTEX_AT, &new_vertex.to_le_bytes());
         }

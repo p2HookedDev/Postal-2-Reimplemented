@@ -304,35 +304,86 @@ pub(super) fn animate_materials(
 pub(super) struct RenderMovingRows {
     image: Option<AssetId<Image>>,
     texels: Vec<[f32; 4]>,
-    dirty: bool,
+    dirty: Option<std::ops::Range<usize>>,
+    uploaded: Option<bevy::render::render_resource::TextureId>,
+}
+
+impl RenderMovingRows {
+    fn update(&mut self, image: Option<AssetId<Image>>, rows: &[[f32; 4]]) {
+        let count = rows.len() / MOVING_TEXELS;
+        if image != self.image || self.texels.len() != rows.len() {
+            self.image = image;
+            self.texels.clear();
+            self.texels.extend_from_slice(rows);
+            self.dirty = Some(0..count);
+            self.uploaded = None;
+            return;
+        }
+        fn bytes(row: &[[f32; 4]]) -> &[u8] { bytemuck::cast_slice(row) }
+        let mut pairs = self.texels.as_chunks::<MOVING_TEXELS>().0.iter().zip(rows.as_chunks::<MOVING_TEXELS>().0);
+        let Some(first) = pairs.position(|(a, b)| bytes(a) != bytes(b)) else { return };
+        let end = pairs.rposition(|(a, b)| bytes(a) != bytes(b)).map_or(first + 1, |i| first + 2 + i);
+        let span = first * MOVING_TEXELS..end * MOVING_TEXELS;
+        self.texels[span.clone()].copy_from_slice(&rows[span]);
+        let dirty = self.dirty.get_or_insert(first..end);
+        dirty.start = dirty.start.min(first);
+        dirty.end = dirty.end.max(end);
+    }
 }
 
 pub(super) fn extract_moving_rows(rows: Extract<Res<MovingRows>>, mut out: ResMut<RenderMovingRows>) {
     if rows.is_changed() {
-        out.image = rows.image.as_ref().map(Handle::id);
-        out.texels.clone_from(&rows.texels);
-        out.dirty = true;
+        out.update(rows.image.as_ref().map(Handle::id), &rows.texels);
     }
 }
 
 pub(super) fn write_moving_rows(mut out: ResMut<RenderMovingRows>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
-    let RenderMovingRows { image, texels, dirty } = &mut *out;
-    let Some(gpu) = image.and_then(|image| images.get(image)).filter(|_| *dirty) else { return };
-    let height = (texels.len() / MOVING_TEXELS).min(gpu.texture_descriptor.size.height as usize);
-    if height > 0 {
-        queue.write_texture(
-            TexelCopyTextureInfo { texture: &gpu.texture, mip_level: 0, origin: Origin3d::ZERO, aspect: TextureAspect::All },
-            bytemuck::cast_slice(&texels[..height * MOVING_TEXELS]),
-            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((MOVING_TEXELS * size_of::<[f32; 4]>()) as u32), rows_per_image: None },
-            Extent3d { width: MOVING_TEXELS as u32, height: height as u32, depth_or_array_layers: 1 },
-        );
+    let Some(gpu) = out.image.and_then(|image| images.get(image)) else { return };
+    let count = out.texels.len() / MOVING_TEXELS;
+    if count > gpu.texture_descriptor.size.height as usize {
+        return;
     }
-    *dirty = false;
+    if out.uploaded != Some(gpu.texture.id()) {
+        out.dirty = Some(0..count);
+        out.uploaded = Some(gpu.texture.id());
+    }
+    let Some(rows) = out.dirty.take().filter(|span| !span.is_empty()) else { return };
+    let bytes = bytemuck::cast_slice(&out.texels[rows.start * MOVING_TEXELS..rows.end * MOVING_TEXELS]);
+    p2_host::frame_stats::add(p2_host::frame_stats::Stat::AnimatedBytes, bytes.len() as u64);
+    queue.write_texture(
+        TexelCopyTextureInfo { texture: &gpu.texture, mip_level: 0, origin: Origin3d { x: 0, y: rows.start as u32, z: 0 }, aspect: TextureAspect::All },
+        bytes,
+        TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((MOVING_TEXELS * size_of::<[f32; 4]>()) as u32), rows_per_image: None },
+        Extent3d { width: MOVING_TEXELS as u32, height: rows.len() as u32, depth_or_array_layers: 1 },
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_updates_merge_until_uploaded_and_reset_on_resize() {
+        let mut out = RenderMovingRows::default();
+        let mut rows = vec![[0.0; 4]; MOVING_TEXELS * 8];
+        out.update(None, &rows);
+        assert_eq!(out.dirty.take(), Some(0..8));
+        out.update(None, &rows);
+        assert!(out.dirty.is_none());
+        rows[5 * MOVING_TEXELS][2] = 4.0;
+        out.update(None, &rows);
+        assert_eq!(out.dirty, Some(5..6));
+        rows[MOVING_TEXELS][1] = -0.0;
+        rows[3 * MOVING_TEXELS][0] = 1.0;
+        out.update(None, &rows);
+        assert_eq!(out.dirty.take(), Some(1..6));
+        assert_eq!(out.texels[MOVING_TEXELS][1].to_bits(), (-0.0f32).to_bits());
+        out.update(Some(Handle::<Image>::default().id()), &rows);
+        assert_eq!(out.dirty.take(), Some(0..8));
+        rows.truncate(MOVING_TEXELS);
+        out.update(out.image, &rows);
+        assert_eq!(out.dirty, Some(0..1));
+    }
 
     fn panned() -> Moving {
         Moving::Uv { modifiers: vec![UvModifier::Panner { direction: [1.0, 0.0], rate: 1.0 }], image: Handle::<Image>::default().id() }

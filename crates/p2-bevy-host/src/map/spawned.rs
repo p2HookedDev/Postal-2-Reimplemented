@@ -1,5 +1,7 @@
 use super::*;
-use super::scene::VmAnimations;
+use super::scene::{AnimationPackages, AnimationReads, VmAnimations};
+use indexmap::IndexMap;
+use rustc_hash::FxBuildHasher;
 use p2_render::effects::animated_images::AnimatedImages;
 use p2_render::effects::decal_tag;
 use p2_render::world::components::StaticMeshLod;
@@ -9,6 +11,8 @@ use bevy::math::Affine3A;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+type Builds<K, T> = IndexMap<K, T, FxBuildHasher>;
 
 const STATIC_MESH_CLASS: &str = "StaticMesh";
 const MODEL_TAKE_IN_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
@@ -33,15 +37,15 @@ pub(super) fn static_model_key(path: &str, skins: &[Option<SkinMaterial>]) -> Mo
 #[derive(Resource, Default)]
 pub struct SpawnedActors {
     pub(super) spawn_models: HashMap<ModelKey, Option<SpawnModel>>,
-    pub(super) spawn_builds: Vec<ModelBuild>,
-    pub(super) texture_builds: Vec<TextureBuild>,
+    pub(super) spawn_builds: Builds<ModelKey, ModelBuild>,
+    pub(super) texture_builds: Builds<String, TextureBuild>,
     spawn_waiting: Vec<SpawnedActor>,
     pub(super) actor_textures: FxHashMap<String, Option<ActorTexture>>,
 }
 
 impl SpawnedActors {
     pub fn building(&self) -> bool {
-        self.spawn_builds.iter().any(|build| !build.task.is_finished()) || self.texture_builds.iter().any(|build| !build.task.is_finished())
+        self.spawn_builds.values().any(|build| !build.task.is_finished()) || self.texture_builds.values().any(|build| !build.task.is_finished())
     }
 
     pub fn pending(&self) -> usize {
@@ -64,7 +68,6 @@ pub(super) fn count_pending(spawned: Res<SpawnedActors>, particles: Res<Particle
 }
 
 pub(super) struct TextureBuild {
-    path: String,
     image: Handle<Image>,
     task: Task<std::thread::Result<(Game, PendingAssets, Option<ActorTexture>)>>,
 }
@@ -74,7 +77,7 @@ impl TextureBuild {
         let image = assets.images.get_handle_provider().reserve_handle().typed::<Image>();
         let (reserved, read_path) = (image.clone(), path.to_owned());
         let task = build_in_background(game, assets, move |built, pending| ActorTexture::read(built, &read_path, |read| pending.add_picture_as(reserved, read)));
-        Self { path: path.to_owned(), image, task }
+        Self { image, task }
     }
 }
 
@@ -95,16 +98,16 @@ fn take_in<T>(task: Task<std::thread::Result<(Game, PendingAssets, T)>>, game: &
     Some((built, made))
 }
 
-pub(super) fn actor_image(cache: &FxHashMap<String, Option<ActorTexture>>, builds: &mut Vec<TextureBuild>, game: &Game, assets: &AssetStores, path: &str) -> Option<Handle<Image>> {
+pub(super) fn actor_image(cache: &FxHashMap<String, Option<ActorTexture>>, builds: &mut Builds<String, TextureBuild>, game: &Game, assets: &AssetStores, path: &str) -> Option<Handle<Image>> {
     if let Some(found) = cache.get(path) {
         return found.as_ref().map(|texture| texture.image.clone());
     }
-    if let Some(build) = builds.iter().find(|build| build.path == path) {
+    if let Some(build) = builds.get(path) {
         return Some(build.image.clone());
     }
     let build = TextureBuild::start(game, assets, path);
     let image = build.image.clone();
-    builds.push(build);
+    builds.insert(path.to_owned(), build);
     Some(image)
 }
 
@@ -132,7 +135,7 @@ pub(super) fn build_skeletal_model<S: SceneAssets>(
     t: &mut S,
     materials: &MaterialCache,
     vm_animations: &VmAnimations,
-    animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+    animations: &mut AnimationReads,
     path: &str,
     skins: &[Option<SkinMaterial>],
 ) -> Option<SpawnModel> {
@@ -206,17 +209,16 @@ impl SpawnedActor {
 }
 
 pub(super) struct ModelBuild {
-    pub(super) key: ModelKey,
     task: Task<std::thread::Result<(Game, PendingAssets, BuiltModel)>>,
 }
 
 struct BuiltModel {
-    animations: HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+    animations: AnimationPackages,
     model: Option<SpawnModel>,
 }
 
 impl ModelBuild {
-    pub(super) fn start(game: &Game, assets: &AssetStores, vm_animations: &VmAnimations, animations: &HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>, key: ModelKey) -> Self {
+    pub(super) fn start(game: &Game, assets: &AssetStores, vm_animations: &VmAnimations, animations: &Arc<AnimationPackages>, key: &ModelKey) -> Self {
         let materials = MaterialCache::default();
         let task = match key.clone() {
             ModelKey::Static { path, skins } => build_in_background(game, assets, move |built, pending| BuiltModel {
@@ -224,14 +226,15 @@ impl ModelBuild {
                 model: build_static_model(built, pending, &materials, &path, &skins),
             }),
             ModelKey::Skeletal { path, skins } => {
-                let (vm_animations, mut animations) = (vm_animations.clone(), animations.clone());
+                let (vm_animations, shared) = (vm_animations.clone(), Arc::clone(animations));
                 build_in_background(game, assets, move |built, pending| {
+                    let mut animations = AnimationReads { shared, new: HashMap::new() };
                     let model = build_skeletal_model(built, pending, &materials, &vm_animations, &mut animations, &path, &skins);
-                    BuiltModel { animations, model }
+                    BuiltModel { animations: animations.new, model }
                 })
             }
         };
-        Self { key, task }
+        Self { task }
     }
 }
 
@@ -328,8 +331,10 @@ impl Session {
             t.spawned.spawn_waiting.extend(found);
             return;
         };
-        let done: Vec<TextureBuild> = t.spawned.texture_builds.extract_if(.., |build| build.task.is_finished()).collect();
-        for TextureBuild { path, image, task } in done {
+        let taking = std::time::Instant::now();
+        let texture_budget = if t.spawned.spawn_builds.is_empty() { budget } else { budget / 2 };
+        let mut ready = t.spawned.texture_builds.extract_if(.., |_, build| build.task.is_finished());
+        while taking.elapsed() < texture_budget && let Some((path, TextureBuild { image, task })) = ready.next() {
             let texture = match take_in(task, game, t.assets) {
                 Some((_, texture)) => texture,
                 None => {
@@ -343,6 +348,7 @@ impl Session {
             }
             t.spawned.actor_textures.insert(path, texture);
         }
+        drop(ready);
         let (particles, textures) = (&mut *t.particles, &mut *t.spawned);
         for texture in particles.waiting_sprites.iter().map(|sprite| &sprite.texture).chain(particles.waiting_coronas.iter().map(|corona| &corona.texture)) {
             actor_image(&textures.actor_textures, &mut textures.texture_builds, game, t.assets, texture);
@@ -351,14 +357,16 @@ impl Session {
         let coronas: Vec<_> = particles.waiting_coronas.extract_if(.., |corona| textures.actor_textures.contains_key(&corona.texture)).collect();
         t.times.add("spawned: textures", started);
         let started = std::time::Instant::now();
-        while started.elapsed() < budget {
-            let Some(at) = t.spawned.spawn_builds.iter().position(|build| build.task.is_finished()) else { break };
-            let ModelBuild { key, task } = t.spawned.spawn_builds.remove(at);
+        let mut ready = t.spawned.spawn_builds.extract_if(.., |_, build| build.task.is_finished());
+        // Always admit the first ready model, even if a single large texture overran.
+        let mut first = true;
+        while (first || taking.elapsed() < budget) && let Some((key, ModelBuild { task })) = ready.next() {
+            first = false;
             let model = match take_in(task, game, t.assets) {
                 Some((built, BuiltModel { animations, model })) => {
                     for (id, animations) in animations {
                         if let Some(id) = game.same_package(&built, id) {
-                            self.animations.entry(id).or_insert(animations);
+                            Arc::make_mut(&mut self.animations).entry(id).or_insert(animations);
                         }
                     }
                     model
@@ -372,6 +380,7 @@ impl Session {
             t.particles.attach_late_meshes(model.as_ref(), &key, &t.assets.meshes);
             t.spawned.spawn_models.insert(key, model);
         }
+        drop(ready);
         t.times.add("spawned: built models taken in", started);
         let started = std::time::Instant::now();
         let mut waiting = std::mem::take(&mut t.spawned.spawn_waiting);
@@ -388,9 +397,9 @@ impl Session {
                 Some(None) => continue,
                 None => {}
             }
-            if !t.spawned.spawn_builds.iter().any(|build| build.key == spawned.key) {
-                let build = ModelBuild::start(game, t.assets, &self.vm_animations, &self.animations, spawned.key.clone());
-                t.spawned.spawn_builds.push(build);
+            if !t.spawned.spawn_builds.contains_key(&spawned.key) {
+                let build = ModelBuild::start(game, t.assets, &self.vm_animations, &self.animations, &spawned.key);
+                t.spawned.spawn_builds.insert(spawned.key.clone(), build);
             }
             t.spawned.spawn_waiting.push(spawned);
         }
@@ -626,10 +635,11 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
 impl Session {
     pub(super) fn queue_canvas_model(&mut self, key: ModelKey, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
         let builds = &mut t.spawned.spawn_builds;
-        if let Some(at) = builds.iter().position(|build| build.key == key) {
-            builds.swap(0, at);
+        if let Some(at) = builds.get_index_of(&key) {
+            builds.swap_indices(0, at);
         } else if let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) {
-            builds.insert(0, ModelBuild::start(game, &t.assets, &self.vm_animations, &self.animations, key));
+            let build = ModelBuild::start(game, &t.assets, &self.vm_animations, &self.animations, &key);
+            builds.shift_insert(0, key, build);
         } else {
             return std::task::Poll::Ready(None);
         }
@@ -693,7 +703,7 @@ mod tests {
         let pool = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
         let task = pool.spawn(async { std::thread::Result::<(Game, PendingAssets, Option<ActorTexture>)>::Err(Box::new(())) });
         let image = Assets::<Image>::default().reserve_handle();
-        world.resource_mut::<SpawnedActors>().texture_builds.push(TextureBuild { path: "Fx.Spark".to_owned(), image, task });
+        world.resource_mut::<SpawnedActors>().texture_builds.insert("Fx.Spark".to_owned(), TextureBuild { image, task });
         while world.resource::<SpawnedActors>().building() {
             std::thread::yield_now();
         }

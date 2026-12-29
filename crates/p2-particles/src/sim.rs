@@ -123,6 +123,16 @@ pub struct MeshParticle {
     pub color: [u8; 4],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundsReuse {
+    Reused,
+    Unsupported,
+    Invalidated,
+    Scaling,
+    Expiring,
+    Moving,
+}
+
 #[derive(Debug, Clone)]
 #[expect(clippy::struct_excessive_bools, reason = "independent states of one emitter's step")]
 pub struct ParticleEmitter {
@@ -130,6 +140,9 @@ pub struct ParticleEmitter {
     particles: Vec<Particle>,
     particle_index: usize,
     active_particles: usize,
+    live_count: Option<usize>,
+    sprite_bounds: Option<p2_math::Bounds>,
+    bounds_reuse: BoundsReuse,
     pps_fraction: f32,
     all_particles_dead: bool,
     warmed_up: bool,

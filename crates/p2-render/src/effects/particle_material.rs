@@ -18,7 +18,7 @@ use bevy::reflect::TypePath;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::render::render_resource::{
-    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CachedPipelineState, CompareFunction, DepthBiasState, PipelineCache,
+    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, DepthBiasState,
     RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
 use bevy::render::storage::ShaderBuffer;
@@ -56,7 +56,7 @@ impl Plugin for ParticlePlugin {
         }
         add_libraries(app);
         add_shaders(app, [FILE]);
-        let sprites = ShaderBuffer::new(vec![[0u32; RECORD_WORDS]], RenderAssetUsages::RENDER_WORLD);
+        let sprites = ShaderBuffer::with_size(size_of::<[u32; RECORD_WORDS]>() as u64, RenderAssetUsages::RENDER_WORLD);
         if let Err(error) = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(PARTICLE_SPRITES.id(), sprites) {
             bevy::log::error!("particle sprite buffer: {error}");
         }
@@ -80,6 +80,11 @@ fn prepare_sprite_layout(
         let grid = crate::effects::particle_draw::sprites::sprite_grid(1);
         let material = ParticleMaterial::sprite(Handle::default(), SpriteBlend::Alpha);
         proxy.add(&mut commands, &mut meshes, grid, materials.add(material));
+        let mut strip = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        crate::effects::particle_draw::strips::empty_quads(&mut strip);
+        let mut lit = ParticleMaterial::sprite(Handle::default(), SpriteBlend::Alpha);
+        lit.light = SpriteLight::Puff;
+        proxy.add(&mut commands, &mut meshes, strip, materials.add(lit));
     }
 }
 
@@ -408,9 +413,13 @@ fn warm_particles(
     *was_holding = holding;
     let old_bases = if entering { 0 } else { bases.len() };
     for (mesh_key, layout, key) in &fresh {
-        let views = [*mesh_key, plain_sprite_view(*mesh_key)];
+        if key.shape != ParticleShape::Sprites || layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+            continue;
+        }
+        let plain = plain_sprite_view(*mesh_key);
+        let views = [*mesh_key, plain];
         for view_key in views.into_iter().take(if holding { 2 } else { 1 }) {
-            if key.shape == ParticleShape::Sprites && !bases.iter().any(|(base_key, base_layout)| *base_key == view_key && base_layout == layout) {
+            if !bases.iter().any(|(base_key, base_layout)| *base_key == view_key && base_layout == layout) {
                 bases.push((view_key, layout.clone()));
             }
         }
@@ -429,6 +438,15 @@ fn warm_particles(
     let new_bases = bases[old_bases..].iter().flat_map(|base| wanted.iter().map(move |&key| (base, key)));
     let new_wanted = bases[..old_bases].iter().flat_map(|base| wanted[old_wanted..].iter().map(move |&key| (base, key)));
     let looks: Vec<SpecializedParticle> = new_bases.chain(new_wanted).filter(|_| holding).map(|((mesh_key, layout), key)| (*mesh_key, layout.clone(), key)).collect();
+    if holding {
+        for (mesh_key, layout) in &bases[old_bases..] {
+            let key = ParticleKey { style: DrawStyle::AlphaBlend, depth: ParticleDepth::TESTED, sky: false, shape: ParticleShape::Sprites, light: SpriteLight::Puff };
+            let entry = (plain_sprite_view(*mesh_key) | MeshPipelineKey::DISTANCE_FOG, layout.clone(), key);
+            if seen.insert(entry.clone()) {
+                waiting.push(entry);
+            }
+        }
+    }
     let siblings = fresh.into_iter().filter(|(_, _, key)| !light_siblings(*key).is_empty());
     waiting.extend(siblings.chain(looks).filter(|entry| seen.insert(entry.clone())));
     if waiting.is_empty() {
@@ -439,19 +457,18 @@ fn warm_particles(
         return;
     };
     let erased = |mesh_key: MeshPipelineKey, key: ParticleKey| ErasedMaterialPipelineKey { type_id, mesh_key: ErasedMeshPipelineKey::new(mesh_key), material_key: ErasedMaterialKey::new(key) };
-    waiting.retain(|(mesh_key, layout, key)| {
-        let Ok(base) = base_specialize(world, erased(*mesh_key, *key), layout, &properties) else { return false };
-        match world.resource::<PipelineCache>().get_render_pipeline_state(base) {
-            CachedPipelineState::Queued | CachedPipelineState::Creating(_) => true,
-            CachedPipelineState::Err(_) => false,
-            CachedPipelineState::Ok(_) => {
-                for &light in light_siblings(*key) {
-                    let _ = base_specialize(world, erased(*mesh_key, ParticleKey { light, ..*key }), layout, &properties);
-                }
-                false
+    // A sibling needs the base layout and key, never the compiled pipeline.
+    for (mesh_key, layout, key) in waiting.drain(..) {
+        if base_specialize(world, erased(mesh_key, key), &layout, &properties).is_err() {
+            continue;
+        }
+        for &light in light_siblings(key) {
+            let sibling = ParticleKey { light, ..key };
+            if seen.insert((mesh_key, layout.clone(), sibling)) {
+                let _ = base_specialize(world, erased(mesh_key, sibling), &layout, &properties);
             }
         }
-    });
+    }
 }
 
 impl Material for ParticleMaterial {
@@ -544,6 +561,36 @@ mod tests {
     use p2_particles::EmitterProperties;
 
     const SHADER_SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/particle.wesl"));
+
+    #[test]
+    fn loading_requests_the_instance_grid_and_lit_strip_once_each() {
+        use bevy::app::{App, Update};
+        use bevy::asset::Assets;
+        use bevy::mesh::{Mesh, Mesh3d};
+        use bevy::pbr::MeshMaterial3d;
+        use crate::gpu::compiling::LoadHold;
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>()
+            .insert_resource(LoadHold(true)).add_systems(Update, super::prepare_sprite_layout);
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<(&Mesh3d, &MeshMaterial3d<ParticleMaterial>)>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<ParticleMaterial>>();
+        let layouts: Vec<_> = query.iter(world).map(|(mesh, material)| {
+            let mesh = meshes.get(&mesh.0).unwrap();
+            let material = materials.get(&material.0).unwrap();
+            assert_eq!(mesh.indices().unwrap().len(), 3);
+            (mesh.attributes().count(), material.light)
+        }).collect();
+        assert_eq!(layouts.len(), 2);
+        assert!(layouts.contains(&(1, SpriteLight::SelfLit)));
+        assert!(layouts.contains(&(5, SpriteLight::Puff)));
+        world.resource_mut::<LoadHold>().0 = false;
+        app.update();
+        assert_eq!(query.iter(app.world()).count(), 0);
+    }
 
     #[test]
     fn plain_sprite_views_keep_blending_but_drop_scene_textures() {

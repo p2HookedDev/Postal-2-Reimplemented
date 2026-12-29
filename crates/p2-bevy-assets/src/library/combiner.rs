@@ -24,7 +24,7 @@ impl Game {
             return program.clone();
         }
         let program = self.combiner_node(combiner.0, combiner.1, 0).and_then(|node| stage_program(&node).ok());
-        self.stage_programs.insert(combiner, program.clone());
+        Arc::make_mut(&mut self.stage_programs).insert(combiner, program.clone());
         program
     }
 

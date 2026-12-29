@@ -19,11 +19,13 @@ pub(crate) struct RevealHold {
     limit: f32,
     normal: Option<u32>,
     progress: f32,
+    previous_pending: usize,
+    last_progress: f32,
 }
 
 impl RevealHold {
     pub(crate) fn new(limit: f32) -> Self {
-        Self { held: 0.0, calm: 0, frames: 0, limit, normal: None, progress: PREPARED_PROGRESS }
+        Self { held: 0.0, calm: 0, frames: 0, limit, normal: None, progress: PREPARED_PROGRESS, previous_pending: 0, last_progress: 0.0 }
     }
 
     pub(crate) fn over_after(&mut self, seconds: f32, unready: usize) -> bool {
@@ -32,7 +34,12 @@ impl RevealHold {
         }
         self.frames += 1;
         self.calm = if unready == 0 { self.calm + 1 } else { 0 };
-        let timeout = self.held >= self.limit;
+        if unready < self.previous_pending {
+            self.last_progress = self.held;
+        }
+        self.previous_pending = unready;
+        let draining = self.limit == HOLD_LIMIT && self.held - self.last_progress < 0.5;
+        let timeout = self.held >= self.limit && (!draining || self.held >= self.limit + 2.0);
         if let Some(frames) = &mut self.normal {
             *frames += 1;
             return *frames >= NORMAL_FRAMES && (self.calm >= NORMAL_FRAMES || timeout);
@@ -76,7 +83,7 @@ pub(super) fn release_reveal(time: Res<Time<Real>>, compiling: Option<Res<Compil
         && let Some(reveal) = &mut world.reveal
         && reveal.over_after(time.delta_secs(), unready(compiling, spawned.as_deref()))
     {
-        if reveal.held >= reveal.limit {
+        if reveal.held >= reveal.limit && reveal.calm < NORMAL_FRAMES {
             bevy::log::warn!("load: reveal timeout after {:.2}s, pipelines {}, draws {}, shadows {}, spawns {}",
                 reveal.held, compiling.map_or(0, CompilingPipelines::count), compiling.map_or(0, CompilingPipelines::waiting_draws),
                 compiling.map_or(0, CompilingPipelines::shadows_pending), spawned.as_ref().map_or(0, |s| s.0));
@@ -120,6 +127,18 @@ mod tests {
         assert_eq!(hold.normal, Some(0));
         assert!(!(1..NORMAL_FRAMES).any(|_| hold.over_after(0.01, 1)));
         assert!(hold.over_after(0.01, 1));
+    }
+
+    #[test]
+    fn a_draining_queue_gets_bounded_extra_time() {
+        let mut hold = RevealHold::new(HOLD_LIMIT);
+        hold.over_after(0.0, 100);
+        hold.over_after(HOLD_LIMIT, 80);
+        assert!(hold.normal.is_none());
+        for remaining in (1..=8).rev() {
+            hold.over_after(0.25, remaining);
+        }
+        assert_eq!(hold.normal, Some(0));
     }
 
     #[test]

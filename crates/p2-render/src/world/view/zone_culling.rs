@@ -3,6 +3,9 @@ use super::sky_copies::InSky;
 use super::child_scenes::{ChildSight, MAX_CHILD_SCENES, PortalViews, far_walk_view, portal_eye, shows_to};
 
 use bevy::camera::visibility::ViewVisibility;
+use bevy::ecs::prelude::{Local, RemovedComponents};
+use bevy::math::{Affine3A, Vec3A};
+use crate::effects::sprites::SpriteLook;
 use bevy::light::ClusteredDecal;
 use p2_host::trace_sink::{self, NoteKind};
 
@@ -23,25 +26,37 @@ impl Plugin for ZoneCullingPlugin {
     }
 }
 
+// The absolute linear transform gives exact extents under scale, reflection and shear.
+fn affine_box(placed: Affine3A, center: Vec3A, half: Vec3A) -> [Vec3; 2] {
+    let center = placed.transform_point3a(center);
+    let extent = placed.matrix3.abs() * half;
+    [(center - extent).into(), (center + extent).into()]
+}
+
+fn billboard_extents(transform: &Transform, aabb: &Aabb) -> [Vec3; 2] {
+    // A billboard turns around its pivot. The pivot need not be its centre.
+    let radius = (Vec3::from(aabb.center.abs() + aabb.half_extents) * transform.scale).length();
+    let reach = Vec3::splat(radius);
+    [transform.translation - reach, transform.translation + reach]
+}
+
 pub(super) fn follower_zones(
     mut commands: Commands,
     collision: Res<LevelCollision>,
-    moved: Query<&ChildOf, (With<FollowActor>, Or<(Changed<Transform>, Changed<Aabb>)>)>,
+    moved: Query<&ChildOf, (With<FollowActor>, Or<(Changed<Transform>, Changed<Aabb>, Changed<ChildOf>, Added<FollowActor>, Added<SpriteLook>)>)>,
+    regrouped: Query<Entity, (With<ActorModel>, Changed<Children>)>,
     mut roots: Query<(&Children, Option<&mut ZoneCulled>), With<ActorModel>>,
-    sections: Query<(&Transform, &Aabb, Has<crate::effects::sprites::SpriteLook>), With<FollowActor>>,
+    sections: Query<(&Transform, &Aabb, Has<SpriteLook>), With<FollowActor>>,
+    mut dirty: Local<EntityHashSet>,
 ) {
-    let model = collision.model();
-    let Some(model) = model.filter(|model| !model.leaves.is_empty()) else { return };
-    let dirty: EntityHashSet = moved.iter().map(ChildOf::parent).collect();
-    for root in dirty {
+    let Some(model) = collision.model().filter(|model| !model.leaves.is_empty()) else { return };
+    dirty.extend(moved.iter().map(ChildOf::parent));
+    dirty.extend(regrouped.iter());
+    for root in dirty.drain() {
         let Ok((children, culled)) = roots.get_mut(root) else { continue };
         let corners = children.iter().filter_map(|&child| sections.get(child).ok()).flat_map(|(transform, aabb, sprite)| {
-            let (center, half) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
-            let any_facing = (half * transform.scale).length();
-            (0..8).map(move |i| {
-                let sign = Vec3::new([-1.0, 1.0][i & 1], [-1.0, 1.0][(i >> 1) & 1], [-1.0, 1.0][i >> 2]);
-                to_bevy(if sprite { transform.translation + sign * any_facing } else { transform.transform_point(center + sign * half) })
-            })
+            let bounds = if sprite { billboard_extents(transform, aabb) } else { affine_box(transform.compute_affine(), aabb.center, aabb.half_extents) };
+            bounds.map(to_bevy)
         });
         let Some((min, max)) = points_box(corners) else { continue };
         if culled.as_ref().is_some_and(|zone| zone.min == min && zone.max == max) {
@@ -61,29 +76,41 @@ pub(super) fn follower_zones(
     }
 }
 
+#[derive(SystemParam)]
+struct ChangedDecals<'w, 's> {
+    roots: Query<'w, 's, Entity, (With<ClusteredDecal>, Without<ChildOf>, Or<(Changed<Transform>, Without<ZoneCulled>)>)>,
+    regrouped: Query<'w, 's, Entity, (With<ClusteredDecal>, Without<ChildOf>, Changed<Children>)>,
+    moved: Query<'w, 's, &'static ChildOf, (With<ClusteredDecal>, Or<(Changed<Transform>, Changed<ChildOf>, Added<ClusteredDecal>)>)>,
+    emptied: RemovedComponents<'w, 's, Children>,
+    dirty: Local<'s, EntityHashSet>,
+}
+
 fn decal_zones(
     mut commands: Commands,
     shown: Res<ShownScene>,
     collision: Res<LevelCollision>,
-    mut decals: Query<(Entity, &Transform, Option<&Children>, Option<&mut ZoneCulled>), (With<ClusteredDecal>, Without<ChildOf>, Or<(Changed<Transform>, Without<ZoneCulled>)>)>,
+    mut decals: Query<(&Transform, Option<&Children>, Option<&mut ZoneCulled>), (With<ClusteredDecal>, Without<ChildOf>)>,
     pieces: Query<&Transform, (With<ClusteredDecal>, With<ChildOf>)>,
     in_view: Query<&ViewVisibility, With<ClusteredDecal>>,
+    mut changed: ChangedDecals,
 ) {
     if trace_sink::is_collecting() {
         trace_sink::counter(DECALS_IN_VIEW, in_view.iter().filter(|seen| seen.get()).count() as f64);
     }
     let Some(model) = collision.model().filter(|model| !model.leaves.is_empty()) else { return };
     let origin = shown.origin;
-    for (entity, placed, children, culled) in &mut decals {
-        let boxes = std::iter::once(*placed).chain(children.into_iter().flatten().filter_map(|&child| pieces.get(child).ok()).map(|piece| placed.mul_transform(*piece)));
-        let corners = boxes.flat_map(|placed| {
-            (0..8).map(move |i| {
-                let sign = Vec3::new([-0.5, 0.5][i & 1], [-0.5, 0.5][(i >> 1) & 1], [-0.5, 0.5][i >> 2]);
-                to_bevy(placed.transform_point(sign) - origin)
-            })
-        });
+    changed.dirty.extend(changed.regrouped.iter());
+    changed.dirty.extend(changed.moved.iter().map(ChildOf::parent));
+    changed.dirty.extend(changed.emptied.read().filter(|&entity| decals.contains(entity)));
+    let moved = changed.roots.iter().filter(|root| !changed.dirty.contains(root)).map(|root| (root, false));
+    let regrouped = changed.dirty.iter().copied().map(|root| (root, true));
+    for (entity, pieces_changed) in moved.chain(regrouped) {
+        let Ok((placed, children, culled)) = decals.get_mut(entity) else { continue };
+        let root = placed.compute_affine();
+        let boxes = std::iter::once(root).chain(children.into_iter().flatten().filter_map(|&child| pieces.get(child).ok()).map(|piece| root * piece.compute_affine()));
+        let corners = boxes.flat_map(|placed| affine_box(placed, Vec3A::ZERO, Vec3A::splat(0.5)).map(|p| to_bevy(p - origin)));
         let Some((min, max)) = points_box(corners) else { continue };
-        if culled.as_ref().is_some_and(|held| (0..3).all(|k| held.min[k] <= min[k] && max[k] <= held.max[k])) {
+        if !pieces_changed && culled.as_ref().is_some_and(|held| (0..3).all(|k| held.min[k] <= min[k] && max[k] <= held.max[k])) {
             continue;
         }
         let (min, max) = (min.map(|v| v - DECAL_SLACK), max.map(|v| v + DECAL_SLACK));
@@ -95,6 +122,7 @@ fn decal_zones(
             }
         }
     }
+    changed.dirty.clear();
 }
 
 // No near plane: it would clip away a portal closer to the eye than that plane, and lose the zone behind.
@@ -132,10 +160,50 @@ impl Backdrops {
     }
 }
 
+struct WalkKey {
+    portals: std::sync::Weak<ZonePortals>,
+    eye: [f32; 3],
+    zone: u8,
+    planes: Vec<Plane>,
+}
+
+impl WalkKey {
+    fn matches(&self, portals: &Arc<ZonePortals>, eye: [f32; 3], zone: u8, planes: &[Plane]) -> bool {
+        self.portals.as_ptr() == Arc::as_ptr(portals) && self.eye == eye && self.zone == zone && self.planes == planes
+    }
+}
+
+#[derive(Default)]
+struct PortalWalk {
+    previous: Option<WalkKey>,
+    visible: VisibleZones,
+}
+
+impl PortalWalk {
+    // The weak reference in the key prevents address reuse on travel.
+    fn update(&mut self, portals: &Arc<ZonePortals>, eye: [f32; 3], zone: u8, planes: Vec<Plane>) -> bool {
+        if self.previous.as_ref().is_some_and(|key| key.matches(portals, eye, zone, &planes)) {
+            return false;
+        }
+        portals.visible(eye.into(), zone, &planes, &mut self.visible);
+        self.previous = Some(WalkKey { portals: Arc::downgrade(portals), eye, zone, planes });
+        true
+    }
+}
+
 #[derive(Default)]
 struct FilledVolumes {
     main: WorldZoneVolumes,
+    main_origin: Option<Vec3>,
     children: Vec<WorldZoneVolumes>,
+    child_origin: Option<Vec3>,
+    nearest: Vec<(f32, Entity)>,
+}
+
+#[derive(Default)]
+struct CasterChanges {
+    shadows: Vec<Entity>,
+    flips: Vec<(Entity, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -182,12 +250,12 @@ fn zone_visibility(
     mut culled: Query<(Entity, &ZoneCulled, &mut Visibility, Option<&Children>, Option<&SeenWithin>, Has<CastsUnseen>)>,
     mut shadow_only: ResMut<ShadowOnly>,
     mut world_seen: ResMut<WorldSeenZones>,
-    mut walk: bevy::ecs::system::Local<VisibleZones>,
-    mut only_shadows: bevy::ecs::system::Local<bevy::utils::Parallel<Vec<Entity>>>,
+    mut walk: Local<PortalWalk>,
+    mut changes: Local<bevy::utils::Parallel<CasterChanges>>,
     (scenes, mut child_sight, mut far_walks, mut zone_volumes, portal_views, main): (
         Query<(Entity, &ChildScene)>,
         Option<ResMut<ChildSight>>,
-        bevy::ecs::system::Local<Vec<VisibleZones>>,
+        Local<Vec<PortalWalk>>,
         Option<ResMut<WorldZoneVolumes>>,
         Option<Res<PortalViews>>,
         Option<Res<MainView>>,
@@ -195,8 +263,8 @@ fn zone_visibility(
     (mut child_volumes, mut backdrop_seen, mut backdrops, mut filled, hold): (
         Option<ResMut<ChildZoneVolumes>>,
         Option<ResMut<BackdropSeen>>,
-        bevy::ecs::system::Local<Backdrops>,
-        bevy::ecs::system::Local<FilledVolumes>,
+        Local<Backdrops>,
+        Local<FilledVolumes>,
         Option<Res<crate::gpu::compiling::LoadHold>>,
     ),
 ) {
@@ -208,18 +276,26 @@ fn zone_visibility(
     let mut eye_seen = None;
     let all = VisibleZones::default();
     let holding = hold.is_some_and(|hold| hold.0);
-    let seen = match (&shown.portals, cameras.iter().next(), view_zone) {
+    let (seen, changed) = match (&shown.portals, cameras.iter().next(), view_zone) {
         (Some(portals), Some((transform, projection)), Some(zone)) if !holding => {
             let eye = to_bevy(transform.translation - shown.origin);
             let view = walk_view(transform, projection, shown.origin);
             eye_seen = Some(eye);
-            portals.visible(eye.into(), zone, &view, &mut walk);
-            &*walk
+            let changed = walk.update(portals, eye, zone, view);
+            use p2_host::frame_stats::{Stat, add};
+            add(if changed { Stat::PortalWalks } else { Stat::PortalWalkHits }, 1);
+            (&walk.visible, changed)
         }
-        _ => &all,
+        _ => (&all, true),
     };
     trace_sink::counter(PORTAL_VOLUMES, seen.opened() as f64);
-    if let Some(volumes) = zone_volumes.as_mut() {
+    // A hold publishes unrestricted visibility even at the same camera pose.
+    let origin = eye_seen.and(zone_volumes.as_ref().map(|_| shown.origin));
+    let repack = changed || origin != filled.main_origin;
+    filled.main_origin = origin;
+    if let Some(volumes) = zone_volumes.as_mut()
+        && (repack || volumes.is_changed())
+    {
         filled.main.fill(seen, shown.origin);
         if **volumes != filled.main {
             std::mem::swap(&mut **volumes, &mut filled.main);
@@ -242,13 +318,26 @@ fn zone_visibility(
         }
     }
     let mut far_used = 0;
+    let mut far_changed = false;
+    let mut visit = |portals: &Arc<ZonePortals>, eye: [f32; 3], zone, planes| {
+        if far_walks.len() == far_used {
+            far_walks.push(PortalWalk::default());
+        }
+        let changed = far_walks[far_used].update(portals, eye, zone, planes);
+        use p2_host::frame_stats::{Stat, add};
+        add(if changed { Stat::ChildWalks } else { Stat::ChildWalkHits }, 1);
+        far_changed |= changed;
+        far_used += 1;
+    };
     if let Some(sight) = child_sight.as_mut()
         && !(sight.0.is_empty() && scenes.is_empty())
     {
         sight.0.clear();
         if let (Some(zone_portals), Some((transform, projection))) = (&shown.portals, cameras.iter().next()) {
             let frustum = projection.compute_frustum(&GlobalTransform::from(*transform));
-            let mut nearest: Vec<(f32, Entity)> = scenes
+            let nearest = &mut filled.nearest;
+            nearest.clear();
+            nearest.extend(scenes
                 .iter()
                 .filter(|(_, scene)| {
                     if holding {
@@ -258,19 +347,14 @@ fn zone_visibility(
                     let (min, max) = (min.map(|v| v - CHILD_SCENE_SLACK), max.map(|v| v + CHILD_SCENE_SLACK));
                     seen.sees(scene.zone, min.into(), max.into()) && shows_to(scene, transform, shown.origin) && frustum.intersects_obb_identity(&Aabb::from_min_max(scene.min, scene.max))
                 })
-                .map(|(entity, scene)| (transform.translation.distance_squared((scene.min + scene.max) / 2.0), entity))
-                .collect();
+                .map(|(entity, scene)| (transform.translation.distance_squared((scene.min + scene.max) / 2.0), entity)));
             nearest.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             let room = MAX_CHILD_SCENES - usize::from(shown.sky_zone.is_some());
-            for (_, entity) in nearest.into_iter().take(room) {
+            for &(_, entity) in nearest.iter().take(room) {
                 let Ok((_, scene)) = scenes.get(entity) else { continue };
                 sight.0.push(entity);
                 let (eye, planes) = far_walk_view(scene, transform, projection, shown.origin);
-                if far_walks.len() == far_used {
-                    far_walks.push(VisibleZones::default());
-                }
-                zone_portals.visible(eye, scene.far_zone, &planes, &mut far_walks[far_used]);
-                far_used += 1;
+                visit(zone_portals, eye.into(), scene.far_zone, planes);
             }
         }
     }
@@ -280,19 +364,20 @@ fn zone_visibility(
             let Some((placed, lens, _)) = portal_eye(portal, shown.origin, &area) else { continue };
             let eye = to_bevy(placed.translation - shown.origin);
             let planes = walk_view(&placed, &Projection::Perspective(lens), shown.origin);
-            if far_walks.len() == far_used {
-                far_walks.push(VisibleZones::default());
-            }
-            zone_portals.visible(eye.into(), p2_collision::point_zone(model, eye.into()), &planes, &mut far_walks[far_used]);
-            far_used += 1;
+            visit(zone_portals, eye, p2_collision::point_zone(model, eye.into()), planes);
         }
     }
     let far = &far_walks[..far_used];
-    if let Some(volumes) = child_volumes.as_mut() {
+    let child_origin = child_volumes.as_ref().map(|_| shown.origin);
+    let repack = far_changed || child_origin != filled.child_origin;
+    filled.child_origin = child_origin;
+    if let Some(volumes) = child_volumes.as_mut()
+        && (repack || volumes.is_changed() || volumes.0.len() != far.len())
+    {
         let children = &mut filled.children;
         children.resize_with(far.len(), WorldZoneVolumes::default);
         for (held, walk) in children.iter_mut().zip(far) {
-            held.fill(walk, shown.origin);
+            held.fill(&walk.visible, shown.origin);
         }
         if volumes.0 != *children {
             std::mem::swap(&mut volumes.0, children);
@@ -300,7 +385,7 @@ fn zone_visibility(
     }
     let mut seen_bits = [0u32; 8];
     for zone in 0..=u8::MAX {
-        if seen.reached(zone) || far.iter().any(|walk| walk.reached(zone)) {
+        if seen.reached(zone) || far.iter().any(|walk| walk.visible.reached(zone)) {
             seen_bits[usize::from(zone >> 5)] |= 1 << (zone & 31);
         }
     }
@@ -308,31 +393,38 @@ fn zone_visibility(
     let sun = eye_seen.filter(|_| suns.iter().any(|casts| casts.0)).zip(settings.as_deref().map(sun_caster_reach));
     let caster = RenderLayers::layer(CASTER_LAYER);
     let cached_caster = RenderLayers::layer(STATIC_CASTER_LAYER);
-    let unseen_flips = std::sync::Mutex::new(Vec::new());
     culled.par_iter_mut().for_each(|(root, zone, mut visibility, children, within, unseen_caster)| {
         let forced = forced_shown(zone.only_from.as_deref(), view_zone);
         let near = within.is_none_or(|within| eye_seen.is_none_or(|eye| in_reach(eye, zone, within.0)));
-        let seen = forced && near && zone.zones.iter().any(|&z| Some(z) == shown.sky_zone || seen.sees(z, zone.min.into(), zone.max.into()) || far.iter().any(|walk| walk.sees(z, zone.min.into(), zone.max.into())));
-        let own = layers.get(root).ok();
-        let casts_on = |layer: &RenderLayers| {
-            own.is_some_and(|own| own.intersects(layer)) || children.is_some_and(|children| children.iter().any(|&child| layers.get(child).is_ok_and(|l| l.intersects(layer))))
-        };
-        let drawn = seen || (forced && sun.is_some_and(|(eye, reach)| casts_on(&cached_caster) || (sun_reaches(eye, reach, zone) && casts_on(&caster))));
+        let seen = forced && near && zone.zones.iter().any(|&z| {
+            if Some(z) == shown.sky_zone {
+                return true;
+            }
+            let reached = seen_bits[usize::from(z >> 5)] & (1 << (z & 31)) != 0;
+            reached && (seen.sees(z, zone.min.into(), zone.max.into()) || far.iter().any(|walk| walk.visible.sees(z, zone.min.into(), zone.max.into())))
+        });
+        let drawn = seen || (forced && sun.is_some_and(|(eye, reach)| {
+            let reaches = sun_reaches(eye, reach, zone);
+            let casts = |entity| layers.get(entity).is_ok_and(|layer| layer.intersects(&cached_caster) || (reaches && layer.intersects(&caster)));
+            casts(root) || children.is_some_and(|children| children.iter().copied().any(casts))
+        }));
         let casts_unseen = drawn && !seen;
-        if casts_unseen != unseen_caster
-            && let Ok(mut flips) = unseen_flips.lock()
-        {
-            flips.push((root, casts_unseen));
-        }
-        if casts_unseen {
-            only_shadows.scope(|roots| roots.push(root));
+        if casts_unseen || unseen_caster {
+            changes.scope(|local| {
+                if casts_unseen != unseen_caster {
+                    local.flips.push((root, casts_unseen));
+                }
+                if casts_unseen {
+                    local.shadows.push(root);
+                }
+            });
         }
         visibility.set_if_neq(if drawn { Visibility::Inherited } else { Visibility::Hidden });
     });
-    for roots in only_shadows.iter_mut() {
-        shadow_only.0.extend(roots.drain(..));
+    for local in changes.iter_mut() {
+        shadow_only.0.extend(local.shadows.drain(..));
     }
-    for (root, casts_unseen) in unseen_flips.into_inner().unwrap_or_default() {
+    for (root, casts_unseen) in changes.iter_mut().flat_map(|local| local.flips.drain(..)) {
         commands.entity(root).queue_silenced(move |mut entity: bevy::ecs::world::EntityWorldMut| {
             if casts_unseen {
                 entity.insert(CastsUnseen);
@@ -409,7 +501,7 @@ pub(super) fn layers_by_zone(
     mut commands: Commands,
     shown: Res<ShownScene>,
     changed: Query<Entity, (Or<(With<ActorModel>, With<LayeredByZone>)>, Changed<ZoneCulled>)>,
-    joined: Query<Entity, (Or<(Added<ChildOf>, Added<Mesh3d>)>, Or<(With<Mesh3d>, With<RenderLayers>)>)>,
+    joined: Query<Entity, (Or<(Changed<ChildOf>, Added<Mesh3d>)>, Or<(With<Mesh3d>, With<RenderLayers>)>)>,
     parents: Query<&ChildOf>,
     roots: Query<(&ZoneCulled, Has<CastsUnseen>), Or<(With<ActorModel>, With<LayeredByZone>)>>,
     children: Query<&Children>,
@@ -473,6 +565,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn portal_walk_requires_the_same_map_eye_zone_and_planes() {
+        let map = || Arc::new(ZonePortals::new(&two_zone_model(), Vec::new()));
+        let portals = map();
+        let planes = vec![Plane::from([1.0, 0.0, 0.0, 1.0])];
+        let key = WalkKey { portals: Arc::downgrade(&portals), eye: [0.0; 3], zone: 1, planes: planes.clone() };
+        assert!(key.matches(&portals, [0.0; 3], 1, &planes));
+        assert!(!key.matches(&portals, [1.0; 3], 1, &planes));
+        assert!(!key.matches(&portals, [0.0; 3], 2, &planes));
+        assert!(!key.matches(&portals, [0.0; 3], 1, &[]));
+        drop(portals);
+        assert!(!key.matches(&map(), [0.0; 3], 1, &planes));
+    }
+
+    #[test]
+    fn child_walk_rejects_a_moved_portal_and_a_replaced_level() {
+        let map = || Arc::new(ZonePortals::new(&two_zone_model(), Vec::new()));
+        let mut walk = PortalWalk::default();
+        let portals = map();
+        let through = || vec![Plane::from([1.0, 0.0, 0.0, 1.0])];
+        assert!(walk.update(&portals, [0.0; 3], 1, through()));
+        assert!(!walk.update(&portals, [0.0; 3], 1, through()));
+        assert!(walk.update(&portals, [0.0; 3], 1, Vec::new()));
+        assert!(walk.update(&portals, [0.0; 3], 2, Vec::new()));
+        assert!(walk.update(&portals, [1.0; 3], 2, Vec::new()));
+        assert!(walk.update(&map(), [1.0; 3], 2, Vec::new()));
+    }
+
+    #[test]
     fn reach_is_measured_to_the_middle_of_the_box() {
         let zone = ZoneCulled { zones: Vec::new(), min: [90.0, 0.0, 0.0], max: [110.0, 0.0, 0.0], only_from: None };
         assert!(in_reach([0.0; 3], &zone, 100.0));
@@ -493,6 +613,44 @@ mod tests {
             fixtures: Vec::new(),
         };
         LevelCollision(Some(Arc::new(collision)))
+    }
+
+    #[test]
+    fn affine_extents_include_every_corner_of_a_rotated_piece_under_scaled_parents() {
+        let local = Transform::from_xyz(8.0, -3.0, 9.0).with_rotation(Quat::from_rotation_z(0.7)).with_scale(Vec3::new(1.0, 5.0, 0.4));
+        let parent = Transform::from_xyz(-12.0, 33.0, 2.0).with_scale(Vec3::new(-8.0, 1.0, 3.0)).with_rotation(Quat::from_rotation_y(0.7));
+        let bounds = Aabb::from_min_max(Vec3::new(-3.0, -1.0, 4.0), Vec3::new(1.0, 8.0, 13.0));
+        let [lo, hi] = affine_box(parent.compute_affine() * local.compute_affine(), bounds.center, bounds.half_extents);
+        let mut exact = (Vec3::MAX, Vec3::MIN);
+        for i in 0..8 {
+            let sign = Vec3::new([-1.0, 1.0][i & 1], [-1.0, 1.0][(i >> 1) & 1], [-1.0, 1.0][i >> 2]);
+            let p = parent.transform_point(local.transform_point(Vec3::from(bounds.center) + Vec3::from(bounds.half_extents) * sign));
+            exact = (exact.0.min(p), exact.1.max(p));
+        }
+        assert!(lo.abs_diff_eq(exact.0, 0.0001) && hi.abs_diff_eq(exact.1, 0.0001));
+        let [lo, hi] = billboard_extents(&parent, &bounds);
+        let reach = (Vec3::new(-3.0, 8.0, 13.0) * parent.scale).length();
+        assert_eq!(lo, parent.translation - Vec3::splat(reach));
+        assert_eq!(hi, parent.translation + Vec3::splat(reach));
+    }
+
+    #[test]
+    fn reparenting_a_stationary_section_updates_both_actor_boxes() {
+        let mut app = App::new();
+        app.insert_resource(two_zone_collision()).add_systems(Update, follower_zones);
+        let follow = FollowActor { actor: ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+        let [first, second] = [1, 2].map(|i| app.world_mut().spawn(ActorModel(ObjectId::from_index(i))).id());
+        let aabb = Aabb::from_min_max(Vec3::splat(-5.0), Vec3::splat(5.0));
+        for root in [first, second] {
+            app.world_mut().spawn((follow, Transform::from_xyz(0.0, 50.0, 0.0), aabb, ChildOf(root)));
+        }
+        let piece = app.world_mut().spawn((follow, Transform::from_xyz(0.0, -50.0, 0.0), aabb, ChildOf(first))).id();
+        let zones = |app: &App| [first, second].map(|e| app.world().get::<ZoneCulled>(e).unwrap().zones.len());
+        app.update();
+        assert_eq!(zones(&app), [2, 1]);
+        app.world_mut().entity_mut(piece).insert(ChildOf(second));
+        app.update();
+        assert_eq!(zones(&app), [1, 2]);
     }
 
     #[test]
@@ -553,9 +711,16 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(two_zone_collision()).insert_resource(ShownScene::default()).add_systems(Update, decal_zones);
         let projector = app.world_mut().spawn((ClusteredDecal::default(), Transform::from_xyz(0.0, 200.0, 0.0).with_scale(Vec3::splat(20.0)))).id();
-        app.world_mut().spawn((ClusteredDecal::default(), Transform::from_xyz(0.0, -20.0, 0.0), ChildOf(projector)));
+        let piece = app.world_mut().spawn((ClusteredDecal::default(), Transform::default(), ChildOf(projector))).id();
+        let zones = |app: &App| app.world().get::<ZoneCulled>(projector).unwrap().zones.len();
         app.update();
-        assert_eq!(app.world().get::<ZoneCulled>(projector).map(|zone| zone.zones.len()), Some(2));
+        assert_eq!(zones(&app), 1);
+        app.world_mut().get_mut::<Transform>(piece).unwrap().translation.y = -20.0;
+        app.update();
+        assert_eq!(zones(&app), 2);
+        app.world_mut().entity_mut(piece).despawn();
+        app.update();
+        assert_eq!(zones(&app), 1);
     }
 
     #[test]

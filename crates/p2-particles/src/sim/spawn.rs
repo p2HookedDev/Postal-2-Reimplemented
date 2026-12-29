@@ -26,6 +26,9 @@ impl ParticleEmitter {
     }
 
     pub(super) fn advance_slot(&mut self) {
+        // Script, collision and branch spawns may arrive after the bounds walk.
+        self.live_count = None;
+        self.sprite_bounds = None;
         let next = self.particle_index + 1;
         self.active_particles = self.active_particles.max(next);
         self.particle_index = next % self.particles.len();

@@ -101,6 +101,8 @@ pub(super) struct JobBuffers {
 }
 
 pub(super) struct Job {
+    pub(super) submitted: Instant,
+    pub(super) first_input: Option<Instant>,
     pub(super) frame: VmFrame,
     pub(super) step: f32,
     pub(super) playing: bool,
@@ -228,10 +230,13 @@ pub(super) struct DiagnosticReads {
     logged: FxHashSet<String>,
     reads: [u32; 3],
     slow_read_at: Option<Instant>,
+    collect_reads_by_class: bool,
     reads_by_class: FxHashMap<p2_unreal::ClassId, [u32; 2]>,
     work_since: Option<(Instant, u32)>,
     work_second: WorkSecond,
     census_at: Option<Instant>,
+    sampled_at: Option<Instant>,
+    last_tick: Duration,
 }
 
 impl Simulation {

@@ -36,7 +36,7 @@ pub(crate) struct DynamicActors {
     /// `Owner` and `Touching` are `const` in script (unverified), so only natives write them.
     linked_statics: Option<std::collections::BTreeSet<ObjectId>>,
     spare: Vec<ObjectId>,
-    pending: Vec<bool>,
+    pending: level::PendingTicks,
 }
 
 impl DynamicActors {
@@ -73,9 +73,12 @@ impl DynamicActors {
 
     fn sort_new(&mut self, is_static: impl Fn(ObjectId) -> bool) {
         for actor in self.unsorted.drain(..) {
-            if !is_static(actor)
-                && let Err(at) = self.ids.binary_search(&actor)
-            {
+            if is_static(actor) {
+                continue;
+            }
+            if self.ids.last().is_none_or(|&last| last < actor) {
+                self.ids.push(actor);
+            } else if let Err(at) = self.ids.binary_search(&actor) {
                 self.ids.insert(at, actor);
             }
         }
@@ -92,7 +95,8 @@ impl<L: LoaderRef> Vm<L> {
     pub fn mark_rendered(&mut self, actor: ObjectId) -> Result<(), Error> {
         let Some(level) = self.level else { return Ok(()) };
         let time = self.store.get(level, classes::LevelInfo::TimeSeconds).unwrap_or(Value::Float(0.0));
-        self.store.set(actor, classes::Actor::LastRenderTime, time);
+        // Script, senses and stasis read this directly. It changes neither geometry nor rest eligibility.
+        self.store.set_unstamped(actor, classes::Actor::LastRenderTime, time);
         Ok(())
     }
 

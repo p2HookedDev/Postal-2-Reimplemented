@@ -132,6 +132,7 @@ pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, ch
     let empty = |label: &'static str, size: u64, usage: BufferUsages| device.create_buffer(&BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
     let filled = |label: &'static str, contents: &[u8]| {
         let buffer = empty(label, contents.len() as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
+        p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldCullBytes, contents.len() as u64);
         queue.write_buffer(&buffer, 0, contents);
         buffer
     };
@@ -145,6 +146,7 @@ pub(super) fn cull_buffers(world: &World, layout: &BindGroupLayoutDescriptor, ch
     let view_binding = BindingResource::Buffer(bevy::render::render_resource::BufferBinding { buffer: &views, offset: 0, size: NonZero::new(VIEW_SIZE) });
     let zone_sets = empty("world zone sets", (MAX_ZONE_SETS * 16) as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
     let zone_planes = empty("world zone planes", (MAX_ZONE_PLANES * 16) as u64, BufferUsages::STORAGE | BufferUsages::COPY_DST);
+    p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldBindGroups, 1);
     let group = device.create_bind_group(
         CULL_LABEL,
         &world.resource::<PipelineCache>().get_bind_group_layout(layout),
@@ -198,5 +200,6 @@ pub(super) fn mesh_bind_groups(
             &[model_entry, metadata_entry, BindGroupEntry { binding: 4, resource: view_resource }, BindGroupEntry { binding: 5, resource: sampler_resource }],
         ));
     }
+    p2_host::frame_stats::add(p2_host::frame_stats::Stat::WorldBindGroups, groups.len() as u64);
     groups
 }

@@ -10,7 +10,7 @@ impl Simulation {
         for &MovieStatus { movie, width, height, playing } in &job.movie_status {
             self.vm.set_movie_status(movie, width, height, playing);
         }
-        self.vm.set_emitter_reports(std::mem::take(&mut job.emitter_reports));
+        self.sync_emitter_reports(&mut job, &mut frame);
         if job.toggle_fullscreen {
             self.vm.toggle_fullscreen();
         }
@@ -18,7 +18,7 @@ impl Simulation {
             bevy::log::warn!("input: {error}");
         }
         let errors = self.vm.tick_level(job.step);
-        let tick = started.elapsed();
+        self.diagnostics.last_tick = started.elapsed();
         frame.part("vm tick", started);
         if job.vm_profile == VmProfile::TickByClass && self.diagnostics.census_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.diagnostics.census_at = Some(Instant::now());
@@ -109,19 +109,30 @@ impl Simulation {
         let started = Instant::now();
         self.draw_hud(&mut frame, job.canvas);
         frame.part("hud scripts", started);
-        self.vm.set_stat_time(p2_unreal::StatTime::Actor, tick);
+        self.vm.set_stat_time(p2_unreal::StatTime::Actor, self.diagnostics.last_tick);
         self.vm.set_stat_time(p2_unreal::StatTime::Hud, started.elapsed());
         let started = Instant::now();
         self.read_after_hud(&mut frame, &job.watched, &job.sounding, photo);
         self.particles.read_beam_ends(&self.vm, &mut frame.particles, &job.beam_tags);
         frame.part("vm read after hud", started);
+        self.finish_profile(&mut frame);
+        frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };
+        frame.diagnostics.timing = playing.then(|| ReportTiming { first_input: job.first_input, submitted: job.submitted, finished: Instant::now() });
+        frame
+    }
+
+    fn finish_profile(&mut self, frame: &mut VmFrame) {
         frame.diagnostics.profile = self.vm.diagnostics.tick_profile.take().unwrap_or_default();
-        let vm_time = frame.diagnostics.times.iter().filter(|(name, _)| !name.starts_with("after hud: ")).map(|(_, time)| *time).sum();
+        let vm_time = frame.diagnostics.times.iter().filter(|(name, _)| !name.contains(": ")).map(|(_, time)| *time).sum();
         let functions = self.vm.take_function_profile();
         self.trace_frame(&functions);
         self.diagnostics.log_work(&mut self.vm, vm_time, functions);
-        frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };
-        frame
+    }
+
+    fn sync_emitter_reports(&mut self, job: &mut Job, frame: &mut VmFrame) {
+        let report_start = Instant::now();
+        frame.particles.retired_reports = self.vm.replace_emitter_reports(std::mem::take(&mut job.emitter_reports));
+        frame.part("vm tick: emitter reports", report_start);
     }
 
     fn take_audio_commands(&mut self, frame: &mut VmFrame) {

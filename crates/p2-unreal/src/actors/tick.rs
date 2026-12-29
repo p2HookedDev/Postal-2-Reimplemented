@@ -52,15 +52,18 @@ impl<L: LoaderRef> Vm<L> {
         } else if self.player() == Some(actor) {
             self.player_tick(actor, delta)?;
         }
-        self.profile_phase("phase: timer and Tick", phase);
+        self.profile_phase("phase: Tick event", phase);
         let phase = self.profile_start();
         self.tick(actor, delta)?;
         self.profile_phase("phase: state code", phase);
         if self.store.is_deleted(actor) {
             return Ok(());
         }
+        let phase = self.profile_start();
         self.update_timers(actor, delta)?;
-        if self.age(actor, delta)? || self.store.is_deleted(actor) {
+        let expired = self.age(actor, delta)?;
+        self.profile_phase("phase: timers and lifespan", phase);
+        if expired || self.store.is_deleted(actor) {
             return Ok(());
         }
         if self.store.is_a(actor, Kind::Pawn) {

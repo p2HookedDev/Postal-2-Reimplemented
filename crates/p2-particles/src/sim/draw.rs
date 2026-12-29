@@ -4,7 +4,7 @@ use crate::props::{CoordinateSystem, DirectionUsage, DrawStyle, EmitterPropertie
 use crate::props::RotationSource;
 
 impl ParticleEmitter {
-    pub(super) fn to_world(&self, owner: Owner) -> impl Fn(Vector) -> Vector + Copy {
+    pub(super) fn to_world(&self, owner: Owner) -> impl Fn(Vector) -> Vector + Copy + use<> {
         let relative = self.props.coordinate_system == CoordinateSystem::Relative;
         let axes = owner.rotation.axes();
         move |at| if relative { rotate_by(&axes, at) + owner.location } else { at }
@@ -98,7 +98,7 @@ pub(super) fn size_scale(props: &EmitterProperties, time: f32, max_lifetime: f32
     if props.use_regular_size_scale {
         return 1.0 / (time + 1.0);
     }
-    if max_lifetime == 0.0 {
+    if props.size_scale.is_empty() || max_lifetime == 0.0 {
         return 1.0;
     }
     let t = fractional((props.size_scale_repeats + 1.0) * relative_time(time, max_lifetime));

@@ -159,18 +159,31 @@ struct Drawn {
 }
 
 fn render(room: &Room) -> Drawn {
+    render_with_ao(room, None)
+}
+
+fn room_settings(room: &Room, ao: Option<u8>) -> Settings {
+    use p2_host::settings::{MODERN_AO, MODERN_CONTACT_SHADOWS};
+    Settings::read(|query| match query {
+        MODERN_GRAPHICS => "True".to_owned(),
+        MODERN_SHADOW_QUALITY => room.lamp_shadows.to_owned(),
+        MODERN_INDIRECT => "0".to_owned(),
+        MODERN_AO => ao.map_or_else(String::new, |level| level.to_string()),
+        MODERN_CONTACT_SHADOWS if ao.is_some() => "2".to_owned(),
+        MODERN_SHADOW_SOFTNESS => if room.hard { "0" } else { "1" }.to_owned(),
+        _ => String::new(),
+    })
+}
+
+fn render_with_ao(room: &Room, ao: Option<u8>) -> Drawn {
+    use p2_host::frame_stats::{Stat, current};
     let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = (current(Stat::AoViews), current(Stat::AoDispatches));
     let mut app = App::new();
     common::headless_renderer(&mut app);
     app.add_plugins((MeshLightPlugin, LightmappedPlugin, LampsPlugin, WorldPassPlugin, RenderDiagnosticsPlugin));
     app.add_systems(Update, view_ambient);
-    app.insert_resource(Settings::read(|query| match query {
-        MODERN_GRAPHICS => "True".to_owned(),
-        MODERN_SHADOW_QUALITY => room.lamp_shadows.to_owned(),
-        MODERN_INDIRECT => "0".to_owned(),
-        MODERN_SHADOW_SOFTNESS => if room.hard { "0" } else { "1" }.to_owned(),
-        _ => String::new(),
-    }));
+    app.insert_resource(room_settings(room, ao));
     let (shown, model) = room_scene(room);
     app.insert_resource(shown);
     let collision = StaticCollision {
@@ -274,11 +287,25 @@ fn render(room: &Room) -> Drawn {
             break;
         }
     }
+    if let Some(level) = ao {
+        let views = current(Stat::AoViews) - before.0;
+        assert!(views > 0, "the AO pass did not run");
+        assert_eq!(current(Stat::AoDispatches) - before.1, views * if level == 0 { 2 } else { 3 });
+    }
     Drawn { frame: frames.lock().expect("lock").pop().expect("no frame read back") }
 }
 
 fn red(frame: &[u8], x: u32, y: u32) -> u32 {
     u32::from(frame[((y * SIZE + x) * 4) as usize])
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn contact_only_skips_pyramid_and_ao_restores_it() {
+    for level in [0, 2] {
+        let room = blocked_floor("1");
+        render_with_ao(&room, Some(level));
+    }
 }
 
 fn blocked_floor(lamp_shadows: &'static str) -> Room {

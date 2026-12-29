@@ -186,12 +186,12 @@ fn lamp_color(book: Book, lamp: u32) -> vec3<f32> {
     return bitcast<vec3<f32>>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 1u).xyz);
 }
 
-fn lamp_spot_scale(book: Book, lamp: u32) -> f32 {
-    return bitcast<f32>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 2u).w);
+fn lamp_spot_bias(book: Book, lamp: u32) -> f32 {
+    return bitcast<f32>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 3u).x);
 }
 
 fn lamp_spot(book: Book, lamp: u32) -> vec4<f32> {
-    return vec4(bitcast<vec3<f32>>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 2u).xyz), bitcast<f32>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 3u).x));
+    return bitcast<vec4<f32>>(book_quad(book, BOOK_HEADER_QUADS + RECORD_QUADS * lamp + 2u));
 }
 
 fn lamp_source_size(book: Book, lamp: u32) -> f32 {
@@ -215,7 +215,13 @@ fn states_eye(book: Book) -> vec4<f32> {
 
 fn lamp_reaches(book: Book, lamps: u32, lamp: u32, zones: vec2<u32>) -> bool {
     let first = BOOK_HEADER_QUADS + RECORD_QUADS * lamps + ZONE_QUADS * lamp;
-    let words = vec2(book_quad(book, first + zones.x / 128u)[(zones.x / 32u) % 4u], book_quad(book, first + zones.y / 128u)[(zones.y / 32u) % 4u]);
+    let blocks = zones / vec2(128u);
+    let a = book_quad(book, first + blocks.x);
+    var b = a;
+    if blocks.x != blocks.y {
+        b = book_quad(book, first + blocks.y);
+    }
+    let words = vec2(a[(zones.x / 32u) % 4u], b[(zones.y / 32u) % 4u]);
     return any(((words >> (zones % vec2(32u))) & vec2(1u)) != vec2(0u));
 }
 

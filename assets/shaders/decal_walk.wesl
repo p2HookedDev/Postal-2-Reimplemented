@@ -112,7 +112,6 @@ fn cluster_decals(book: Book, ranges: ClusterableObjectIndexRanges) -> DecalList
 fn held_decals(list: DecalList, world: vec3<f32>) -> DecalList {
     var held = list;
 @if(CLUSTERED_DECALS_ARE_USABLE) {
-    var probe = decal_walk(list, world);
     let last = min(list.end, list.first + 128);
     var at = list.first - select(0, (list.first + 1) % 4, list.binned >= 0);
     var decals = vec4(0);
@@ -132,10 +131,13 @@ fn held_decals(list: DecalList, world: vec3<f32>) -> DecalList {
         if at < last {
             decals = round_decals(list, at, last);
         }
-        hold_decal(&held, &probe, inside.x, ats.x, tested.x, local_x);
-        hold_decal(&held, &probe, inside.y, ats.y, tested.y, local_y);
-        hold_decal(&held, &probe, inside.z, ats.z, tested.z, local_z);
-        hold_decal(&held, &probe, inside.w, ats.w, tested.w, local_w);
+        if !any(inside) {
+            continue;
+        }
+        hold_decal(&held, inside.x, ats.x, tested.x);
+        hold_decal(&held, inside.y, ats.y, tested.y);
+        hold_decal(&held, inside.z, ats.z, tested.z);
+        hold_decal(&held, inside.w, ats.w, tested.w);
     }
 }
     return held;
@@ -155,15 +157,17 @@ fn round_decals(list: DecalList, at: i32, last: i32) -> vec4<i32> {
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
-fn hold_decal(held: ptr<function, DecalList>, probe: ptr<function, DecalWalk>, inside: bool, at: i32, decal: i32, local: vec3<f32>) {
+fn hold_decal(held: ptr<function, DecalList>, inside: bool, at: i32, decal: i32) {
     if !inside {
         return;
     }
-    take_decal(probe, decal, local);
     let bit = u32(at - (*held).first);
     let bits = select(vec4(0u), vec4(1u << (bit % 32u)), vec4(bit / 32u) == vec4(0u, 1u, 2u, 3u));
     (*held).hits |= bits;
-    if pool_wanted(*probe, true, true) {
+    if pool_fields(mesh_view_bindings::clustered_decals.decals[decal].tag,
+        i32(mesh_view_bindings::clustered_decals.decals[decal].base_color_texture_index),
+        i32(mesh_view_bindings::clustered_decals.decals[decal].normal_map_texture_index),
+        i32(mesh_view_bindings::clustered_decals.decals[decal].metallic_roughness_texture_index), true, true) {
         (*held).pools |= bits;
     }
 }
@@ -247,12 +251,10 @@ fn outside_box(local: vec3<f32>) -> bool {
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn decal_holds(walk: ptr<function, DecalWalk>, decal: i32, check: bool) -> bool {
     let local = decal_local(decal, (*walk).world_position);
-    var taken = *walk;
-    take_decal(&taken, decal, local);
     if check && outside_box(local) {
         return false;
     }
-    *walk = taken;
+    take_decal(walk, decal, local);
     return true;
 }
 
@@ -381,13 +383,17 @@ fn next_pool_decal(walk: ptr<function, DecalWalk>, list: DecalList, liquids: boo
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn pool_wanted(walk: DecalWalk, liquids: bool, floor_tiles: bool) -> bool {
-    let tag = walk.tag;
+    return pool_fields(walk.tag, walk.base_color_texture_index, walk.normal_map_texture_index, walk.metallic_roughness_texture_index, liquids, floor_tiles);
+}
+
+@if(CLUSTERED_DECALS_ARE_USABLE)
+fn pool_fields(tag: u32, base_index: i32, normal_index: i32, rough_index: i32, liquids: bool, floor_tiles: bool) -> bool {
     if (tag & (PROJECTOR | 0x7u)) == (PROJECTOR | FB_LIQUID) {
         return liquids && (tag & PUKE_SPLAT) == 0u && ((tag & POOL_WALL_TILE) != 0u || floor_tiles)
-            && walk.metallic_roughness_texture_index >= 0;
+            && rough_index >= 0;
     }
-    if (tag & PROJECTOR) != 0u && walk.base_color_texture_index < 0 {
+    if (tag & PROJECTOR) != 0u && base_index < 0 {
         return liquids && floor_tiles;
     }
-    return walk.normal_map_texture_index >= 0;
+    return normal_index >= 0;
 }

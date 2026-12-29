@@ -495,7 +495,7 @@ pub(crate) mod tests {
         for name in ["Location", "Acceleration"] {
             package.property(actor, name, PropertyType::Struct(vector), 0);
         }
-        for name in ["TimerCounter", "MoveTimer", "OldZ"] {
+        for name in ["TimerCounter", "MoveTimer", "OldZ", "LastRenderTime", "TimeSeconds"] {
             package.property(actor, name, PropertyType::Float, 0);
         }
         package.array_property(actor, "Skins", PropertyType::Object, 0);
@@ -512,6 +512,21 @@ pub(crate) mod tests {
     fn stamps(vm: &Vm<Arc<Loader>>, object: ObjectId) -> (u64, u64) {
         let object = vm.store.object(object);
         (object.written(), object.drawn())
+    }
+
+    #[test]
+    fn render_feedback_is_readable_without_invalidating_actor_caches() {
+        let (mut vm, actor) = actor_vm("render-feedback-stamp");
+        let level = vm.new_object(vm.store.object(actor).class.unwrap(), None);
+        vm.level = Some(level);
+        assert!(vm.store.set(level, classes::LevelInfo::TimeSeconds, Value::Float(3.25)));
+        vm.store.next_stamp();
+        let before = stamps(&vm, actor);
+        vm.mark_rendered(actor).unwrap();
+        assert_eq!(vm.store.read_or(actor, classes::Actor::LastRenderTime, 0.0), 3.25);
+        assert_eq!(stamps(&vm, actor), before);
+        assert!(vm.store.set(actor, classes::Actor::LastRenderTime, Value::Float(0.0)));
+        assert!(stamps(&vm, actor).0 > before.0);
     }
 
     #[test]

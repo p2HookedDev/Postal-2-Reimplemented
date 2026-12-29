@@ -331,7 +331,7 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::NoNormalMap => unmark_normal_map(descriptor),
             Mark::BothSides => cast_both_sides(descriptor, mesh_key),
             Mark::SeeThrough => push_fragment_def(descriptor, is_alpha_blend(mesh_key), ShaderDef::SeeThrough),
-            Mark::PoolMirror => push_fragment_def(descriptor, pool_mirror(mesh_key, key), ShaderDef::PoolMirror),
+            Mark::PoolMirror => push_fragment_def(descriptor, pool_mirror(mesh_key, key) && is_main(descriptor), ShaderDef::PoolMirror),
             Mark::GlassMirror => mark_glass_mirror(descriptor, mesh_key, key),
             Mark::EarlyDepth => test_depth_early(descriptor, mesh_key, key),
             Mark::ScreenSun(prepassed) => mark_over_screen(descriptor, mesh_key, key, prepassed, ShaderDef::ScreenSun),
@@ -517,6 +517,10 @@ mod tests {
         ] {
             assert!(!marked(blend, world));
         }
+        let mut normals = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..Default::default() };
+        normals.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+        apply_marks(&mut normals, MeshPipelineKey::BLEND_OPAQUE, world, &[Mark::PoolMirror]);
+        assert!(!fragment_has(&normals, ShaderDef::PoolMirror));
         let mut depth_only = RenderPipelineDescriptor::default();
         apply_marks(&mut depth_only, MeshPipelineKey::BLEND_OPAQUE, world, &[Mark::PoolMirror]);
         assert!(depth_only.fragment.is_none());

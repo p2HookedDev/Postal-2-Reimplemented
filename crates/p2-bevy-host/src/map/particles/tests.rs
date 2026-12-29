@@ -115,6 +115,7 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         parent,
         draws,
         objects: Vec::new(),
+        cached_live: None,
         bounds: None,
         zone_box: None,
         overlay: None,
@@ -169,6 +170,107 @@ fn sprite_emitter_app() -> bevy::app::App {
 fn step_frame(app: &mut bevy::app::App) {
     app.world_mut().resource_mut::<Play>().world_mut().expect("a world").present_step(1.0 / 120.0);
     app.update();
+}
+
+#[test]
+fn trail_indices_follow_append_removal_and_object_reuse() {
+    let make = |id| {
+        let mut actor = particle_actor(ObjectId::from_index(id), Entity::PLACEHOLDER, Emitter::new(Default::default(), vec![], 1), vec![]);
+        actor.objects.push(ObjectId::from_index(id + 10));
+        actor.liquid = Some(LiquidRole::Trail);
+        actor
+    };
+    let mut pool = Particles::default();
+    pool.actors.push(make(1));
+    pool.index_particle_emitters(0);
+    pool.actors.push(make(2));
+    pool.index_particle_emitters(1);
+    pool.actors.remove(0);
+    pool.index_particle_emitters(0);
+    assert!(!pool.actor_slots.contains_key(&ObjectId::from_index(1)));
+    assert!(pool.particle_emitter(ObjectId::from_index(11)).is_none());
+    assert_eq!(pool.particle_emitter(ObjectId::from_index(12)).unwrap().0.actor, ObjectId::from_index(2));
+    pool.actors.push(make(1));
+    pool.index_particle_emitters(1);
+    assert_eq!(pool.actor_slots[&ObjectId::from_index(1)], 1);
+    assert_eq!(pool.particle_emitters[&ObjectId::from_index(11)], (1, 0));
+}
+
+#[test]
+fn undrawn_trail_activity_separates_timeout_from_kill() {
+    let mut app = sprite_emitter_app();
+    let mut pool = app.world_mut().resource_mut::<Particles>();
+    let actor = &mut pool.actors[0];
+    actor.liquid = Some(LiquidRole::Trail);
+    actor.drawn = false;
+    assert_eq!(pool.trail_activity().empty, 1);
+    let simulation = &mut pool.actors[0].simulation;
+    let mut props = simulation.emitters()[0].props().clone();
+    props.seconds_before_inactive = 0.0;
+    simulation.set_properties(0, props.clone());
+    simulation.spawn_one(0, Vector::ZERO);
+    assert_eq!(pool.trail_activity().no_timeout, 1);
+    props.seconds_before_inactive = 1.0;
+    pool.actors[0].simulation.set_properties(0, props);
+    assert_eq!(pool.trail_activity().counting_down, 1);
+    pool.actors[0].simulation.kill();
+    assert_eq!(pool.trail_activity().draining, 1);
+    pool.actors[0].drawn = true;
+    assert_eq!(pool.trail_activity().draining, 0);
+}
+
+#[test]
+fn deleted_trail_releases_its_parent_reports_and_indices() {
+    let mut app = sprite_emitter_app();
+    let (id, parent) = {
+        let mut particles = app.world_mut().resource_mut::<Particles>();
+        let actor = &mut particles.actors[0];
+        actor.liquid = Some(LiquidRole::Trail);
+        actor.objects.push(ObjectId::from_index(20));
+        let pair = (actor.actor, actor.parent);
+        particles.index_particle_emitters(0);
+        pair
+    };
+    step_frame(&mut app);
+    let mut gone = crate::play::ActorSnapshot::kept_at([0.0; 3], None);
+    gone.gone = true;
+    let mut world = PlayWorld::with_actors([(id, gone)]);
+    world.watch(id);
+    app.world_mut().resource_mut::<Play>().set(Some(world));
+    step_frame(&mut app);
+    let pool = app.world().resource::<Particles>();
+    assert_eq!(pool.trail_activity(), TrailActivity::default());
+    assert!(pool.actors.is_empty() && pool.actor_slots.is_empty() && pool.particle_emitters.is_empty());
+    assert!(app.world().get_entity(parent).is_err());
+    let world = app.world().resource::<Play>().world().unwrap();
+    assert!(world.emitter_reports.is_empty() && !world.watched().any(|actor| actor == id));
+}
+
+#[test]
+fn replacing_a_pending_report_reuses_storage_and_drops_stale_emitters() {
+    let mut app = sprite_emitter_app();
+    let first = ObjectId::from_index(20);
+    let next = ObjectId::from_index(21);
+    app.world_mut().resource_mut::<Particles>().actors[0].objects.push(first);
+    step_frame(&mut app);
+    let storage = {
+        let play = app.world().resource::<Play>();
+        let reports = &play.world().unwrap().emitter_reports;
+        assert_eq!(reports[0].emitters[0].emitter, first);
+        reports[0].emitters.as_ptr()
+    };
+    app.world_mut().resource_mut::<Particles>().actors[0].objects[0] = next;
+    step_frame(&mut app);
+    {
+        let play = app.world().resource::<Play>();
+        let reports = &play.world().unwrap().emitter_reports;
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].emitters.as_ptr(), storage);
+        assert_eq!(reports[0].emitters[0].emitter, next);
+    }
+    app.world_mut().resource_mut::<Particles>().actors.clear();
+    step_frame(&mut app);
+    assert!(app.world().resource::<Play>().world().unwrap().emitter_reports.is_empty());
 }
 
 #[test]
@@ -261,4 +363,74 @@ fn an_explosion_pushes_by_its_own_reach_and_a_hits_effect_by_its_class() {
     for quiet in ["Transient.BulletTracer453", "Transient.xMuzzleFlashEmitter9", "Gayfish.Emitter3", "Transient.BloodTrail65"] {
         assert_eq!(blast_of(quiet, None, at), None, "{quiet}");
     }
+}
+
+#[test]
+#[ignore = "CPU throughput probe"]
+fn dormant_trail_throughput() {
+    trail_probe(0.1);
+}
+
+#[test]
+#[ignore = "CPU throughput probe"]
+fn active_trail_throughput() {
+    trail_probe(0.0);
+}
+
+fn trail_probe(timeout: f32) {
+    use p2_particles::{EmitterProperties, EmitterSettings, Range};
+    let mut app = sprite_emitter_app();
+    let mut actors = Vec::new();
+    let mut snapshots = Vec::new();
+    for i in 1..=1000 {
+        let id = ObjectId::from_index(i);
+        snapshots.push((id, crate::play::ActorSnapshot::kept_at([0.0; 3], None)));
+        let parent = app.world_mut().spawn((Transform::default(), ZoneCulled { zones: Vec::new(), min: [0.0; 3], max: [0.0; 3], only_from: None }, Visibility::Hidden)).id();
+        let props = EmitterProperties { max_particles: 17, lifetime_range: Range::new(100.0, 100.0), seconds_before_inactive: timeout, ..Default::default() };
+        let mut simulation = Emitter::new(EmitterSettings::default(), vec![props], i);
+        for _ in 0..17 {
+            simulation.spawn_one(0, Vector::ZERO);
+        }
+        let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new(), texture: None };
+        let mut actor = particle_actor(id, parent, simulation, vec![draw]);
+        actor.objects.push(id);
+        actor.liquid = Some(LiquidRole::Trail);
+        actors.push(actor);
+    }
+    app.world_mut().resource_mut::<Play>().set(Some(PlayWorld::with_actors(snapshots)));
+    app.world_mut().resource_mut::<Particles>().actors = actors;
+    for _ in 0..25 {
+        step_frame(&mut app);
+    }
+    let mut samples = [0; 101];
+    for sample in &mut samples {
+        let start = std::time::Instant::now();
+        step_frame(&mut app);
+        *sample = start.elapsed().as_micros();
+    }
+    let held = app.world().resource::<Particles>();
+    assert_eq!(held.particle_counts(), (1000, 17000));
+    assert!(held.actors.iter().all(|actor| !actor.drawn && actor.simulation.emitters()[0].inactive_for() > 0.1));
+    samples.sort_unstable();
+    eprintln!("1000 trails timeout={timeout} median={} us p95={} us", samples[50], samples[95]);
+}
+
+#[test]
+fn hidden_slots_clear_once_and_refill_on_reentry() {
+    let mut app = sprite_emitter_app();
+    step_frame(&mut app);
+    let pool = app.world().resource::<Particles>();
+    let actor = &pool.actors[0];
+    let mut slot = DrawnActor::default();
+    let fill = |slot: &mut DrawnActor, seen| fill_draw_buffers(actor, slot, seen, p2_particles::View::default());
+    fill(&mut slot, true);
+    let count = slot.emitters[0].sprites.len();
+    assert!(count > 0);
+    for _ in 0..2 {
+        fill(&mut slot, false);
+        assert!(slot.emitters[0].sprites.is_empty());
+        assert!(slot.mesh_reach.is_none());
+    }
+    fill(&mut slot, true);
+    assert_eq!(slot.emitters[0].sprites.len(), count);
 }

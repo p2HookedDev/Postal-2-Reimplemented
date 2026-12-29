@@ -174,15 +174,19 @@ impl<K, G> Default for ViewBindGroups<K, G> {
 impl<K: PartialEq, G> ViewBindGroups<K, G> {
     pub(crate) fn get_or_make(&mut self, view: Entity, key: K, make: impl FnOnce() -> G) -> &G {
         let held = |slot: &Option<(K, G)>, key: &K| slot.as_ref().is_some_and(|(cached, _)| cached == key);
+        use p2_host::frame_stats::{Stat, add};
+        // Camera entities can disappear on travel, so bound the views that retain GPU handles.
+        if self.0.len() >= 32 && !self.0.contains_key(&view) {
+            self.0.clear();
+        }
         let slots = self.0.entry(view).or_default();
-        if held(&slots[0], &key) {
-            slots[1] = None;
-        } else {
+        if !held(&slots[0], &key) {
             slots.swap(0, 1);
             if !held(&slots[0], &key) {
                 slots[0] = None;
             }
         }
+        add(if slots[0].is_some() { Stat::ScreenHits } else { Stat::ScreenMisses }, 1);
         &slots[0].get_or_insert_with(|| (key, make())).1
     }
 }
@@ -283,6 +287,23 @@ mod tests {
     use super::*;
     use bevy::ecs::change_detection::DetectChanges;
     use bevy::ecs::world::World;
+
+    #[test]
+    fn bindings_survive_repeated_targets_and_stay_scoped_to_the_view() {
+        let mut world = World::new();
+        let a = world.spawn_empty().id();
+        let b = world.spawn_empty().id();
+        let mut groups = ViewBindGroups::default();
+        let mut builds = 0;
+        for (view, key, expected) in [(a, 1, 1), (a, 2, 2), (a, 2, 2), (a, 1, 1), (b, 1, 3), (a, 3, 4), (a, 2, 5)] {
+            let built = groups.get_or_make(view, key, || { builds += 1; builds });
+            assert_eq!(*built, expected);
+        }
+        for _ in 0..64 {
+            groups.get_or_make(world.spawn_empty().id(), 1, || 0);
+        }
+        assert!(groups.0.len() <= 32);
+    }
 
     #[test]
     fn half_size_covers_odd_sides() {

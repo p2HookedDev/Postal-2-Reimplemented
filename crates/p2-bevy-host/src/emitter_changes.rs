@@ -26,13 +26,13 @@ impl EmitterValues {
                 continue;
             }
             for emitter in vm.store.objects_of(actor, classes::Emitter::Emitters).flatten() {
-                let values = vm.property_block(emitter);
                 match self.values.get_mut(&emitter) {
                     Some(seen) => {
                         seen.call = call;
                         if vm.store.object(emitter).written() <= seen.read_at {
                             continue;
                         }
+                        let values = vm.property_block(emitter);
                         seen.read_at = mark;
                         if seen.values != *values {
                             changed.push((emitter, emitter_look(vm, emitter)));
@@ -41,7 +41,7 @@ impl EmitterValues {
                     }
                     None => {
                         changed.push((emitter, emitter_look(vm, emitter)));
-                        self.values.insert(emitter, Seen { call, read_at: mark, values: values.clone() });
+                        self.values.insert(emitter, Seen { call, read_at: mark, values: vm.property_block(emitter).clone() });
                     }
                 }
             }

@@ -41,7 +41,7 @@ use crate::lighting::glow_lights::GlowLights;
 use crate::lighting::lamps::{LampReadsBound, LampReads, follow_lamp_reads};
 use crate::world::level_collision::LevelCollision;
 use crate::effects::particle_draw::light::{ActorLight, ParticleLights};
-use crate::effects::particle_draw::sprites::{grid_capacity, sprite_grid, upload_records};
+use crate::effects::particle_draw::sprites::{grid_capacity, sprite_grid, reserve_records};
 use crate::effects::particle_draw::{ParticleDrawSystems, draw_particles};
 use crate::effects::particle_frame::{DrawnActor, DrawnParticles, Liquid, LiquidRole, Pour};
 use crate::effects::particle_material::PARTICLE_LAMPS;
@@ -73,6 +73,14 @@ const CHUNK_SECONDS: f32 = 12.0;
 const CHUNK_SHAPES: f32 = 4.0;
 const CHUNK_COLORS: [Vec3; 4] = [Vec3::new(0.86, 0.8, 0.6), Vec3::new(0.9, 0.58, 0.25), Vec3::new(0.55, 0.38, 0.2), Vec3::new(0.62, 0.64, 0.3)];
 
+impl crate::gpu::records::RecordSource for AirLiquids {
+    const BUFFER: Handle<ShaderBuffer> = AIR_DROPS;
+
+    fn bytes(&self) -> &[u8] {
+        if self.beads.len() <= 1 { &[] } else { bytemuck::cast_slice(&self.beads) }
+    }
+}
+
 pub(crate) struct AirLiquidsPlugin;
 
 impl Plugin for AirLiquidsPlugin {
@@ -82,7 +90,8 @@ impl Plugin for AirLiquidsPlugin {
         }
         add_libraries(app);
         add_shaders(app, [RIBBON_FILE, DROPS_FILE]);
-        let drops = ShaderBuffer::new(vec![[0u32; DROP_WORDS]], RenderAssetUsages::RENDER_WORLD);
+        crate::gpu::records::install_record_stream::<AirLiquids>(app);
+        let drops = ShaderBuffer::with_size(size_of::<[u32; DROP_WORDS]>() as u64, RenderAssetUsages::RENDER_WORLD);
         if let Err(error) = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(AIR_DROPS.id(), drops) {
             bevy::log::error!("liquid drop buffer: {error}");
         }
@@ -373,6 +382,7 @@ fn fly_liquids(
     let air = &mut *air;
     let Some(drawn) = inputs.drawn.as_deref().filter(|_| level > 0 && inputs.facts.in_play) else {
         air.drops.list.clear();
+        air.beads.clear();
         air.drips = Drips::default();
         show_mesh(&mut assets, &mut commands, AirPass::Ribbon, AirMesh::default());
         show_drops(&mut assets, &mut commands, &mut [[0; DROP_WORDS]]);
@@ -556,10 +566,10 @@ fn show_mesh(assets: &mut AirAssets, commands: &mut Commands, pass: AirPass, mes
         return;
     };
     let Some(built) = built else {
-        *visibility = Visibility::Hidden;
+        visibility.set_if_neq(Visibility::Hidden);
         return;
     };
-    *visibility = Visibility::Inherited;
+    visibility.set_if_neq(Visibility::Inherited);
     if let Err(error) = assets.meshes.insert(shown.0.id(), built) {
         bevy::log::error!("liquid mesh: {error}");
     }
@@ -580,7 +590,7 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
         return;
     };
     header[3] = (count as f32).to_bits();
-    upload_records(&mut assets.buffers, &AIR_DROPS, records);
+    reserve_records(&mut assets.buffers, &AIR_DROPS, records);
     let place = Transform::from_translation((min + max) / 2.0);
     let Some((mut visibility, shown, material, mut transform, _)) = found else {
         let material = air_material(&mut assets.materials, &assets.textures, AirPass::Drops);

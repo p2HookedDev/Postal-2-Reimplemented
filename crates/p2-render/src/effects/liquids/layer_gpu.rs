@@ -175,6 +175,39 @@ where
     sent.extend_from_slice(now);
 }
 
+fn source_span(sent: &[LayerSource], now: &[LayerSource]) -> std::ops::Range<usize> {
+    let first = sent.iter().zip(now).take_while(|(a, b)| a == b).count();
+    let mut end = now.len();
+    if sent.len() == end {
+        while end > first && sent[end - 1] == now[end - 1] {
+            end -= 1;
+        }
+    }
+    first..end
+}
+
+fn fill_sources(device: &RenderDevice, queue: &RenderQueue, gpu: &mut Buffer, sent: &mut Vec<LayerSource>, now: &[LayerSource]) {
+    let size = size_of_val(now) as u64;
+    let span = if size > gpu.size() {
+        *gpu = buffer(device, SOURCES_LABEL, size.next_power_of_two(), BufferUsages::STORAGE);
+        0..now.len()
+    } else {
+        source_span(sent, now)
+    };
+    sent.truncate(now.len());
+    if !span.is_empty() {
+        let offset = (span.start * size_of::<LayerSource>()) as u64;
+        p2_host::frame_stats::add(p2_host::frame_stats::Stat::LiquidSourceBytes, size_of_val(&now[span.clone()]) as u64);
+        queue.write_buffer(gpu, offset, bytemuck::cast_slice(&now[span.clone()]));
+        if now.len() > sent.len() {
+            sent.truncate(span.start);
+            sent.extend_from_slice(&now[span]);
+        } else {
+            sent[span.clone()].copy_from_slice(&now[span]);
+        }
+    }
+}
+
 fn settled(frame: &LayerFrame, sent: &Sent) -> bool {
     frame.steps == 0
         && frame.cleared.is_empty()
@@ -242,7 +275,7 @@ fn step_layer(
     queue.write_buffer(&buffers.step, 0, &shader_bytes(&step));
     fill(&device, &queue, &mut buffers.slots, SLOTS_LABEL, &mut buffers.sent.slots, &frame.slots);
     fill(&device, &queue, &mut buffers.active, ACTIVE_LABEL, &mut buffers.sent.active, &frame.active);
-    fill(&device, &queue, &mut buffers.sources, SOURCES_LABEL, &mut buffers.sent.sources, &frame.sources);
+    fill_sources(&device, &queue, &mut buffers.sources, &mut buffers.sent.sources, &frame.sources);
     fill(&device, &queue, &mut buffers.kicks, KICKS_LABEL, &mut buffers.sent.kicks, &frame.kicks);
     let ready = pipelines.entries.and_then(|entries| {
         let [hold, pipes, level, publish, kick, emit] = entries.map(|id| cache.get_compute_pipeline(id));
@@ -318,6 +351,20 @@ fn step_layer(
 mod tests {
     use crate::effects::liquids::layer::{EMIT_FROM, EMIT_WORDS, MOST_EMITS};
     use crate::gpu::shaders::shader_const;
+
+    #[test]
+    fn source_writes_match_shader_layout_and_keep_unchanged_ends() {
+        use super::{LayerSource, shader_bytes, source_span};
+        let a = LayerSource { x: 1.0, y: 2.0, radius: 3.0, amount: 4.0, kind: 5.0, adds: 6, seed: 7, z: 8.0, grade_x: 9.0, grade_y: 10.0 };
+        let b = LayerSource::default();
+        let old = [a, b, a];
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&old), shader_bytes(&old[..]));
+        assert_eq!(source_span(&old, &[a, a, a]), 1..2);
+        assert!(source_span(&old, &old).is_empty());
+        assert_eq!(source_span(&old[..1], &old), 1..3);
+        assert!(source_span(&old, &old[..1]).is_empty());
+        assert_eq!(source_span(&old, &[b, a]), 0..2);
+    }
 
     #[test]
     fn the_shader_knows_the_emit_ring() {

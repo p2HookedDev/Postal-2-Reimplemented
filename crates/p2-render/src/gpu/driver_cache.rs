@@ -19,16 +19,47 @@ const SAVE_GAP: Duration = Duration::from_secs(20);
 struct DriverCache {
     cache: wgpu::PipelineCache,
     path: PathBuf,
-    built: bool,
-    saved: Option<Instant>,
+    writes: CacheWrites,
+}
+
+#[derive(Default)]
+struct CacheWrites {
+    dirty: bool,
+    known: usize,
+    attempted: Option<Instant>,
+    worker: Option<std::thread::JoinHandle<io::Result<()>>>,
+}
+
+impl CacheWrites {
+    fn finish(&mut self) {
+        if let Some(worker) = self.worker.take()
+            && let Err(error) = worker.join().unwrap_or_else(|_| Err(io::Error::other("cache writer panicked")))
+        {
+            bevy::log::warn!("pipeline cache: {error}");
+            self.dirty = true;
+        }
+    }
+
+    fn due(&mut self, now: Instant, count: usize, compiling: bool) -> bool {
+        if self.worker.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            self.finish();
+        }
+        // A pipeline can finish between two polls, including within a single frame.
+        self.dirty |= compiling || self.known != count;
+        self.known = count;
+        if !self.dirty || compiling || self.worker.is_some() || self.attempted.is_some_and(|at| now.duration_since(at) < SAVE_GAP) {
+            return false;
+        }
+        self.attempted = Some(now);
+        true
+    }
 }
 
 impl Drop for DriverCache {
     fn drop(&mut self) {
-        if self.built
-            && let Some(data) = self.cache.get_data()
-        {
-            let _ = write(&self.path, &data);
+        self.writes.finish();
+        if self.writes.dirty && let Err(error) = store_driver_bytes(&self.cache, &self.path) {
+            bevy::log::warn!("pipeline cache: {error}");
         }
     }
 }
@@ -40,10 +71,11 @@ impl Plugin for DriverCachePlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app.add_systems(RenderStartup, open_driver_cache).add_systems(Render, save_driver_cache.in_set(RenderSystems::Cleanup));
+        render_app.add_systems(RenderStartup, open_driver_cache).add_systems(Render, save_driver_cache.in_set(RenderSystems::Cleanup).after(super::compiling::count_compiling));
     }
 }
 
+#[cfg(test)]
 fn sealed(data: &[u8]) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
     bytes.extend(checksum(data).to_le_bytes());
@@ -65,43 +97,101 @@ fn open_driver_cache(mut commands: Commands, device: Res<RenderDevice>, adapter:
         return;
     };
     let path = folder.join("pipeline-cache").join(format!("{key}.bin"));
-    let bytes = std::fs::read(&path).unwrap_or_default();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            bevy::log::warn!("pipeline cache: read failed: {error}");
+            Vec::new()
+        }
+    };
     let descriptor = wgpu::PipelineCacheDescriptor { label: Some("driver pipeline cache"), data: unsealed(&bytes), fallback: true };
+    if let Some(data) = descriptor.data {
+        bevy::log::info!("pipeline cache: submitting {} KiB to the driver", data.len() / 1024);
+    } else if !bytes.is_empty() {
+        bevy::log::warn!("pipeline cache: ignoring incomplete or damaged data");
+    }
     // SAFETY: only bytes `get_data` wrote for this adapter's key, checksum intact; wgpu also checks the header.
     let cache = unsafe { device.wgpu_device().create_pipeline_cache(&descriptor) };
     pipelines.set_driver_cache(cache.clone());
-    commands.insert_resource(DriverCache { cache, path, built: false, saved: None });
+    commands.insert_resource(DriverCache { cache, path, writes: CacheWrites::default() });
 }
 
-fn save_driver_cache(compiling: Res<CompilingPipelines>, driver: Option<ResMut<DriverCache>>) {
-    let Some(mut driver) = driver else {
-        return;
-    };
-    if compiling.count() > 0 {
-        driver.built = true;
+fn save_driver_cache(compiling: Res<CompilingPipelines>, pipelines: Res<PipelineCache>, driver: Option<ResMut<DriverCache>>) {
+    let Some(mut driver) = driver else { return };
+    if !driver.writes.due(Instant::now(), pipelines.pipelines().count(), compiling.count() > 0) {
         return;
     }
-    if !driver.built || driver.saved.is_some_and(|saved| saved.elapsed() < SAVE_GAP) {
-        return;
-    }
-    driver.built = false;
-    driver.saved = Some(Instant::now());
     let (cache, path) = (driver.cache.clone(), driver.path.clone());
-    std::thread::spawn(move || cache.get_data().map(|data| write(&path, &data)));
+    match std::thread::Builder::new().name("pipeline cache save".into()).spawn(move || store_driver_bytes(&cache, &path)) {
+        Ok(worker) => {
+            driver.writes.dirty = false;
+            driver.writes.worker = Some(worker);
+        }
+        Err(error) => bevy::log::warn!("pipeline cache: could not start writer: {error}"),
+    }
 }
 
-fn write(path: &Path, data: &[u8]) -> io::Result<()> {
+fn store_driver_bytes(cache: &wgpu::PipelineCache, path: &Path) -> io::Result<()> {
+    let data = cache.get_data().ok_or_else(|| io::Error::other("no driver cache data available"))?;
+    write_cache_file(path, &data)?;
+    bevy::log::info!("pipeline cache: saved {} KiB", data.len() / 1024);
+    Ok(())
+}
+
+fn write_cache_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     let partial = path.with_extension(format!("{}.partial", std::process::id()));
-    std::fs::write(&partial, sealed(data))?;
+    {
+        let mut file = std::fs::File::create(&partial)?;
+        file.write_all(MAGIC)?;
+        file.write_all(&checksum(data).to_le_bytes())?;
+        file.write_all(data)?;
+    }
     std::fs::rename(partial, path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_worker_saves_same_frame_completions_and_retries_failed_writes() {
+        let mut writes = CacheWrites::default();
+        let now = Instant::now();
+        assert!(!writes.due(now, 0, false));
+        assert!(writes.due(now, 5, false));
+        writes.dirty = false;
+        let (send, receive) = std::sync::mpsc::channel();
+        writes.worker = Some(std::thread::spawn(move || {
+            receive.recv().unwrap();
+            Err(io::Error::other("synthetic write failure"))
+        }));
+        let later = now + SAVE_GAP;
+        assert!(!writes.due(later, 6, false));
+        assert!(writes.dirty);
+        send.send(()).unwrap();
+        writes.dirty = false;
+        writes.finish();
+        assert!(writes.dirty);
+        assert!(writes.due(later, 6, false));
+        writes.dirty = false;
+        assert!(!writes.due(later, 7, false));
+        assert!(!writes.due(later + SAVE_GAP, 7, true));
+        assert!(writes.due(later + SAVE_GAP, 7, false));
+    }
+
+    #[test]
+    fn cache_file_can_be_replaced_without_leaving_an_old_tail() {
+        let path = std::env::temp_dir().join(format!("p2-pipeline-test-{}.bin", std::process::id()));
+        write_cache_file(&path, &[2; 700]).unwrap();
+        write_cache_file(&path, &[4; 17]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), sealed(&[4; 17]));
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn only_intact_framed_bytes_come_back() {

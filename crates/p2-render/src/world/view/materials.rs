@@ -216,6 +216,7 @@ pub(super) fn warm_pickups(
     mut proxies: bevy::ecs::system::Local<crate::gpu::compiling::LoadProxies>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<MeshLitMaterial>>,
+    mut standard: ResMut<Assets<StandardMaterial>>,
 ) {
     use bevy::camera::visibility::VisibilityRange;
     use crate::lighting::actor_light::ATTRIBUTE_ZONE_TINT;
@@ -223,7 +224,7 @@ pub(super) fn warm_pickups(
         return;
     }
     let section = SectionView::textured(Handle::default(), None);
-    for (alpha_mode, colored, glow) in [(AlphaMode::Opaque, true, false), (AlphaMode::Mask(0.5), false, false), (AlphaMode::Mask(0.5), true, true)] {
+    for (alpha_mode, colored, glow) in [(AlphaMode::Opaque, false, false), (AlphaMode::Premultiplied, false, false), (AlphaMode::Opaque, true, false), (AlphaMode::Mask(0.5), false, false), (AlphaMode::Mask(0.5), true, true)] {
         let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]]);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]]);
@@ -233,6 +234,15 @@ pub(super) fn warm_pickups(
         }
         if glow {
             mesh.insert_attribute(ATTRIBUTE_ZONE_TINT, vec![[0.0f32; 4]]);
+        }
+        if alpha_mode == AlphaMode::Premultiplied && !colored {
+            for double_sided in [false, true] {
+                let mut effect = StandardMaterial { alpha_mode, unlit: true, double_sided, ..Default::default() };
+                if double_sided {
+                    effect.cull_mode = None;
+                }
+                proxies.add(&mut commands, &mut meshes, mesh.clone(), standard.add(effect));
+            }
         }
         let base = StandardMaterial { alpha_mode, ..section_standard(&section, SceneLights::Ignored) };
         let material = materials.add(MeshLitMaterial { base: section.layers.lit(base), extension: DynamicLit::new(&section.layers) });
@@ -308,4 +318,39 @@ pub(super) fn scene_section_material(
     stores.actors.animated.watch(&material, section, Some(texture.id()));
     cache.insert(key, material.clone());
     material
+}
+
+#[cfg(test)]
+mod warm_tests {
+    use super::*;
+    use crate::gpu::compiling::LoadHold;
+
+    #[test]
+    fn plain_effect_proxies_are_unique_and_removed_on_reveal() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<Assets<MeshLitMaterial>>().init_resource::<Assets<StandardMaterial>>()
+            .insert_resource(LoadHold(true)).add_systems(Update, warm_pickups);
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let mut standard = world.query::<&MeshMaterial3d<StandardMaterial>>();
+        assert_eq!(standard.iter(world).count(), 2);
+        let mut query = world.query::<(&Mesh3d, &MeshMaterial3d<MeshLitMaterial>)>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<MeshLitMaterial>>();
+        let mut plain = Vec::new();
+        for (mesh, material) in query.iter(world) {
+            let mesh = meshes.get(&mesh.0).unwrap();
+            assert_eq!(mesh.count_vertices(), 1);
+            if mesh.attributes().count() == 3 {
+                plain.push(materials.get(&material.0).unwrap().base.alpha_mode);
+            }
+        }
+        assert_eq!(plain.len(), 3);
+        assert!(plain.contains(&AlphaMode::Opaque) && plain.contains(&AlphaMode::Premultiplied));
+        world.resource_mut::<LoadHold>().0 = false;
+        app.update();
+        assert_eq!(query.iter(app.world()).count(), 0);
+        assert_eq!(standard.iter(app.world()).count(), 0);
+    }
 }

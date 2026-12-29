@@ -16,6 +16,7 @@ fn pour(p: &ParticleActor) -> Option<Pour> {
 }
 
 pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: bool, view: p2_particles::View) {
+    let was_seen = slot.seen;
     slot.parent = p.parent;
     (slot.seen, slot.drawn, slot.overlay, slot.puddle_seed) = (seen, p.drawn, p.overlay, p.puddle_seed);
     slot.place = p.turn.place;
@@ -27,6 +28,20 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: 
         pour: matches!(role, LiquidRole::Stream | LiquidRole::Drip).then(|| pour(p)).flatten(),
     });
     slot.emitters.resize_with(p.draws.len(), Default::default);
+    if !seen {
+        if was_seen {
+            for emitter in &mut slot.emitters {
+                emitter.sprites.clear();
+                emitter.strip.clear();
+                emitter.meshes.clear();
+                emitter.beams.clear();
+                emitter.sparks.clear();
+                emitter.shape = EmitterShape::default();
+            }
+        }
+        slot.mesh_reach = None;
+        return;
+    }
     for (index, draw) in p.draws.iter().enumerate() {
         let DrawnEmitter { sprites, strip, beams, sparks, meshes, shape } = &mut slot.emitters[index];
         let emitter = p.simulation.emitters().get(index);
@@ -37,11 +52,6 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: 
         strip.clear();
         sprites.clear();
         meshes.clear();
-        if !seen {
-            beams.clear();
-            sparks.clear();
-            continue;
-        }
         match emitter.map(|e| e.props().kind) {
             Some(EmitterKind::Strip) => p.simulation.strip_into(index, strip),
             Some(EmitterKind::Mesh | EmitterKind::Beam | EmitterKind::Spark) | None => {}

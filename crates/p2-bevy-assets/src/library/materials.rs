@@ -392,6 +392,10 @@ impl Game {
         if let Some(parsed) = self.textures.get(&(id, export)) {
             return Some(Arc::clone(parsed));
         }
+        if let Some(parsed) = self.resident.get(&(id, export)) {
+            Arc::make_mut(&mut self.textures).insert((id, export), Arc::clone(parsed));
+            return Some(Arc::clone(parsed));
+        }
         let texture = self.with_objects(id, |objects, source| read_texture(objects, source, export).ok())?;
         let palette = match texture.palette {
             Some(reference) => {
@@ -402,7 +406,7 @@ impl Game {
             None => None,
         };
         let parsed = Arc::new(ParsedTexture { texture, palette });
-        self.textures.insert((id, export), Arc::clone(&parsed));
+        Arc::make_mut(&mut self.textures).insert((id, export), Arc::clone(&parsed));
         Some(parsed)
     }
 

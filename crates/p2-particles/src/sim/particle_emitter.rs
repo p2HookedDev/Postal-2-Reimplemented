@@ -1,5 +1,5 @@
 use super::{
-    ActorForce, BeamPoints, Collide, CollisionHit, FirstUpdate, HitSound, Hits, MAX_PARTICLE_SLOTS, Others, Owner,
+    ActorForce, BeamPoints, BoundsReuse, Collide, CollisionHit, FirstUpdate, HitSound, Hits, MAX_PARTICLE_SLOTS, Others, Owner,
     Particle, ParticleEmitter, SURFACE_OFFSET, SpawnContext,
 };
 use super::draw::{particle_color, size_scale};
@@ -48,6 +48,9 @@ impl ParticleEmitter {
             particles: vec![Particle::default(); slots],
             particle_index: 0,
             active_particles: 0,
+            live_count: Some(0),
+            sprite_bounds: None,
+            bounds_reuse: BoundsReuse::Invalidated,
             pps_fraction: 0.0,
             all_particles_dead: false,
             inactive: false,
@@ -106,6 +109,39 @@ impl ParticleEmitter {
         self.global_offset
     }
 
+    pub fn bounds_reuse(&self) -> BoundsReuse {
+        if self.bounds_reuse == BoundsReuse::Reused && self.sprite_bounds.is_none() {
+            BoundsReuse::Invalidated
+        } else {
+            self.bounds_reuse
+        }
+    }
+
+    pub fn reused_sprite_bounds(&self) -> bool {
+        self.bounds_reuse() == BoundsReuse::Reused
+    }
+
+    fn stationary_sprites(&self, dt: f32) -> BoundsReuse {
+        if self.sprite_bounds.is_none() {
+            return BoundsReuse::Invalidated;
+        }
+        if self.props.use_size_scale && (self.props.use_regular_size_scale || !self.props.size_scale.is_empty()) {
+            return BoundsReuse::Scaling;
+        }
+        for (_, p) in self.live() {
+            if !(p.time <= p.max_lifetime && (p.fresh || p.time + dt <= p.max_lifetime)) {
+                return BoundsReuse::Expiring;
+            }
+            if p.size != p.start_size {
+                return BoundsReuse::Scaling;
+            }
+            if !p.stopped && !p.fresh && (self.props.use_collision_planes || p.velocity != Vector::ZERO || self.props.acceleration != Vector::ZERO) {
+                return BoundsReuse::Moving;
+            }
+        }
+        BoundsReuse::Reused
+    }
+
     pub(super) fn live(&self) -> impl Iterator<Item = (usize, &Particle)> {
         self.particles[..self.active_particles].iter().enumerate().filter(|(_, p)| p.active)
     }
@@ -115,7 +151,7 @@ impl ParticleEmitter {
     }
 
     pub fn live_particles(&self) -> usize {
-        self.live().count()
+        self.live_count.unwrap_or_else(|| self.live().count())
     }
 
     pub fn active_particles(&self) -> usize {
@@ -136,6 +172,8 @@ impl ParticleEmitter {
 
     pub(super) fn reset(&mut self, rng: &mut Rng) {
         self.active_particles = 0;
+        self.live_count = Some(0);
+        self.sprite_bounds = None;
         self.particle_index = 0;
         self.other_index = 0;
         self.all_particles_dead = false;
@@ -146,7 +184,10 @@ impl ParticleEmitter {
 
     pub(super) fn update(&mut self, dt: f32, owner: &Owner, rng: &mut Rng, others: &Others, collide: &mut Collide, hits: &mut Hits) {
         let max = self.particles.len();
-        let pps = if self.active_particles < max {
+        // The automatic initial rate would otherwise keep a killed emitter alive forever.
+        let pps = if self.props.kill_pending {
+            0.0
+        } else if self.active_particles < max {
             if self.props.automatic_initial_spawning {
                 max as f32 / self.props.lifetime_range.center()
             } else {
@@ -155,11 +196,16 @@ impl ParticleEmitter {
         } else {
             self.props.particles_per_second
         };
-        if pps > 0.0 && !self.props.kill_pending {
+        if pps > 0.0 {
             self.pps_fraction = self.spawn_particles(self.pps_fraction, pps, dt, owner, rng, others);
         }
         let relative = self.props.coordinate_system == CoordinateSystem::Relative;
         let mut dead = 0;
+        let to_world = self.to_world(*owner);
+        let sprite = !relative && matches!(self.props.kind, crate::props::EmitterKind::Sprite | crate::props::EmitterKind::SuperSprite);
+        self.bounds_reuse = if sprite { self.stationary_sprites(dt) } else { BoundsReuse::Unsupported };
+        let reuse = self.bounds_reuse == BoundsReuse::Reused;
+        let (mut live, mut visual, mut bounds) = (0, None, None);
         for index in 0..self.active_particles {
             let p = &mut self.particles[index];
             if !p.active {
@@ -177,9 +223,11 @@ impl ParticleEmitter {
                     p.velocity += self.props.acceleration * dt;
                     p.old_location = p.location;
                     p.location += p.velocity * dt;
-                    let heading = (p.location - p.old_location).safe_normal();
-                    if heading != Vector::ZERO {
-                        p.heading = heading;
+                    if !reuse {
+                        let heading = (p.location - p.old_location).safe_normal();
+                        if heading != Vector::ZERO {
+                            p.heading = heading;
+                        }
                     }
                 }
             } else if self.props.respawn_dead_particles {
@@ -209,7 +257,9 @@ impl ParticleEmitter {
                 continue;
             }
             let p = &mut self.particles[index];
-            p.size = p.start_size * size_scale(&self.props, p.time, p.max_lifetime);
+            if !reuse {
+                p.size = p.start_size * size_scale(&self.props, p.time, p.max_lifetime);
+            }
             p.color = particle_color(&self.props, p);
             for axis in 0..3 {
                 let limit = self.props.max_abs_velocity[axis];
@@ -224,12 +274,20 @@ impl ParticleEmitter {
             if hit.is_some() && min_speed != 0.0 && p.velocity.dot(p.velocity) < min_speed {
                 p.stopped = true;
             }
+            if !reuse && p.active {
+                live += 1;
+                let at = to_world(p.location);
+                if sprite {
+                    super::basefx::grow(&mut visual, at, 2.0 * p.size[0].abs().max(p.size[1].abs()).max(p.size[2].abs()));
+                }
+                bounds = union_box(bounds, Some((at, at)));
+            }
         }
-        let to_world = self.to_world(*owner);
-        self.bounding_box = self.live().fold(None, |bounds, (_, p)| {
-            let at = to_world(p.location);
-            union_box(bounds, Some((at, at)))
-        });
+        if !reuse {
+            self.bounding_box = bounds;
+            self.live_count = Some(live);
+            self.sprite_bounds = visual;
+        }
         self.trace_beams(collide, rng);
         self.all_particles_dead =
             (dead >= max || (self.active_particles == dead && pps == 0.0)) && !self.props.respawn_dead_particles;

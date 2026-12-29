@@ -225,13 +225,13 @@ pub(crate) fn header_record(count: usize, light: Vec3, lamps: Vec3) -> [u32; REC
     record
 }
 
-pub(crate) fn upload_records<T: bytemuck::NoUninit>(buffers: &mut Assets<ShaderBuffer>, buffer: &Handle<ShaderBuffer>, records: &[T]) {
-    let Some(mut buffer) = buffers.get_mut(buffer.id()) else { return };
-    let record_bytes = size_of::<T>() as u64;
-    let capacity = grid_capacity(u32::try_from(buffer.buffer_size() / record_bytes).unwrap_or(u32::MAX), records.len());
-    buffer.clear();
-    buffer.extend_from_slice(records);
-    buffer.resize_buffer(u64::from(capacity) * record_bytes);
+pub(crate) fn reserve_records<T>(buffers: &mut Assets<ShaderBuffer>, handle: &Handle<ShaderBuffer>, records: &[T]) {
+    let Some(buffer) = buffers.get(handle.id()) else { return };
+    let stride = size_of::<T>() as u64;
+    let available = buffer.buffer_size() / stride;
+    if records.len() as u64 > available && let Some(mut buffer) = buffers.get_mut(handle.id()) {
+        buffer.resize_buffer(u64::from(grid_capacity(0, records.len())) * stride);
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +239,19 @@ mod tests {
     use super::*;
     use bevy::camera::primitives::MeshAabb;
     use p2_particles::DrawStyle;
+
+    #[test]
+    fn sprite_storage_grows_with_headroom_and_keeps_its_capacity() {
+        let mut buffers = Assets::<ShaderBuffer>::default();
+        let handle = buffers.add(ShaderBuffer::with_size(80, RenderAssetUsages::RENDER_WORLD));
+        let records = [[7u32; RECORD_WORDS]; 73];
+        for count in [73, 1, 0, 48, 73] {
+            reserve_records(&mut buffers, &handle, &records[..count]);
+            let buffer = buffers.get(&handle).unwrap();
+            assert_eq!(buffer.buffer_size(), 128 * 80);
+            assert!(buffer.cast_slice::<u8>().is_none());
+        }
+    }
 
     #[test]
     fn a_room_of_ordinary_light_draws_a_lit_sprite_near_retail() {

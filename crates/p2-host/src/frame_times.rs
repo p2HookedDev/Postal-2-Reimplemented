@@ -7,6 +7,7 @@ use rustc_hash::FxHashMap;
 pub enum VmProfile {
     #[default]
     Off,
+    Sampled,
     TickByClass,
     Work,
 }
@@ -17,7 +18,9 @@ pub struct FrameTimes {
     pub vm_totals: std::collections::BTreeMap<&'static str, Duration>,
     pub vm_profile: VmProfile,
     pub vm_parts: FxHashMap<String, Duration>,
+    pub vm_reports: u64,
     pub vm_frames: u32,
+    pub profiled_ticks: u32,
     pub(super) current: FrameParts,
     pub(super) slowest: Option<FrameParts>,
 }
@@ -55,11 +58,13 @@ impl FrameTimes {
     }
 
     pub fn add_vm(&mut self, parts: &mut Vec<(&'static str, Duration)>, profile: &mut FxHashMap<String, Duration>) {
+        self.vm_reports = self.vm_reports.wrapping_add(1);
         self.vm_frames += 1;
         for (name, time) in parts.drain(..) {
             *self.vm_totals.entry(name).or_default() += time;
             add_part(&mut self.current.vm, name, time);
         }
+        self.profiled_ticks += u32::from(!profile.is_empty());
         let mut sorted: Vec<(String, Duration)> = profile.drain().collect();
         for (part, time) in &sorted {
             match self.vm_parts.get_mut(part) {

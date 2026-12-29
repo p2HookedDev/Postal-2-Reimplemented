@@ -301,8 +301,6 @@ fn hold(@builtin(global_invocation_id) id: vec3<u32>) {
     var pin = 0.0;
     for (var k = 0u; k < slot.sources; k++) {
         let source = sources[slot.first_source + k];
-        let carrier = select(select(source.kind, URINE, source.kind == BLOODY_URINE), PUKE, source.kind == BLOODY_PUKE);
-        let brought_blood = select(select(select(0.0, BLOODY_URINE_SHARE, source.kind == BLOODY_URINE), BLOODY_PUKE_SHARE, source.kind == BLOODY_PUKE), 1.0, source.kind == BLOOD);
         let rel = middle - vec2(source.x, source.y);
         let holds = (source.adds & ADDS) == 0u;
         var outline = source.radius;
@@ -327,7 +325,9 @@ fn hold(@builtin(global_invocation_id) id: vec3<u32>) {
         } else {
             added = source.amount * cover / (3.14159265 * max(source.radius * source.radius, 1.0) * AREA);
         }
+        let carrier = select(select(source.kind, URINE, source.kind == BLOODY_URINE), PUKE, source.kind == BLOODY_PUKE);
         if added > 0.0 {
+            let brought_blood = select(select(select(0.0, BLOODY_URINE_SHARE, source.kind == BLOODY_URINE), BLOODY_PUKE_SHARE, source.kind == BLOODY_PUKE), 1.0, source.kind == BLOOD);
             let own = depth * (1.0 - blood_in(kind, share));
             share = (blood_in(kind, share) * depth + brought_blood * added) / (depth + added);
             if added * (1.0 - brought_blood) > own {

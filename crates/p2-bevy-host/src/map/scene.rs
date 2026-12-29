@@ -17,6 +17,7 @@ mod map_actors;
 use mesh_sections::still_mesh;
 pub use mesh_sections::animate_mesh_with;
 pub(crate) use mesh_sections::VmAnimations;
+pub(super) use mesh_sections::{AnimationPackages, AnimationReads};
 pub use projectors::projector_box;
 pub(super) use projectors::{bsp_only, gradient_column, gradient_image, plain_projector_blend, projector_shape, projector_spans, projector_tag, texture_rgba};
 use pawns::pawn_models;
@@ -27,7 +28,7 @@ pub(crate) struct PreparedScene {
     spawn_models: HashMap<spawned::ModelKey, Option<spawned::SpawnModel>>,
     package: String,
     game: Game,
-    animations: HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+    animations: AnimationPackages,
     vm_animations: VmAnimations,
     assets: PendingAssets,
     scene: Scene,
@@ -159,7 +160,7 @@ impl ScenePhase {
 }
 
 pub(super) fn scene_preparer(game: &Game, id: PackageId, package: &str, t: &SceneTargets) -> impl FnOnce(StartedVm, &LoadProgress) -> Result<PreparedScene, LoadError> + Send + 'static {
-    let (game, package, assets) = (game.clone(), package.to_owned(), PendingAssets::new(&t.assets.meshes, &t.assets.images, &t.assets.bindposes));
+    let (game, package, assets) = (game.scene_clone(), package.to_owned(), PendingAssets::new(&t.assets.meshes, &t.assets.images, &t.assets.bindposes));
     let mut painted = t.painter.painted();
     painted.extend(t.hud.hud_assets.paths().cloned());
     move |started, progress| PreparedScene::build(game, id, &package, started, assets, &painted, progress)
@@ -189,10 +190,10 @@ impl Session {
         t.spawned.spawn_models.extend(spawn_models);
         t.hud.hud_assets.add(hud);
         let (game, _) = self.library.open(&self.root, &package)?;
-        game.adopt(&built);
+        game.adopt_scene(&built);
         *t.switches = MaterialSwitches::default();
         t.switches.extend(switches.into_iter().filter_map(|((id, export), drawn)| Some(((game.same_package(&built, id)?, export), drawn))));
-        self.animations = animations.into_iter().filter_map(|(id, animation)| Some((game.same_package(&built, id)?, animation))).collect();
+        self.animations = Arc::new(animations.into_iter().filter_map(|(id, animation)| Some((game.same_package(&built, id)?, animation))).collect());
         self.vm_animations = vm_animations;
         t.spawned.actor_textures = actor_textures;
         t.projectors.decal_images = projector_images;
@@ -240,6 +241,7 @@ struct BspBuilt {
     parts: Option<BspParts>,
     drawn: usize,
     polygons: usize,
+    reads: Game,
 }
 
 fn spawn_bsp_and_hud(
@@ -260,7 +262,7 @@ fn spawn_bsp_and_hud(
             let drawn = groups.values().map(Vec::len).sum();
             let parts = (drawn > 0).then(|| bsp_models(&mut game, &mut t, &materials, id, &model, &groups));
             let hud = hud.read(&mut game, |image| t.add_image(image));
-            (BspBuilt { parts, drawn, polygons: polygons.len() }, hud, t)
+            (BspBuilt { parts, drawn, polygons: polygons.len(), reads: game }, hud, t)
         })
         .map_err(LoadError::Thread)
 }
@@ -361,12 +363,12 @@ impl PreparedScene {
         let meshes = placements.keys().map(|(mesh, _)| mesh).collect::<HashSet<_>>().len();
         let lights = LightEnvironment::new(mesh_lights, zone_ambients, level_brightness).suns_of_one_zone(|at| p2_collision::point_zone(&model, at));
         let vm_animations = VmAnimations::of(&played.0, &played.1);
-        let mut animations = HashMap::new();
+        let mut animations = AnimationReads::default();
         let (terrain, (parts, static_missing, static_batches), pawn_parts) = std::thread::scope(|scope| {
             let terrain = {
                 let (mut game, mut t, materials, zones) = (game.frozen_clone(), t.fork(), &materials, &zones);
                 scope.spawn(move || {
-                    (terrain_models(&mut game, &mut t, materials, id, zones, terrain_infos), t)
+                    (terrain_models(&mut game, &mut t, materials, id, zones, terrain_infos), t, game)
                 })
             };
             let level = StaticLevel { pkg, file, model: &model, environment: &lights, sky_zone };
@@ -376,11 +378,14 @@ impl PreparedScene {
             phase(ScenePhase::Pawns);
             (terrain.join(), statics, pawn_parts)
         });
-        let (terrain, terrain_assets) = terrain.map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
+        let (terrain, terrain_assets, terrain_reads) = terrain.map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
+        game.merge_texture_reads(terrain_reads);
         t.merge(terrain_assets);
         for (path, skins) in spawnables.skeletals {
-            let model = spawned::build_skeletal_model(game, t, &materials, &vm_animations, &mut animations, &path, &skins);
-            spawn_models.entry(spawned::ModelKey::Skeletal { path, skins }).or_insert(model);
+            spawn_models.entry(spawned::ModelKey::Skeletal { path, skins }).or_insert_with_key(|key| {
+                let spawned::ModelKey::Skeletal { path, skins } = key else { unreachable!() };
+                spawned::build_skeletal_model(game, t, &materials, &vm_animations, &mut animations, path, skins)
+            });
         }
         let TerrainParts { models: terrain_drawn, sky_models: terrain_sky, static_terrains, terrain_sectors, terrains, hidden_terrains, drawn_decorations } = terrain;
         phase(ScenePhase::Terrain);
@@ -392,7 +397,8 @@ impl PreparedScene {
         let (animated_meshes, vertex_meshes) = (pawn_parts.animated, pawn_parts.vertex_meshes);
         let (attached, drawn_pawns, drawn_attachments) = (pawn_parts.attached, pawn_parts.drawn_pawns, pawn_parts.drawn_attachments);
         let (bsp, hud, bsp_assets) = bsp.join().map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
-        let BspBuilt { parts, drawn, polygons } = bsp;
+        let BspBuilt { parts, drawn, polygons, reads } = bsp;
+        game.merge_texture_reads(reads);
         let BspParts { mut models, mut sky_models, textured, lit, min, max, atlases, masked_casters: mut lamp_masked_all, shadow_surfaces } =
             parts.ok_or_else(|| LoadError::NoPolygons { name: name.clone() })?;
         t.merge(bsp_assets);
@@ -458,8 +464,10 @@ impl PreparedScene {
             (Some(field), Some(LoadBake::Cached)) => field.push_str(" from cache"),
             _ => {}
         }
+        let (reads, reused, held, bytes) = built.finish_texture_reads();
+        bevy::log::info!("load: {package} parsed textures {reads}, reused {reused}, retaining {held} ({} KiB)", bytes / 1024);
         bevy::log::info!("load: {package} scene built in {} ms ({})", clock.elapsed().as_millis(), times.join(", "));
-        Ok(Self { spawn_models, package: package.to_owned(), game: built, animations, vm_animations, assets, scene, played, statics, animated: animated_meshes, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches })
+        Ok(Self { spawn_models, package: package.to_owned(), game: built, animations: animations.new, vm_animations, assets, scene, played, statics, animated: animated_meshes, vertex_meshes, emitters, sprites, coronas, actor_textures, projector_images, fluids, status, hud, switches })
     }
 }
 

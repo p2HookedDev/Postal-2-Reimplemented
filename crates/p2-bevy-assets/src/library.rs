@@ -13,6 +13,7 @@ use rustc_hash::FxHashMap;
 mod combiner;
 mod materials;
 mod procedural;
+mod residency;
 pub use procedural::ProceduralSource;
 pub use combiner::{StageInput, StagePicture};
 
@@ -36,8 +37,9 @@ pub struct Game {
     pub system: PathBuf,
     /// Safe to keep: the loader never drops a package, so no address in its keys is reused.
     layouts: LayoutCache,
-    stage_programs: FxHashMap<(PackageId, usize), Option<StageProgram<StageInput>>>,
-    textures: FxHashMap<(PackageId, usize), Arc<ParsedTexture>>,
+    stage_programs: Arc<FxHashMap<(PackageId, usize), Option<StageProgram<StageInput>>>>,
+    textures: Arc<residency::Textures>,
+    resident: Arc<residency::Textures>,
     relaunches: u32,
 }
 
@@ -349,7 +351,7 @@ impl Library {
         let built = || -> Result<Game, LoadError> {
             let copies = self.user_data.as_deref().map(|data| game_folder_of(data, root, &system));
             let loader = Game::script_loader(&system, self.user_data.clone(), copies.as_deref())?;
-            Ok(Game { loader, system: system.clone(), layouts: LayoutCache::default(), stage_programs: FxHashMap::default(), textures: FxHashMap::default(), relaunches })
+            Ok(Game { loader, system: system.clone(), layouts: LayoutCache::default(), stage_programs: Arc::default(), textures: Arc::default(), resident: Arc::default(), relaunches })
         };
         let game = match self.games.entry(system.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => {
@@ -399,7 +401,7 @@ impl Game {
     }
 
     pub fn forget_textures(&mut self) {
-        self.textures.clear();
+        self.textures = Arc::default();
     }
 
     pub fn frozen_clone(&self) -> Self {

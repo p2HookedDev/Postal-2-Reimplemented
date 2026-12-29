@@ -386,6 +386,7 @@ fn overlay(
         ui.horizontal(|ui| {
             ui.label("VM profile in the log (costs VM time):");
             ui.radio_value(&mut profile, VmProfile::Off, "off");
+            ui.radio_value(&mut profile, VmProfile::Sampled, "sample ticks");
             ui.radio_value(&mut profile, VmProfile::TickByClass, "tick by class");
             ui.radio_value(&mut profile, VmProfile::Work, "work and functions");
         });

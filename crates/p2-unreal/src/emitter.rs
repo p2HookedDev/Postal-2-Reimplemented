@@ -38,6 +38,7 @@ pub struct ParticleReport {
 #[derive(Debug, Default)]
 pub(crate) struct HostEmitters {
     reports: Vec<EmitterReport>,
+    report_index: FxHashMap<ObjectId, usize>,
     disabled: FxHashSet<ObjectId>,
     settings: FxHashMap<ObjectId, (u64, Settings)>,
     settings_changed: Vec<ObjectId>,
@@ -48,6 +49,7 @@ pub(crate) struct HostEmitters {
 
 #[derive(Debug, Default)]
 struct ActiveHold {
+    reported_at: u64,
     looked_at: u64,
     until: u64,
 }
@@ -68,23 +70,42 @@ impl Settings {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    pub fn set_emitter_reports(&mut self, mut reports: Vec<EmitterReport>) {
-        reports.sort_unstable_by_key(|report| report.actor);
-        let disabled: FxHashSet<ObjectId> = reports.iter().flat_map(|report| &report.emitters).filter(|p| p.auto_disabled).map(|p| p.emitter).collect();
-        let reported: FxHashSet<ObjectId> = reports.iter().flat_map(|report| &report.emitters).map(|p| p.emitter).collect();
+    pub fn set_emitter_reports(&mut self, reports: Vec<EmitterReport>) {
+        self.replace_emitter_reports(reports);
+    }
+
+    pub fn replace_emitter_reports(&mut self, reports: Vec<EmitterReport>) -> Vec<EmitterReport> {
         let (store, host) = (&self.store, &mut self.actor_fx.emitters);
-        host.disabled.retain(|emitter| disabled.contains(emitter));
-        host.settings.retain(|&actor, _| !store.is_deleted(actor));
-        host.active_holds.retain(|emitter, _| reported.contains(emitter));
+        host.report_index.clear();
+        host.report_index.extend(reports.iter().enumerate().map(|(i, report)| (report.actor, i)));
         host.ticks += 1;
-        host.reports = reports;
+        let mut disabled = FxHashSet::default();
+        if !host.active_holds.is_empty() || !host.disabled.is_empty() {
+            for p in reports.iter().flat_map(|report| &report.emitters) {
+                if let Some(hold) = host.active_holds.get_mut(&p.emitter) {
+                    hold.reported_at = host.ticks;
+                }
+                if p.auto_disabled && !host.disabled.is_empty() {
+                    disabled.insert(p.emitter);
+                }
+            }
+        }
+        host.disabled.retain(|emitter| disabled.contains(emitter));
+        host.settings.retain(|actor, _| !store.is_deleted(*actor));
+        host.active_holds.retain(|_, hold| hold.reported_at == host.ticks);
+        std::mem::replace(&mut host.reports, reports)
     }
 
     pub fn take_changed_emitter_settings(&mut self) -> Vec<ObjectId> {
-        let ticked: Vec<ObjectId> = self.actor_fx.emitters.settings.keys().copied().filter(|&actor| !self.store.is_deleted(actor)).collect();
-        for actor in ticked {
+        let mut ticked = std::mem::take(&mut self.actor_fx.emitters.spare);
+        ticked.clear();
+        ticked.extend(self.actor_fx.emitters.settings.iter().filter_map(|(&actor, &(read_at, _))| {
+            (!self.store.is_deleted(actor) && self.store.object(actor).written() >= read_at).then_some(actor)
+        }));
+        for &actor in &ticked {
             self.note_emitter_settings(actor);
         }
+        self.actor_fx.emitters.spare = ticked;
         std::mem::take(&mut self.actor_fx.emitters.settings_changed)
     }
 
@@ -108,7 +129,7 @@ impl<L: LoaderRef> Vm<L> {
         let has_emitters = !emitters.is_empty();
         let host = &mut self.actor_fx.emitters;
         host.spare = emitters;
-        let Ok(at) = host.reports.binary_search_by_key(&actor, |report| report.actor) else { return Ok(()) };
+        let Some(&at) = host.report_index.get(&actor) else { return Ok(()) };
         let report = &host.reports[at];
         write_back(&mut self.store, &mut host.disabled, report);
         write_active_particles(&mut self.store, &mut host.active_holds, host.ticks, report);
@@ -273,6 +294,37 @@ mod tests {
             (p.all_particles_dead, p.auto_disabled) = (true, true);
         }
         report
+    }
+
+    #[test]
+    fn replacing_reports_returns_only_the_previous_snapshot() {
+        let (mut vm, actor, emitter) = emitter_vm("report-reuse");
+        let first = report(actor, emitter, 0.1);
+        let second = report(actor, emitter, 0.2);
+        let sent = vec![first.clone()];
+        let buffer = sent[0].emitters.as_ptr();
+        assert!(vm.replace_emitter_reports(sent).is_empty());
+        let retired = vm.replace_emitter_reports(vec![second.clone()]);
+        assert_eq!(retired[0].emitters.as_ptr(), buffer);
+        assert_eq!(retired, [first]);
+        assert_eq!(vm.replace_emitter_reports(Vec::new()), [second]);
+        assert!(vm.actor_fx.emitters.report_index.is_empty());
+    }
+
+    #[test]
+    fn report_gaps_release_particle_holds_and_disable_tracking() {
+        let (mut vm, actor, emitter) = emitter_vm("report-gap");
+        let mut first = report(actor, emitter, 0.1);
+        first.emitters[0].auto_disabled = true;
+        vm.set_emitter_reports(vec![first.clone()]);
+        vm.emitter_tick(actor).unwrap();
+        let held = vm.actor_fx.emitters.active_holds[&emitter].until;
+        assert!(vm.actor_fx.emitters.disabled.contains(&emitter));
+        vm.set_emitter_reports(vec![first]);
+        assert_eq!(vm.actor_fx.emitters.active_holds[&emitter].until, held);
+        vm.set_emitter_reports(Vec::new());
+        assert!(vm.actor_fx.emitters.disabled.is_empty());
+        assert!(vm.actor_fx.emitters.active_holds.is_empty());
     }
 
     #[test]

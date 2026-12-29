@@ -16,7 +16,13 @@ impl DiagnosticReads {
 
     pub(super) fn set_vm_profile(&mut self, vm: &mut Vm<Arc<Loader>>, profile: VmProfile) {
         let (recording, collecting) = (p2_host::trace_sink::is_recording(), p2_host::trace_sink::is_collecting());
-        if profile == VmProfile::TickByClass {
+        let interval = if self.last_tick >= Duration::from_millis(10) { Duration::from_millis(250) } else { Duration::from_secs(1) };
+        let sample = profile == VmProfile::Sampled && self.sampled_at.is_none_or(|at| at.elapsed() >= interval);
+        if sample {
+            self.sampled_at = Some(Instant::now());
+        }
+        self.collect_reads_by_class = profile == VmProfile::TickByClass;
+        if sample || self.collect_reads_by_class {
             vm.diagnostics.tick_profile.get_or_insert_default();
         }
         if profile == VmProfile::Work {

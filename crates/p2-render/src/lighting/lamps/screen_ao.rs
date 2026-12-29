@@ -81,6 +81,12 @@ pub(crate) struct ScreenAo {
     sky: bool,
 }
 
+impl ScreenAo {
+    fn needs_pyramid(&self) -> bool {
+        self.slices != 0 || self.sky
+    }
+}
+
 fn ao_levels(ao: u8, contact: u8) -> Option<ScreenAo> {
     let (slices, steps, sky) = match ao {
         0 if contact == 0 => return None,
@@ -127,6 +133,7 @@ pub(super) struct AoParams {
 
 #[derive(Component)]
 pub(crate) struct ScreenAoView {
+    needs_pyramid: bool,
     pyramid: CachedTexture,
     occlusion: CachedTexture,
     params: u32,
@@ -253,7 +260,7 @@ fn prepare_screen_ao(
             radius: RADIUS,
             sky_radius: SKY_RADIUS,
         });
-        commands.entity(entity).insert(ScreenAoView { pyramid, occlusion, params, full, half });
+        commands.entity(entity).insert(ScreenAoView { needs_pyramid: ao.needs_pyramid(), pyramid, occlusion, params, full, half });
     }
 }
 
@@ -356,7 +363,9 @@ pub(super) fn shade_ao(
         let (half, params_at) = (prepared.half, [prepared.params]);
         frame_stats::add(Stat::AoViews, 1);
         frame_stats::add(Stat::AoKiloPixels, u64::from(half.x) * u64::from(half.y) / 1000);
-        run(pyramid, &groups.pyramid, &params_at, half, PYRAMID_SIDE * 2);
+        if prepared.needs_pyramid {
+            run(pyramid, &groups.pyramid, &params_at, half, PYRAMID_SIDE * 2);
+        }
         run(occlusion, &groups.occlusion, &[view_offset.offset, prepared.params], half, GROUP_SIDE);
         run(pack, &groups.pack, &params_at, UVec2::new(half.x, half.y.div_ceil(AO_PIXELS)), GROUP_SIDE);
     }
@@ -382,6 +391,18 @@ mod tests {
         assert_eq!(ao_levels(1, 0), Some(ScreenAo { slices: 1, steps: 4, contact_steps: 0, sky: false }));
         assert_eq!(ao_levels(2, 1), Some(ScreenAo { slices: 2, steps: 4, contact_steps: 8, sky: true }));
         assert_eq!(ao_levels(3, 2), Some(ScreenAo { slices: 2, steps: 6, contact_steps: 12, sky: true }));
+    }
+
+    #[test]
+    fn only_contact_only_views_can_skip_the_pyramid() {
+        for contact in 0..=2 {
+            for level in 0..=3 {
+                if let Some(ao) = ao_levels(level, contact) {
+                    assert_eq!(ao.needs_pyramid(), level != 0);
+                }
+            }
+        }
+        assert!(ScreenAo { slices: 0, steps: 0, contact_steps: 0, sky: true }.needs_pyramid());
     }
 
     #[test]

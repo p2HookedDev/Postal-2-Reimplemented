@@ -282,18 +282,18 @@ fn view_clip_plane(through: &Through, origin: Vec3, placed: &Transform) -> Vec4 
 }
 
 fn screen_rect(points: &[Vec3], eye: &Transform, clip_from_view: Mat4, size: UVec2) -> Option<(UVec2, UVec2)> {
+    if points.is_empty() || size.min_element() == 0 {
+        return None;
+    }
     let clip_from_world = clip_from_view * eye.to_matrix().inverse();
     let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
     for &point in points {
         let clip = clip_from_world * point.extend(1.0);
-        if clip.w <= f32::EPSILON {
+        if !clip.is_finite() || clip.w <= f32::EPSILON {
             return None;
         }
         let pixel = Vec2::new(clip.x / clip.w + 1.0, 1.0 - clip.y / clip.w) * 0.5 * size.as_vec2();
         (low, high) = (low.min(pixel), high.max(pixel));
-    }
-    if points.is_empty() {
-        return None;
     }
     let low = (low - RECT_PAD).floor().clamp(Vec2::ZERO, (size - UVec2::ONE).as_vec2());
     let high = (high + RECT_PAD).ceil().clamp(low + 1.0, size.as_vec2());
@@ -348,14 +348,14 @@ fn aim_child_cameras(
     sight: Res<ChildSight>,
     pool: Res<ChildCameras>,
     mut scenes: Query<(Entity, &ChildScene, &mut Visibility)>,
-    eyes: Query<(&Transform, &Projection, Ref<RenderLayers>, Ref<DistanceFog>), (With<SceneView>, Without<ChildCamera>)>,
+    eyes: Query<(&Camera, &Transform, &Projection, Ref<RenderLayers>, Ref<DistanceFog>), (With<SceneView>, Without<ChildCamera>)>,
     mut cameras: Query<(&mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &mut DistanceFog, &ChildCamera), Without<SceneView>>,
     (mut images, mut materials): (ResMut<Assets<Image>>, Option<ResMut<Assets<ChildSceneMaterial>>>),
 ) {
-    if scenes.is_empty() {
+    if pool.0.is_empty() && scenes.is_empty() {
         return;
     }
-    let eye = eyes.iter().next();
+    let eye = eyes.iter().find(|(camera, ..)| camera.is_active);
     let size = view.bevy_viewport().map(|viewport| viewport.physical_size).filter(|size| size.min_element() > 0);
     let aim = eye.zip(size);
     for (slot, &camera) in pool.0.iter().enumerate() {
@@ -365,7 +365,7 @@ fn aim_child_cameras(
         if camera.is_active != scene.is_some() {
             camera.is_active = scene.is_some();
         }
-        let (Some((_, scene, _)), Some(((eye, eye_projection, eye_layers, eye_fog), size))) = (scene, aim.as_ref()) else { continue };
+        let (Some((_, scene, _)), Some(((_, eye, eye_projection, eye_layers, eye_fog), size))) = (scene, aim.as_ref()) else { continue };
         let placed = child_eye(&scene.through, shown.origin, eye);
         transform.set_if_neq(placed);
         if turned_on || eye_layers.is_changed() {
@@ -415,6 +415,9 @@ fn far_layers(eye: &RenderLayers) -> RenderLayers {
 }
 
 pub(super) fn portal_eye(portal: &PortalView, origin: Vec3, area: &Viewport) -> Option<(Transform, PerspectiveProjection, Viewport)> {
+    if !portal.rect.iter().all(|v| v.is_finite()) || !(portal.fov > 0.0 && portal.fov < 180.0) {
+        return None;
+    }
     let full = area.physical_size.as_vec2();
     let [left, top, width, height] = portal.rect;
     let corner = |x: f32, y: f32| (Vec2::new(x, y) * full).round().clamp(Vec2::ZERO, full).as_uvec2();
@@ -456,11 +459,8 @@ fn aim_portal_cameras(
     mut fill_look: Local<Option<(Handle<Mesh>, Handle<StandardMaterial>)>>,
 ) {
     let eye = eyes.iter().next().filter(|(camera, ..)| camera.is_active);
-    let placed: Vec<(Transform, PerspectiveProjection, Viewport)> = match (&eye, view.bevy_viewport()) {
-        (Some(_), Some(area)) => portals.0.iter().filter_map(|portal| portal_eye(portal, shown.origin, &area)).collect(),
-        _ => Vec::new(),
-    };
-    let mut placed = placed.into_iter().enumerate();
+    let area = eye.as_ref().and_then(|_| view.bevy_viewport());
+    let mut placed = portals.0.iter().filter_map(|portal| portal_eye(portal, shown.origin, area.as_ref()?)).enumerate().peekable();
     for (entity, mut camera, mut transform, mut projection, mut layers, mut fog, children) in &mut cameras {
         let (Some((drawn, (at, lens, viewport))), Some((_, eye_layers, eye_fog))) = (placed.next(), &eye) else {
             commands.entity(entity).despawn();
@@ -475,7 +475,7 @@ fn aim_portal_cameras(
             }
         }
         transform.set_if_neq(at);
-        if !matches!(&*projection, Projection::Perspective(now) if now.fov == lens.fov) {
+        if !matches!(&*projection, Projection::Perspective(now) if now.fov == lens.fov && now.aspect_ratio == lens.aspect_ratio) {
             *projection = Projection::Perspective(lens);
         }
         if camera.viewport.as_ref().is_none_or(|now| now.physical_position != viewport.physical_position || now.physical_size != viewport.physical_size) {
@@ -489,6 +489,7 @@ fn aim_portal_cameras(
         }
     }
     let Some((_, eye_layers, eye_fog)) = &eye else { return };
+    if placed.peek().is_none() { return; }
     if fill_look.is_none()
         && let (Some(mut meshes), Some(mut materials)) = assets
     {
@@ -530,6 +531,32 @@ mod tests {
 
     fn scene(through: Through) -> ChildScene {
         ChildScene { through, zone: 1, far_zone: 2, min: Vec3::ZERO, max: Vec3::ZERO, points: Vec::new(), material: Handle::default() }
+    }
+
+    #[test]
+    fn a_pooled_mirror_stops_on_a_hidden_main_camera_or_lost_surface() {
+        let mut app = App::new();
+        app.init_resource::<ShownScene>().init_resource::<ChildSight>().init_resource::<Assets<Image>>()
+            .insert_resource(MainView { viewport: Some((UVec2::ZERO, UVec2::new(800, 600))), ..Default::default() })
+            .add_systems(Update, aim_child_cameras);
+        let eye = app.world_mut().spawn((SceneView::default(), Camera3d::default(), Transform::from_xyz(0.0, 0.0, 100.0), RenderLayers::default(), DistanceFog::default())).id();
+        let mirror = app.world_mut().spawn((scene(Through::Mirror { normal: Vector::new(0.0, 1.0, 0.0), d: 0.0 }), Visibility::default())).id();
+        let camera = app.world_mut().spawn(child_camera(Handle::default())).id();
+        app.insert_resource(ChildCameras(vec![camera]));
+        app.world_mut().resource_mut::<ChildSight>().0.push(mirror);
+        let active = |app: &App| app.world().get::<Camera>(camera).unwrap().is_active;
+        app.update();
+        assert!(active(&app));
+        app.world_mut().get_mut::<Camera>(eye).unwrap().is_active = false;
+        app.update();
+        assert!(!active(&app));
+        assert_eq!(*app.world().get::<Visibility>(mirror).unwrap(), Visibility::Hidden);
+        app.world_mut().get_mut::<Camera>(eye).unwrap().is_active = true;
+        app.update();
+        assert!(active(&app));
+        app.world_mut().entity_mut(mirror).despawn();
+        app.update();
+        assert!(!active(&app));
     }
 
     #[test]
@@ -676,6 +703,12 @@ mod tests {
         let Some((_, _, clipped)) = portal_eye(&portal([0.9, 0.0, 0.5, 0.5]), Vec3::ZERO, &area) else { panic!("partly on screen") };
         assert_eq!((clipped.physical_position, clipped.physical_size), (UVec2::new(1000, 0), UVec2::new(100, 400)));
         assert!(portal_eye(&portal([1.2, 0.0, 0.5, 0.5]), Vec3::ZERO, &area).is_none());
+        assert!(portal_eye(&portal([f32::NAN, 0.0, 0.5, 0.5]), Vec3::ZERO, &area).is_none());
+        let mut invalid = portal([0.0, 0.0, 1.0, 1.0]);
+        for fov in [f32::NAN, 0.0, 180.0] {
+            invalid.fov = fov;
+            assert!(portal_eye(&invalid, Vec3::ZERO, &area).is_none());
+        }
     }
 
     #[test]

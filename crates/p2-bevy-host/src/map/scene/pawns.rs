@@ -14,7 +14,7 @@ pub(super) fn pawn_models(
     game: &mut Game,
     t: &mut PendingAssets,
     cache: &MaterialCache,
-    animations: &mut HashMap<PackageId, Arc<[Arc<MeshAnimation>]>>,
+    animations: &mut AnimationReads,
     vm_animations: &VmAnimations,
     pawns: HashMap<(String, Vec<Option<SkinMaterial>>), Vec<SkeletalActor>>,
     attachments: &HashMap<ObjectId, Vec<SkeletalActor>>,

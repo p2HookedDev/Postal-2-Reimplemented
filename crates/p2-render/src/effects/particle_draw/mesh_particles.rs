@@ -126,7 +126,7 @@ impl MeshPool {
                 }
             }
         }
-        for (index, slot) in self.slots.iter().enumerate() {
+        for (index, slot) in self.slots.iter().take(shown.max(self.shown)).enumerate() {
             let now = index < shown;
             let visibility = (now != (index < self.shown)).then_some(if now { Visibility::Inherited } else { Visibility::Hidden });
             let transform = particles.get(index).filter(|_| now).map(mesh_transform);

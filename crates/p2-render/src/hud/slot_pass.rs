@@ -47,7 +47,32 @@ const DEPTH_LABEL: &str = "hud_slot_depth";
 const OPAQUE_PASS: u8 = 0;
 
 #[derive(Resource, Default)]
-struct DepthOnlyPipelines(FxHashMap<CachedRenderPipelineId, CachedRenderPipelineId>);
+struct DepthOnlyPipelines {
+    by_color: FxHashMap<CachedRenderPipelineId, CachedRenderPipelineId>,
+    unique: Vec<(RenderPipelineDescriptor, CachedRenderPipelineId)>,
+}
+
+impl DepthOnlyPipelines {
+    fn request(&mut self, cache: &PipelineCache, color: CachedRenderPipelineId) -> bool {
+        if self.by_color.contains_key(&color) {
+            return true;
+        }
+        let Some(pipeline) = cache.pipelines().nth(color.id()) else { return false };
+        let bevy::render::render_resource::PipelineDescriptor::RenderPipelineDescriptor(descriptor) = &pipeline.descriptor else { return false };
+        self.register(color, descriptor, |depth| cache.queue_render_pipeline(depth));
+        true
+    }
+
+    fn register(&mut self, color: CachedRenderPipelineId, descriptor: &RenderPipelineDescriptor, queue: impl FnOnce(RenderPipelineDescriptor) -> CachedRenderPipelineId) {
+        let depth = depth_only_copy(descriptor);
+        let id = self.unique.iter().find(|(known, _)| *known == depth).map(|(_, id)| *id).unwrap_or_else(|| {
+            let id = queue(depth.clone());
+            self.unique.push((depth, id));
+            id
+        });
+        self.by_color.insert(color, id);
+    }
+}
 
 pub(crate) struct SlotPassPlugin;
 
@@ -243,14 +268,9 @@ fn warm_carried_depth(world: &mut World, mut pending: bevy::ecs::system::Local<O
         return;
     }
     if let Some(id) = *pending {
-        let cache = world.resource::<PipelineCache>();
-        if world.resource::<DepthOnlyPipelines>().0.contains_key(&id) {
-            *done = true;
-        } else if cache.get_render_pipeline(id).is_some() {
-            let depth = cache.queue_render_pipeline(depth_only_copy(cache.get_render_pipeline_descriptor(id)));
-            world.resource_mut::<DepthOnlyPipelines>().0.insert(id, depth);
-            *done = true;
-        }
+        *done = world.resource_scope(|world, mut pipelines: bevy::ecs::world::Mut<DepthOnlyPipelines>| {
+            pipelines.request(world.resource::<PipelineCache>(), id)
+        });
         return;
     }
     let Ok(hud) = world.query_filtered::<&ExtractedView, With<CarriedViews>>().single(world) else { return };
@@ -264,7 +284,7 @@ fn warm_carried_depth(world: &mut World, mut pending: bevy::ecs::system::Local<O
             return None;
         }
         let mesh = meshes.get(instances.render_mesh_queue_data(entity)?.mesh_asset_id())?;
-        if !mesh.layout.0.contains(bevy::mesh::Mesh::ATTRIBUTE_JOINT_INDEX) {
+        if mesh.layout.0.layout().array_stride != 56 || !mesh.layout.0.contains(bevy::mesh::Mesh::ATTRIBUTE_JOINT_INDEX) {
             return None;
         }
         let properties = &materials.get(instance.asset_id)?.properties;
@@ -317,8 +337,8 @@ fn queue_overlay(
                     (2, rangefinder.distance(&world_from_local.transform_point3(mesh.aabb_center)) + material.properties.depth_bias)
                 }
             };
-            if pass == OPAQUE_PASS && pipeline_cache.get_render_pipeline(pipeline).is_some() {
-                depth_only.0.entry(pipeline).or_insert_with(|| pipeline_cache.queue_render_pipeline(depth_only_copy(pipeline_cache.get_render_pipeline_descriptor(pipeline))));
+            if pass == OPAQUE_PASS {
+                depth_only.request(&pipeline_cache, pipeline);
             }
             phase.add_transient(OverlayItem {
                 order: (call, pass, FloatOrd(distance)),
@@ -374,7 +394,7 @@ fn draw_carried_slots(
         let early: Vec<OverlayItem> = (start..end)
             .map(|index| &phase.items[index])
             .filter(|item| item.order.1 == OPAQUE_PASS)
-            .filter_map(|item| depth_only.0.get(&item.pipeline).map(|&pipeline| item.with_pipeline(pipeline)))
+            .filter_map(|item| depth_only.by_color.get(&item.pipeline).map(|&pipeline| item.with_pipeline(pipeline)))
             .collect();
         if !early.is_empty() {
             let mut depth_attachment = depth.get_attachment(StoreOp::Store);
@@ -432,5 +452,32 @@ fn draw_depth_only<'w>(world: &'w World, pass: &mut TrackedRenderPass<'w>, view:
         if let Err(error) = draw.draw(world, pass, view, item) {
             bevy::log::warn_once!("a carried HUD slot's depth was not drawn: {error}");
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::render::render_resource::FragmentState;
+
+    #[test]
+    fn hud_depth_shares_fragment_variants_but_preserves_vertex_and_raster_state() {
+        let mut depth = DepthOnlyPipelines::default();
+        let mut color = RenderPipelineDescriptor { label: Some("first".into()), fragment: Some(FragmentState::default()), ..Default::default() };
+        let id = CachedRenderPipelineId::new;
+        depth.register(id(1), &color, |d| {
+            assert!(d.fragment.is_none());
+            id(10)
+        });
+        color.label = Some("second".into());
+        color.fragment.as_mut().unwrap().shader_defs.push("FRAGMENT_ONLY".into());
+        depth.register(id(2), &color, |_| panic!("same depth queued twice"));
+        color.vertex.shader_defs.push("SKINNED".into());
+        depth.register(id(3), &color, |_| id(11));
+        color.primitive.unclipped_depth = true;
+        depth.register(id(4), &color, |_| id(12));
+        assert_eq!(depth.unique.len(), 3);
+        assert_eq!([1, 2, 3, 4].map(|i| depth.by_color[&id(i)].id()), [10, 10, 11, 12]);
     }
 }
