@@ -67,6 +67,7 @@ fn graph_package() -> PackageBuilder {
     package.class("HomeNode", Some(path_node));
 
     let pawn = package.class("Pawn", Some(actor));
+    package.property(pawn, "Controller", PropertyType::Object, 0);
     package.property(pawn, "Anchor", PropertyType::Object, 0);
     package.property(pawn, "bCanWalk", PropertyType::Bool, 0);
     package.property(pawn, "bCanFly", PropertyType::Bool, 0);
@@ -140,6 +141,7 @@ fn unlinked_graph(dir: &str, pawn_at: Vector, locations: &[Vector], edges: &[(us
     let controller_class = vm.find_class("Fixture", "Controller").unwrap();
     let controller = vm.new_object(controller_class, None);
     assert!(vm.store.set(controller, "Pawn", Value::Object(Some(pawn))));
+    assert!(vm.store.set(pawn, "Controller", Value::Object(Some(controller))));
     let level_class = vm.find_class("Fixture", "LevelInfo").unwrap();
     let level = vm.new_object(level_class, None);
     if let Some(&first) = nodes.first() {

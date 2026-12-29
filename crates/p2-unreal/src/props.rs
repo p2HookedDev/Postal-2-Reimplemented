@@ -39,7 +39,7 @@ kinds!(
     Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter, SparkEmitter, ParticleEmitter, ZoneInfo, WarpZoneInfo,
     TexRotator, TerrainInfo, Note, LineOfSightTrigger, KActor, Player, Ladder, Interaction, InventorySpot, WarpZoneMarker,
     StaticMeshActor, FluidSurfaceOscillator, SkyZoneInfo, KarmaParams, Vehicle, SunCorona, ColorModifier, BulletHitPack,
-    InternetLink, TcpLink, UdpLink,
+    InternetLink, TcpLink, UdpLink, Viewport,
 );
 
 #[derive(Debug, Default)]

@@ -12,6 +12,8 @@ use crate::classes;
 
 mod build;
 mod sun_corona;
+#[cfg(test)]
+mod surfaces;
 mod tracing;
 
 pub(crate) struct LevelMesh {

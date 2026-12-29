@@ -167,7 +167,7 @@ impl<L: LoaderRef> Vm<L> {
         let (fire_dir, start) = (vec3(args.get(2)), vec3(args.get(3)));
         let min_aim = float_arg(args, 0) * 3.0 - 2.0;
         let flat = Vector::new(fire_dir[0], fire_dir[1], 0.0).safe_normal();
-        let own_pawn = self.store.read_or(this, classes::Controller::Pawn, None);
+        let own_pawn = self.store.read_or(this, classes::Controller::Pawn, None)?;
         let eyes = |vm: &Self, pawn: ObjectId| {
             let at = vm.store.vector(pawn, classes::Actor::Location);
             Vector::new(at[0], at[1], at[2] + vm.store.read_or(pawn, classes::Pawn::EyeHeight, 0.0))
@@ -177,7 +177,8 @@ impl<L: LoaderRef> Vm<L> {
         let team_game = self.level.and_then(|l| self.store.read_or(l, classes::LevelInfo::Game, None)).is_some_and(|g| self.store.read_or(g, classes::GameInfo::bTeamGame, false));
         let team = |vm: &Self, c: ObjectId| vm.store.read_or(c, classes::Controller::PlayerReplicationInfo, None).map(|pri| vm.store.read_or(pri, classes::PlayerReplicationInfo::Team, None));
         let mut picked = None;
-        let mine = eyes(self, own_pawn?);
+        let refresh_eyes = outputs.targets(own_pawn);
+        let mut mine = eyes(self, own_pawn);
         let mut next = self.level.and_then(|l| self.store.read_or(l, classes::LevelInfo::ControllerList, None));
         for _ in 0..MAX_CONTROLLERS {
             let Some(controller) = next else { break };
@@ -215,6 +216,9 @@ impl<L: LoaderRef> Vm<L> {
             }
             pair.set_distance(args, distance);
             outputs.publish(self, 1, Value::Float(distance));
+            if refresh_eyes {
+                mine = eyes(self, own_pawn);
+            }
             picked = Some(pawn);
         }
         picked

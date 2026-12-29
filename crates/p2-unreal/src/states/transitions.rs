@@ -4,6 +4,9 @@ use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
 use super::{Event, fixture_tests::load, probe_bit};
 use crate::{FunctionProfiling, NameId, Value};
 
+mod first_step;
+mod sight;
+
 const PACKAGE: &str = "Fixture";
 const CONTINUE: &str = "Continue";
 const CONTROLLER: &str = "Controller";
@@ -267,6 +270,102 @@ fn animation_and_movement_resume_only_the_current_state() {
             assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(expected)));
         }
     }
+}
+
+#[test]
+fn move_preparation_observes_the_active_wait_and_can_redirect_the_controller() {
+    use crate::classes::{Controller, NavigationPoint, Pawn};
+    use p2_script::flags::{CPF_RETURN_PARM, FUNC_NATIVE};
+
+    const POINT: &str = "NavigationPoint";
+    const SEEN: &str = "Seen";
+    const REPLACEMENT: &str = "Replacement";
+    const EXPECTED: &str = "ExpectedAction";
+    let (mut p, base, history) = package();
+    let pawn = p.class(PAWN, None);
+    p.property(pawn, CONTROLLER, PropertyType::Object, 0);
+    p.property(pawn, "NextPathRadius", PropertyType::Float, 0);
+    let point = p.class(POINT, None);
+    let receiver = p.property(point, CONTROLLER, PropertyType::Object, 0);
+    p.property(point, "bSpecialMove", PropertyType::Bool, 0);
+    let controller = p.class(CONTROLLER, Some(base));
+    let controlled = p.property(controller, PAWN, PropertyType::Object, 0);
+    let replacement = p.property(controller, REPLACEMENT, PropertyType::Object, 0);
+    p.property(controller, Controller::bPreparingMove.declared().name, PropertyType::Bool, 0);
+    p.property(controller, Controller::MoveTimer.declared().name, PropertyType::Float, 0);
+    let goal = p.property(controller, "MoveTarget", PropertyType::Object, 0);
+    let seen = p.property(controller, SEEN, PropertyType::Bool, 0);
+    let redirect = p.property(controller, REDIRECT, PropertyType::Bool, 0);
+    let number = p.int_property(controller, EXPECTED, 0);
+    let check = p.function(controller, "InLatentExecution", FUNC_NATIVE);
+    p.int_property(check, "Number", CPF_PARM);
+    p.property(check, "ReturnValue", PropertyType::Bool, CPF_PARM | CPF_RETURN_PARM);
+    let closed = p.name(CLOSED);
+    let inspect = p.function(controller, "InspectMove", 0);
+    let code = Script::new().token(Token::LetBool).token(Token::InstanceVariable).object(seen)
+        .token(Token::FinalFunction).object(check).token(Token::InstanceVariable).object(number).token(Token::EndFunctionParms);
+    let code = record(code, history, 1).token(Token::Let).token(Token::InstanceVariable).object(controlled)
+        .token(Token::InstanceVariable).object(replacement);
+    let branch = |s: Script, skip| s.token(Token::JumpIfNot).word(skip).token(Token::InstanceVariable).object(redirect)
+        .byte(113).token(Token::NameConst).object(closed as i32).token(Token::EndFunctionParms);
+    let skip = code.offset() + branch(Script::new(), 0).offset();
+    p.script(inspect, branch(code, skip as u16).token(Token::Return).token(Token::Nothing));
+    let prepare = p.function(point, "SuggestMovePreparation", 0);
+    p.property(prepare, "Other", PropertyType::Object, CPF_PARM);
+    p.script(prepare, Script::new().token(Token::Context).token(Token::InstanceVariable).object(receiver)
+        .word(6).byte(0).token(Token::FinalFunction).object(inspect).token(Token::EndFunctionParms)
+        .token(Token::Return).token(Token::True));
+    let begin = p.name(BEGIN);
+    let cancel = p.state(controller, CLOSED);
+    p.script(cancel, record(Script::new(), history, 3).token(Token::Stop).label_table(&[(begin, 0)]));
+    for (name, index, state) in [("MoveToward", 502, OPEN), ("MoveTowardWithRadius", 1277, CONTINUE)] {
+        let movement = p.native_function(controller, name, index);
+        p.property(movement, "NewTarget", PropertyType::Object, CPF_PARM);
+        let active = p.state(controller, state);
+        let body = Script::new().token(Token::FinalFunction).object(movement)
+            .token(Token::InstanceVariable).object(goal).token(Token::EndFunctionParms);
+        p.script(active, record(body, history, 2).token(Token::Stop).label_table(&[(begin, 0)]));
+    }
+    let mut vm = load(&p, "move-preparation");
+    let [bot, body, node] = [CONTROLLER, PAWN, POINT].map(|name| vm.find_class(PACKAGE, name).unwrap());
+    for mode in [FunctionProfiling::Off, FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for (name, action) in [(OPEN, 503), (CONTINUE, 1278)] {
+            let state = vm.intern(name);
+            for redirect in [false, true] {
+                let [owner, actor, target] = [bot, body, node].map(|class| vm.new_object(class, None));
+                let replacement = if redirect { actor } else { vm.new_object(body, None) };
+                assert!(vm.store.set(owner, REPLACEMENT, Value::Object(Some(replacement))));
+                for moving in [actor, replacement] {
+                    assert!(vm.store.set(moving, Pawn::Controller, Value::Object(Some(owner))));
+                    assert!(vm.store.set(moving, Pawn::NextPathRadius, Value::Float(42.0)));
+                }
+                assert!(vm.store.set(owner, Controller::Pawn, Value::Object(Some(actor))));
+                assert!(vm.store.set(target, CONTROLLER, Value::Object(Some(owner))));
+                assert!(vm.store.set(target, NavigationPoint::bSpecialMove, Value::Bool(true)));
+                assert!(vm.store.set(owner, Controller::MoveTarget, Value::Object(Some(target))));
+                assert!(vm.store.set(owner, Controller::bPreparingMove, Value::Bool(true)));
+                assert!(vm.store.set(owner, REDIRECT, Value::Bool(redirect)));
+                assert!(vm.store.set(owner, EXPECTED, Value::Int(action)));
+                vm.init_execution(owner);
+                vm.goto_state(owner, state, NameId::NONE).unwrap();
+                vm.tick(owner, 0.125).unwrap();
+                assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(if redirect { 13 } else { 1 })));
+                assert_eq!(vm.store.get(owner, SEEN), Some(Value::Bool(true)), "{name}");
+                assert_eq!(vm.script.states.of(owner).unwrap().latent_move.is_some(), !redirect);
+                assert_eq!(vm.store.get(owner, Controller::Pawn), Some(Value::Object(Some(replacement))));
+                assert_eq!(vm.store.get(replacement, Pawn::NextPathRadius), Some(Value::Float(0.0)));
+                if actor != replacement {
+                    assert_eq!(vm.store.get(actor, Pawn::NextPathRadius), Some(Value::Float(42.0)));
+                }
+                assert!(vm.store.set(owner, Controller::MoveTimer, Value::Float(-1.0)));
+                vm.tick(owner, 0.125).unwrap();
+                assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(if redirect { 13 } else { 12 })));
+                assert!(vm.script.states.of(owner).unwrap().latent_move.is_none());
+            }
+        }
+    }
+    assert!(vm.diagnostics.missing_natives.is_empty());
 }
 
 #[test]

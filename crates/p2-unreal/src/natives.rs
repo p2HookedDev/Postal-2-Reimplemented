@@ -90,7 +90,7 @@ pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, source: Source<'_>, this: Optio
         NativeGroup::Trace(native) => vm.trace_native(native, this, args),
         NativeGroup::Game(native) => vm.game_native(native, this, args),
         NativeGroup::Util(native) => vm.util_native(native, this, args),
-        NativeGroup::Ai(native) => this.map_or(Ok(Some(Value::Bool(false))), |this| vm.ai_native(native, this, args, source.outputs().pair())),
+        NativeGroup::Ai(native) => this.map_or(Ok(Some(Value::Bool(false))), |this| vm.ai_native(native, this, args, source.outputs())),
         NativeGroup::Move(native) => this.map_or(Ok(None), |this| vm.move_native(native, this, args)),
         NativeGroup::Nav(native) => this.map_or(Ok(None), |this| vm.nav_native(native, this, args, source.outputs())),
         NativeGroup::Karma(native) => this.map_or(Ok(None), |this| vm.karma_native(native, this, args, source.outputs())),

@@ -389,9 +389,7 @@ impl<L: LoaderRef> Vm<L> {
             group::Actor::GetCameraLocation if self.store.is_a(this, self.script.lookups.class_names.canvas) => {
                 outputs.publish(self, 0, Value::Vector(Vector::ZERO));
                 outputs.publish(self, 1, Value::Rotator(Rotator::ZERO));
-                let player = self.store.read_or(this, classes::Canvas::Viewport, None)
-                    .and_then(|viewport| self.store.read_or(viewport, classes::Player::Actor, None));
-                let (_, location, rotation) = if let Some(player) = player {
+                let (_, location, rotation) = if let Some(player) = self.canvas_player(this) {
                     let start = (None, self.store.vector(player, classes::Actor::Location), self.store.rotator_of(player, classes::Actor::Rotation));
                     outputs.publish(self, 0, Value::Vector(start.1));
                     outputs.publish(self, 1, Value::Rotator(start.2));
@@ -408,10 +406,8 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Actor::ScreenToWorld => {
                 let Vector { x, y, .. } = vec3(args.first());
-                let (_, rotation) = self.camera();
-                let fov = self.player_fov().unwrap_or(crate::DEFAULT_FOV);
-                let (width, height) = self.media.canvas.object.map_or((0, 0), |c| (self.store.read_or(c, classes::Canvas::SizeX, 0), self.store.read_or(c, classes::Canvas::SizeY, 0)));
-                Value::Vector(screen_to_near_plane([x, y], [width as f32, height as f32], fov, rotation))
+                let Some((_, rotation, fov)) = self.projection_view(this, args)? else { return Ok(None) };
+                Value::Vector(screen_to_near_plane([x, y], self.media.canvas.size, fov, rotation))
             }
             group::Actor::PlayFlashbangSound => {
                 if let Some(sound) = object_arg(args, 0) {
@@ -611,13 +607,6 @@ impl<L: LoaderRef> Vm<L> {
             }
         };
         Ok(Some(value))
-    }
-
-    fn camera(&mut self) -> (Vector, Rotator) {
-        match self.player_view() {
-            Ok(Some(view)) => (view.location, view.rotation),
-            _ => (Vector::ZERO, [0; 3].into()),
-        }
     }
 }
 

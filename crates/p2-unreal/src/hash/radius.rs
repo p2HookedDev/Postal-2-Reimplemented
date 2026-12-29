@@ -21,9 +21,12 @@ struct Link {
     cells: Option<[[u16; 3]; 2]>,
 }
 
+const LINKS_PER_PAGE: usize = 32;
+type Page = [Link; LINKS_PER_PAGE];
+
 #[derive(Debug, Default)]
 pub(super) struct RadiusOrder {
-    links: Vec<Link>,
+    pages: Vec<Option<Box<Page>>>,
     next: u64,
     hits: Vec<Hit>,
 }
@@ -31,10 +34,12 @@ pub(super) struct RadiusOrder {
 impl RadiusOrder {
     fn link(&mut self, actor: ObjectId) -> &mut Link {
         let i = actor.0 as usize;
-        if self.links.len() <= i {
-            self.links.resize(i + 1, Link::default());
+        let page = i / LINKS_PER_PAGE;
+        if self.pages.len() <= page {
+            self.pages.resize_with(page + 1, || None);
         }
-        &mut self.links[i]
+        let links = self.pages[page].get_or_insert_with(Box::default);
+        &mut links[i % LINKS_PER_PAGE]
     }
 
     // A move can change the link order even within the same cell.
@@ -109,6 +114,20 @@ impl<L: LoaderRef> Vm<L> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_links_keep_insertion_order_without_reserving_every_gap() {
+        let mut order = RadiusOrder::default();
+        for i in 1..=25 {
+            order.relink(ObjectId(i * 257));
+        }
+        let pages = order.pages.iter().flatten().count();
+        let bytes = order.pages.capacity() * size_of::<Option<Box<Page>>>() + pages * size_of::<Page>();
+        for i in 1..=25 {
+            assert_eq!(order.link(ObjectId(i * 257)).order, u64::from(i));
+        }
+        assert!(bytes < 32 * 1024, "sparse links reserve {bytes} bytes");
+    }
 
     #[test]
     fn hash_indices_round_half_up_and_clamp_at_world_edges() {

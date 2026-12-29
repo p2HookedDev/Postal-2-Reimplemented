@@ -195,6 +195,9 @@ fn actor_float<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, property: crate
 }
 
 #[cfg(test)]
+mod results;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

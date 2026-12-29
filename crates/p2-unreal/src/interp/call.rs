@@ -13,6 +13,10 @@ pub(crate) struct NativeOutputs<'a> {
 }
 
 impl NativeOutputs<'_> {
+    pub(crate) fn targets(&self, actor: ObjectId) -> bool {
+        self.frame.is_some() && self.places.iter().any(|(_, place)| matches!(place.root, super::Root::Instance(id) if id == actor))
+    }
+
     pub(crate) fn pair(&self) -> OutputPair {
         match self.places {
             [(0, a), (1, b), ..] if a == b => OutputPair::Shared,
@@ -140,7 +144,7 @@ impl<L: LoaderRef> Vm<L> {
         let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset };
         let outer = self.script_caller.replace(caller);
         let live = match function.native_id {
-            Some(Native::GetCameraLocation | Native::KGetDampingProps | Native::HurtRadiusEX | Native::FindBestInventoryPath) => true,
+            Some(Native::GetCameraLocation | Native::KGetDampingProps | Native::HurtRadiusEX | Native::FindBestInventoryPath | Native::PickAnyTarget) => true,
             Some(Native::PickTarget) => outs.iter().any(|(_, place)| matches!(place.root, super::Root::Instance(id)
                 if Some(id) != context || self.store.is_a(id, crate::Kind::PlayerController))),
             _ => false,

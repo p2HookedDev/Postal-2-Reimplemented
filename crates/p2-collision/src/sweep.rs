@@ -108,6 +108,10 @@ pub fn mesh_box_overlaps<'a>(meshes: impl IntoIterator<Item = &'a MeshCollision>
 }
 
 pub fn terrain_box_check(terrain: &Terrain, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
+    terrain_box_contact(terrain, start, end, extent).map(|(hit, _)| hit)
+}
+
+pub(super) fn terrain_box_contact(terrain: &Terrain, start: Vector, end: Vector, extent: Vector) -> Option<(Hit, (usize, usize))> {
     let (min, max) = swept_bounds(start, end, extent);
     let delta = end - start;
     crate::terrain_first_hit(terrain, start, end, [extent.x, extent.y], 0.0, |triangle| {

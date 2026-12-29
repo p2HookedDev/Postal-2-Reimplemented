@@ -150,12 +150,16 @@ mod tests {
         for component in ["X", "Y", "Z"] {
             package.property(vector, component, PropertyType::Float, 0);
         }
+        const TYPE: &str = "SurfaceType";
+        const OUTPUT: &str = "Surface";
         let material = package.class("Material", None);
-        package.property(material, "SurfaceType", PropertyType::Byte, 0);
+        package.property(material, TYPE, PropertyType::Byte, 0);
         let floor = package.object(material, "Floor");
-        package.default_value(floor, "SurfaceType", DefaultValue::Byte(3));
+        package.default_value(floor, TYPE, DefaultValue::Byte(3));
+        let next = package.object(material, "NextFloor");
+        package.default_value(next, TYPE, DefaultValue::Byte(7));
         let actor = package.class("Actor", None);
-        let surface = package.property(actor, "Surface", PropertyType::ObjectOf(material), 0);
+        let surface = package.property(actor, OUTPUT, PropertyType::ObjectOf(material), 0);
         let trace = package.function(actor, "Trace", FUNC_NATIVE);
         let out = CPF_PARM | CPF_OUT_PARM;
         let opt = CPF_PARM | CPF_OPTIONAL_PARM;
@@ -184,24 +188,28 @@ mod tests {
         let plane = [0.0, 0.0, 1.0, 0.0];
         let model = Model {
             root_outside: true,
-            points: vec![[-20.0, -20.0, 0.0], [20.0, -20.0, 0.0], [0.0, 20.0, 0.0]],
-            verts: (0..3).map(|point| Vert { point, side: None }).collect(),
-            nodes: vec![BspNode {
-                plane, node_flags: 0, vert_pool: 0, surface: 0, back: None, front: None, coplanar: None, collision_bound: None,
+            points: vec![[-20.0, 0.0, 0.0], [1.0, -20.0, 0.0], [1.0, 20.0, 0.0], [20.0, 0.0, 0.0]],
+            verts: [0, 1, 2, 1, 3, 2].into_iter().map(|point| Vert { point, side: None }).collect(),
+            nodes: (0..2).map(|surface| BspNode {
+                plane, node_flags: 0, vert_pool: 3 * surface, surface, back: None, front: None, coplanar: (surface == 0).then_some(1), collision_bound: None,
                 render_bound: None, zones: [0; 2], num_vertices: 3, leaves: [-1; 2], section: None, first_vertex: 0, light_map: None,
-            }],
-            surfaces: vec![BspSurface { material: floor, poly_flags: 0, base: 0, normal: 0, texture_u: 0, texture_v: 0, brush_poly: None, actor: 0, plane, light_map_scale: 32.0 }],
+            }).collect(),
+            surfaces: [floor, next].into_iter().map(|material| BspSurface {
+                material, poly_flags: 0, base: 0, normal: 0, texture_u: 0, texture_v: 0, brush_poly: None, actor: 0, plane, light_map_scale: 32.0,
+            }).collect(),
             ..Model::default()
         };
         vm.level = Some(level);
         vm.world.map = Some(probe.package);
         vm.world.statics = Arc::new(StaticWorld::new(Some(model), Vec::new(), Some(level.0)));
-        let end = |z| [Value::Vector(Vector::new(0.0, 0.0, z))];
-        assert_eq!(vm.call(&probe, Some(walker), actor, end(-10.0)).unwrap(), Some(Value::Object(Some(level))));
-        let Some(Value::Object(Some(hit))) = vm.store.get(walker, "Surface") else { panic!("no floor material") };
-        assert_eq!(vm.store.get(hit, "SurfaceType"), Some(Value::Byte(3)));
-        assert_eq!(vm.call(&probe, Some(walker), actor, end(5.0)).unwrap(), Some(Value::Object(None)));
-        assert_eq!(vm.store.get(walker, "Surface"), Some(Value::Object(None)));
+        let end = |x, z| [Value::Vector(Vector::new(x, 0.0, z))];
+        for (x, expected) in [(0.0, 3), (2.04, 3), (3.0, 7)] {
+            assert_eq!(vm.call(&probe, Some(walker), actor, end(x, -10.0)).unwrap(), Some(Value::Object(Some(level))));
+            let Some(Value::Object(Some(hit))) = vm.store.get(walker, OUTPUT) else { panic!("no floor material") };
+            assert_eq!(vm.store.get(hit, TYPE), Some(Value::Byte(expected)));
+        }
+        assert_eq!(vm.call(&probe, Some(walker), actor, end(0.0, 5.0)).unwrap(), Some(Value::Object(None)));
+        assert_eq!(vm.store.get(walker, OUTPUT), Some(Value::Object(None)));
         assert!(vm.diagnostics.missing_natives.is_empty());
     }
 

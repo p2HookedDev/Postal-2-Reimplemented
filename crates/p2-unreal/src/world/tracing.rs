@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use p2_assets::{layer_alpha, read_palette, read_static_mesh_materials, read_texture};
-use p2_collision::{Hit, LineShape, Primitive, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check, mesh_line_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
+use p2_collision::{Hit, HitSurface, LineShape, Primitive, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
 use p2_math::Vector;
 use p2_script::{Objects, Source};
 use crate::native_id::group;
@@ -18,12 +18,13 @@ const ACTOR_CHECK_EPSILON: f32 = 1e-4;
 const GATHER_PAST_UNITS: f32 = 8.0;
 const TERRAIN_LAYERS: usize = 32;
 
+#[derive(Clone)]
 struct LayerAlpha {
     texture: ObjectId,
     alpha: Option<Arc<(u32, u32, Vec<u8>)>>,
 }
 
-fn strongest_layer(layers: &[LayerAlpha], (x, y): (usize, usize), (width, height): (usize, usize)) -> Option<ObjectId> {
+fn strongest_layer(layers: impl IntoIterator<Item = LayerAlpha>, (x, y): (usize, usize), (width, height): (usize, usize)) -> Option<ObjectId> {
     let mut best = None;
     let mut most = 0;
     for layer in layers {
@@ -33,6 +34,9 @@ fn strongest_layer(layers: &[LayerAlpha], (x, y): (usize, usize), (width, height
         });
         if alpha > most {
             (most, best) = (alpha, Some(layer.texture));
+            if most == u8::MAX {
+                break;
+            }
         }
     }
     best
@@ -51,6 +55,7 @@ fn gather_end(start: Vector, end: Vector, length: f32, share: f32) -> Vector {
 fn keep_earliest(best: &mut Option<(Option<ObjectId>, Hit)>, actor: Option<ObjectId>, hit: Hit) -> bool {
     if best.as_ref().is_none_or(|(_, b)| hit.time.total_cmp(&b.time).is_lt()) {
         *best = Some((actor, hit));
+        return true;
     }
     false
 }
@@ -81,12 +86,12 @@ impl<L: LoaderRef> Vm<L> {
         !self.store.is_deleted(actor) && self.store.read_or(actor, classes::Actor::bCollideActors, false) && self.store.read_or(actor, blocks_traces, false)
     }
 
-    fn trace_level(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<usize>)> {
-        self.world.statics.level(start, end, extent).map(|(struck, hit, node)| (self.struck_actor(struck), hit, node))
+    fn trace_level(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<HitSurface>)> {
+        self.world.statics.level_contact(start, end, extent).map(|(struck, hit, surface)| (self.struck_actor(struck), hit, surface))
     }
 
-    fn trace_static_meshes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
-        self.world.statics.meshes(start, end, extent, |owner| self.static_blocks(owner, extent)).map(|(owner, hit)| (Some(ObjectId(owner)), hit))
+    fn trace_static_meshes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit, Option<HitSurface>)> {
+        self.world.statics.mesh_contact(start, end, extent, |owner| self.static_blocks(owner, extent)).map(|(owner, hit, surface)| (Some(ObjectId(owner)), hit, surface))
     }
 
     pub(crate) fn trace_boxes(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Option<ObjectId>, Hit)> {
@@ -123,7 +128,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn first_world_hit(&mut self, start: Vector, end: Vector, extent: Vector, ignored: Option<ObjectId>) -> Option<Hit> {
         let mut best = None;
-        self.line_check_each(start, end, extent, None, trace::WORLD, |actor, hit| {
+        self.line_check_each(start, end, extent, None, trace::WORLD, |actor, hit, _| {
             if ignored.is_none() || actor != ignored {
                 keep_earliest(&mut best, actor, hit);
             }
@@ -242,7 +247,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn line_check(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> Vec<(Option<ObjectId>, Hit)> {
         let mut hits = Vec::new();
-        self.line_check_each(start, end, extent, source, flags, |actor, hit| {
+        self.line_check_each(start, end, extent, source, flags, |actor, hit, _| {
             hits.push((actor, hit));
             false
         });
@@ -251,19 +256,25 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn first_hit(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> Option<(Option<ObjectId>, Hit)> {
-        self.first_hit_and_node(start, end, extent, source, flags).0
+        self.first_contact(start, end, extent, source, flags).0
     }
 
-    pub(super) fn first_hit_and_node(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> (Option<(Option<ObjectId>, Hit)>, Option<usize>) {
+    pub(super) fn first_contact(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> (Option<(Option<ObjectId>, Hit)>, Option<HitSurface>) {
         let mut best = None;
-        let node = self.line_check_each(start, end, extent, source, flags, |actor, hit| keep_earliest(&mut best, actor, hit));
-        (best, node)
+        let mut surface = None;
+        self.line_check_each(start, end, extent, source, flags, |actor, hit, contact| {
+            if keep_earliest(&mut best, actor, hit) {
+                surface = contact;
+            }
+            false
+        });
+        (best, surface)
     }
 
     pub(crate) fn first_found_is(&mut self, source: Option<ObjectId>, from: Vector, actor: ObjectId) -> bool {
         let to = self.store.vector(actor, classes::Actor::Location);
         let mut found = None;
-        self.line_check_each(from, to, Vector::ZERO, source, trace::WORLD, |hit, _| {
+        self.line_check_each(from, to, Vector::ZERO, source, trace::WORLD, |hit, _, _| {
             found = Some(hit);
             true
         });
@@ -272,7 +283,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn any_hit(&mut self, start: Vector, end: Vector, extent: Vector, source: Option<ObjectId>, flags: u32) -> bool {
         let mut blocked = false;
-        self.line_check_each(start, end, extent, source, flags | trace::STOP_AT_FIRST_HIT, |_, _| {
+        self.line_check_each(start, end, extent, source, flags | trace::STOP_AT_FIRST_HIT, |_, _, _| {
             blocked = true;
             true
         });
@@ -315,29 +326,28 @@ impl<L: LoaderRef> Vm<L> {
         extent: Vector,
         source: Option<ObjectId>,
         flags: u32,
-        mut visit: impl FnMut(Option<ObjectId>, Hit) -> bool,
-    ) -> Option<usize> {
+        mut visit: impl FnMut(Option<ObjectId>, Hit, Option<HitSurface>) -> bool,
+    ) {
         let mut reach = 1.0;
         let timed = self.diagnostics.count_work.then(std::time::Instant::now);
         self.count(crate::profiling::Work::Trace);
         let level = if flags & trace::LEVEL == 0 { None } else { self.trace_level(start, end, extent) };
         let stopped = level.is_some() && flags & trace::STOP_AT_FIRST_HIT != 0;
-        let meshes = if flags & trace::LEVEL_GEOMETRY == 0 || stopped { None } else { self.trace_static_meshes(start, end, extent).map(|(actor, hit)| (actor, hit, None)) };
+        let meshes = if flags & trace::LEVEL_GEOMETRY == 0 || stopped { None } else { self.trace_static_meshes(start, end, extent) };
         let actor_share = level.as_ref().map_or(1.0, |(actor, hit, _)| actor_check_share(start, hit, if *actor == self.level { ACTOR_CHECK_PAST_BSP } else { ACTOR_CHECK_PAST_TERRAIN }));
         let level_hit = level.into_iter().chain(meshes).min_by(|a, b| a.1.time.total_cmp(&b.1.time));
         let timed = timed.map(|started| {
             self.count_n(crate::profiling::Work::TraceWorldMicros, started.elapsed().as_micros() as usize);
             std::time::Instant::now()
         });
-        let node = level_hit.and_then(|(.., node)| node);
-        if let Some((actor, hit, _)) = level_hit {
+        if let Some((actor, hit, surface)) = level_hit {
             reach = hit.time;
-            if visit(actor, hit) || stopped {
-                return node;
+            if visit(actor, hit, surface) || stopped {
+                return;
             }
         }
         if flags & (trace::PAWNS | trace::MOVERS | trace::VOLUMES | trace::OTHERS | trace::LEVEL_GEOMETRY) == 0 {
-            return node;
+            return;
         }
         let zero_extent = extent == Vector::ZERO;
         let blocks_traces = if zero_extent { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
@@ -363,6 +373,7 @@ impl<L: LoaderRef> Vm<L> {
             if ragdoll.is_some() {
                 self.count(crate::profiling::Work::TraceRagdoll);
             }
+            let mut surface = None;
             let hit = if let Some(hit) = ragdoll {
                 hit
             } else if let Some(found) = self.primitive_placement(actor)
@@ -372,8 +383,14 @@ impl<L: LoaderRef> Vm<L> {
                 near.then(|| self.fill_shape_at(actor, found).and_then(|placement| self.placed_shape(actor, &placement))).flatten().and_then(|shape| {
                     let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
                     let units = if zero_extent { line_pull_back_units(primitive, length) } else { pull_back_units(primitive, length) };
-                    if zero_extent { mesh_line_check([&*shape.lines], start, end) } else { mesh_box_check([&*shape.boxes], start, end, extent) }
-                        .map(|hit| pull_back(start, end, hit, units))
+                    let hit = if zero_extent {
+                        let (hit, _, triangle) = mesh_line_check_at([&*shape.lines], start, end)?;
+                        surface = shape.lines.slot(triangle).map(HitSurface::Mesh);
+                        hit
+                    } else {
+                        mesh_box_check([&*shape.boxes], start, end, extent)?
+                    };
+                    Some(pull_back(start, end, hit, units))
                 })
             } else if self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info) {
                 let height = self.store.vector(actor, classes::Actor::Location)[2];
@@ -384,7 +401,7 @@ impl<L: LoaderRef> Vm<L> {
                 segment_cylinder(start, end, self.store.vector(actor, classes::Actor::Location), radius, height).map(|hit| pull_back(start, end, hit, CYLINDER_PULL_BACK * actor_share * length))
             };
             if let Some(hit) = hit.filter(|hit| hit.time <= reach)
-                && visit(Some(actor), hit)
+                && visit(Some(actor), hit, surface)
             {
                 break;
             }
@@ -393,7 +410,6 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(started) = timed {
             self.count_n(crate::profiling::Work::TraceActorsMicros, started.elapsed().as_micros() as usize);
         }
-        node
     }
 
     #[expect(clippy::unnecessary_wraps, reason = "every native dispatcher has this shape: `natives::call` returns its result")]
@@ -412,7 +428,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let extent = vector_arg(args, 5).unwrap_or(Vector::ZERO);
         let flags = if actors { trace::PROJ_TARGETS } else { trace::WORLD };
-        let (first, node) = self.first_hit_and_node(start, end, extent, this, flags);
+        let (first, surface) = self.first_contact(start, end, extent, this, flags);
         let Some((actor, hit)) = first else {
             for slot in args.iter_mut().take(2) {
                 *slot = Value::Vector(Vector::ZERO);
@@ -429,28 +445,25 @@ impl<L: LoaderRef> Vm<L> {
             *slot = Value::Vector(hit.normal);
         }
         if matches!(args.get(6), Some(Value::Object(_))) {
-            let material = match actor {
-                Some(terrain) if self.store.is_a(terrain, crate::Kind::TerrainInfo) => self.terrain_material(terrain, hit.location),
-                _ if extent == Vector::ZERO => self.hit_material(actor, start, end, hit.location, node),
-                _ => None,
+            let material = match surface {
+                Some(HitSurface::Terrain(x, y)) => actor.and_then(|terrain| self.terrain_material(terrain, (x, y))),
+                Some(HitSurface::Bsp(node)) => self.bsp_material(node, hit.location),
+                Some(HitSurface::Mesh(slot)) => actor.and_then(|actor| self.mesh_material(actor, slot as usize)),
+                None => None,
             };
             args[6] = Value::Object(material);
         }
         Ok(Some(Value::Object(actor)))
     }
 
-    fn terrain_material(&mut self, actor: ObjectId, location: Vector) -> Option<ObjectId> {
-        let statics = Arc::clone(&self.world.statics);
-        let terrain = statics.terrain_owned_by(actor.0)?;
-        let layers: Vec<LayerAlpha> = (1..TERRAIN_LAYERS)
-            .filter_map(|i| {
-                let Value::Struct(parts) = self.store.element_of(actor, classes::TerrainInfo::Layers, i)? else { return None };
-                let &[Value::Object(Some(texture)), Value::Object(alpha_map), ..] = parts.as_slice() else { return None };
-                Some(LayerAlpha { texture, alpha: alpha_map.and_then(|map| self.alpha_map(map)) })
-            })
-            .collect();
-        let quad = |k: usize, size: usize| ((location[k] - terrain.location[k]) / terrain.scale[k] + (size / 2) as f32).floor().clamp(0.0, size.saturating_sub(2) as f32) as usize;
-        let texture = strongest_layer(&layers, (quad(0, terrain.width), quad(1, terrain.height)), (terrain.width, terrain.height))?;
+    fn terrain_material(&mut self, actor: ObjectId, quad: (usize, usize)) -> Option<ObjectId> {
+        let terrain = self.world.statics.terrain_owned_by(actor.0)?;
+        let size = (terrain.width, terrain.height);
+        let layers = (1..TERRAIN_LAYERS).filter_map(|i| {
+            let [Value::Object(Some(texture)), Value::Object(alpha_map)] = self.store.fixed_members(actor, classes::TerrainInfo::Layers, i)? else { return None };
+            Some(LayerAlpha { texture, alpha: alpha_map.and_then(|map| self.alpha_map(map)) })
+        });
+        let texture = strongest_layer(layers, quad, size)?;
         self.load_stub(texture);
         Some(texture)
     }
@@ -474,21 +487,18 @@ impl<L: LoaderRef> Vm<L> {
         alpha
     }
 
-    fn hit_material(&mut self, actor: Option<ObjectId>, start: Vector, end: Vector, location: Vector, node: Option<usize>) -> Option<ObjectId> {
-        if actor.is_some() && actor == self.level {
-            let model = self.world.statics.model.as_ref()?;
-            let node = p2_collision::coplanar_node_at(model, node?, location)?;
-            let material = model.surfaces.get(model.nodes.get(node)?.surface)?.material;
-            let map = self.world.map?;
-            let loader = self.loader.clone();
-            let id = self.object_ref(&loader.package(map).package, map, material)?;
-            self.load_stub(id);
-            return Some(id);
-        }
-        let mesh_actor = actor?;
-        let shape = self.fill_shape(mesh_actor).and_then(|placement| self.placed_shape(mesh_actor, &placement))?;
-        let (_, _, triangle) = mesh_line_check_at([&*shape.lines], start, end)?;
-        let slot = shape.lines.slot(triangle)? as usize;
+    fn bsp_material(&mut self, node: usize, location: Vector) -> Option<ObjectId> {
+        let model = self.world.statics.model.as_ref()?;
+        let node = p2_collision::coplanar_node_at(model, node, location)?;
+        let material = model.surfaces.get(model.nodes.get(node)?.surface)?.material;
+        let map = self.world.map?;
+        let loader = self.loader.clone();
+        let id = self.object_ref(&loader.package(map).package, map, material)?;
+        self.load_stub(id);
+        Some(id)
+    }
+
+    fn mesh_material(&mut self, mesh_actor: ObjectId, slot: usize) -> Option<ObjectId> {
         if let Some(Value::Object(Some(skin))) = self.store.element_of(mesh_actor, classes::Actor::Skins, slot) {
             self.load_stub(skin);
             return Some(skin);
@@ -508,7 +518,15 @@ impl<L: LoaderRef> Vm<L> {
             }
         };
         let source = loader.package(package);
-        let id = self.object_ref(&source.package, package, *materials.get(slot)?)?;
+        let id = match *materials.get(slot)? {
+            0 => {
+                let field = classes::Material::DefaultMaterial;
+                let class = self.find_class(field.class().package, field.class().name).ok()?;
+                let Value::Object(default) = self.store.default_value(class, field)? else { return None };
+                default?
+            }
+            material => self.object_ref(&source.package, package, material)?,
+        };
         self.load_stub(id);
         Some(id)
     }
@@ -547,10 +565,10 @@ mod tests {
     fn a_terrain_hit_takes_the_texture_of_the_strongest_layer() {
         let layer = |texture, alpha: [u8; 4]| LayerAlpha { texture: ObjectId(texture), alpha: Some(Arc::new((2, 2, alpha.to_vec()))) };
         let layers = [layer(2, [10, 90, 0, 0]), layer(3, [10, 90, 0, 255]), LayerAlpha { texture: ObjectId(4), alpha: None }];
-        assert_eq!(strongest_layer(&layers, (0, 0), (4, 4)), Some(ObjectId(2)));
-        assert_eq!(strongest_layer(&layers, (2, 0), (4, 4)), Some(ObjectId(2)));
-        assert_eq!(strongest_layer(&layers, (3, 3), (4, 4)), Some(ObjectId(3)));
-        assert_eq!(strongest_layer(&layers, (0, 2), (4, 4)), None);
+        assert_eq!(strongest_layer(layers.iter().cloned(), (0, 0), (4, 4)), Some(ObjectId(2)));
+        assert_eq!(strongest_layer(layers.iter().cloned(), (2, 0), (4, 4)), Some(ObjectId(2)));
+        assert_eq!(strongest_layer(layers.iter().cloned(), (3, 3), (4, 4)), Some(ObjectId(3)));
+        assert_eq!(strongest_layer(layers.iter().cloned(), (0, 2), (4, 4)), None);
     }
 
     #[test]

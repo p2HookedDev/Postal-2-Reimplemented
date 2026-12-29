@@ -16,7 +16,7 @@ pub use extent::{BspHulls, box_check, point_check, point_solid};
 pub use fast_line::fast_line_check;
 pub use reach::{light_zones, radius_multiplier, zone_hops};
 pub use primitive::{CYLINDER_PULL_BACK, Primitive, line_pull_back_units, pull_back, pull_back_units, segment_cylinder, world_to_local};
-pub use static_world::{LineOverlay, LineShape, LineSource, StaticCylinder, StaticShape, StaticWorld, Struck, segment_cells};
+pub use static_world::{LineOverlay, LineShape, LineSource, StaticCylinder, StaticShape, StaticWorld, Struck, HitSurface, segment_cells};
 pub use tree::{TriangleTree, segment_near_box};
 pub use sweep::{box_overlaps_triangle, mesh_box_check, mesh_box_overlaps, terrain_box_check, triangle_reaches};
 const NOT_CSG: u8 = 0x21;
@@ -221,6 +221,10 @@ fn terrain_ready(terrain: &Terrain) -> bool {
 }
 
 pub fn terrain_line_check(terrain: &Terrain, start: Vector, end: Vector, sides: Sides) -> Option<Hit> {
+    terrain_line_contact(terrain, start, end, sides).map(|(hit, _)| hit)
+}
+
+fn terrain_line_contact(terrain: &Terrain, start: Vector, end: Vector, sides: Sides) -> Option<(Hit, (usize, usize))> {
     terrain_first_hit(terrain, start, end, [0.0; 2], TIE_SLACK, |triangle| {
         let [a, b, c] = triangle.map(|i| Vector::from(terrain.vertices[i]));
         if sides == Sides::FrontOnly && !terrain_front(terrain, [a, b, c], end - start) {
@@ -237,7 +241,7 @@ pub(crate) fn terrain_front(terrain: &Terrain, [a, b, c]: [Vector; 3], delta: Ve
     front.dot(delta) < -1e-4
 }
 
-fn terrain_first_hit(terrain: &Terrain, start: Vector, end: Vector, extent: [f32; 2], row_slack: f32, hit: impl Fn([usize; 3]) -> Option<(f32, Vector)>) -> Option<Hit> {
+fn terrain_first_hit(terrain: &Terrain, start: Vector, end: Vector, extent: [f32; 2], row_slack: f32, hit: impl Fn([usize; 3]) -> Option<(f32, Vector)>) -> Option<(Hit, (usize, usize))> {
     if !terrain_ready(terrain) {
         return None;
     }
@@ -256,7 +260,7 @@ fn terrain_first_hit(terrain: &Terrain, start: Vector, end: Vector, extent: [f32
             }
         }
     }
-    best.map(|(time, _, normal)| Hit { time, location: start.lerp(end, time), normal })
+    best.map(|(time, (y, x, _), normal)| (Hit { time, location: start.lerp(end, time), normal }, (x, y)))
 }
 
 const CELL_MARGIN: f32 = 1e-3;

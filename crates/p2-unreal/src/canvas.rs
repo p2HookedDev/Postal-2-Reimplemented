@@ -7,7 +7,7 @@ use p2_math::{Rotator, Vector};
 use rustc_hash::FxHashMap;
 use crate::native_id::group;
 use crate::enums::ERenderStyle;
-use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_bool, rot3, str_arg, vec3};
+use crate::natives::{bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, rot3, str_arg, vec3};
 use crate::{Error, InteractionOrder, Kind, LoaderRef, NEAR_CLIPPING_PLANE, ObjectId, ObjectStore, Value, Vm};
 use crate::classes;
 use crate::stats::{LINE_COLOR, StatFlow, StatRow, StatTime, TITLE_COLOR, stat_rows};
@@ -30,7 +30,7 @@ pub(crate) struct Canvas {
     hud_inset: f32,
     frame_seconds: f32,
     stat_ms: [f32; StatTime::COUNT],
-    size: [f32; 2],
+    pub(crate) size: [f32; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,7 +63,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn render_hud(&mut self, controller: ObjectId, width: f32, height: f32) -> Result<Vec<CanvasItem>, Error> {
-        let hud = self.store.read_or(controller, classes::PlayerController::myHUD, None);
         let canvas = match self.media.canvas.object {
             Some(canvas) => canvas,
             None => {
@@ -82,10 +81,12 @@ impl<L: LoaderRef> Vm<L> {
         self.media.canvas.items.clear();
         self.media.canvas.clear_next = false;
         self.process_interactions("Process_PreRender", Value::Object(Some(canvas)), InteractionOrder::LocalFirst)?;
-        if let Some(hud) = hud {
+        if let Some(hud) = self.store.read_or(controller, classes::PlayerController::myHUD, None) {
             self.event(hud, crate::states::Event::WorldSpaceOverlays, Vec::new())?;
         }
-        if let Some(hud) = hud.filter(|_| self.shows(controller, crate::show::SHOW_ACTORS)) {
+        if self.shows(controller, crate::show::SHOW_ACTORS)
+            && let Some(hud) = self.store.read_or(controller, classes::PlayerController::myHUD, None)
+        {
             let inset = self.media.canvas.hud_inset.clamp(0.0, width / 2.0).floor();
             if inset > 0.0 {
                 self.size_canvas(canvas, width - 2.0 * inset, height);
@@ -173,8 +174,10 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
         }
-        if matches!(native, group::Canvas::DrawActor) && this.is_some() {
-            return self.draw_actor(args);
+        if matches!(native, group::Canvas::DrawActor)
+            && let Some(canvas) = this
+        {
+            return self.draw_actor(canvas, args);
         }
         if matches!(native, group::Canvas::Draw3DLine)
             && let Some(this) = this
@@ -188,7 +191,8 @@ impl<L: LoaderRef> Vm<L> {
         if matches!(native, group::Canvas::WorldToScreen)
             && let Some(this) = this
         {
-            return self.world_to_screen(this, args);
+            let Some((eye, rotation, fov)) = self.projection_view(this, args)? else { return Ok(None) };
+            return Ok(Some(Value::Vector(project_point(vec3(args.first()), eye, rotation, fov, self.media.canvas.size))));
         }
         if matches!(native, group::Canvas::DrawPortal) {
             if this.is_some() {
@@ -202,9 +206,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn draw_3d_line(&mut self, canvas: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
-        let Some(player) = self.player() else { return Ok(None) };
-        let Some((_, eye, rotation)) = self.calc_view(player, (None, Vector::ZERO, [0; 3].into()))? else { return Ok(None) };
-        let Some(fov) = self.player_fov() else { return Ok(None) };
+        let Some(player) = self.canvas_player(canvas) else { return Ok(None) };
+        let Some((_, eye, rotation)) = self.calc_view(player, (None, Vector::ZERO, Rotator::ZERO))? else { return Ok(None) };
+        let Some(player) = self.canvas_player(canvas) else { return Ok(None) };
+        let fov = self.store.read_or(player, classes::Controller::FovAngle, 0.0);
         let ends = [vec3(args.first()), vec3(args.get(1))];
         if let Some((from, to)) = project_line(ends, eye, rotation, fov, self.media.canvas.size) {
             let line_color = self.store.color_of(canvas, classes::Canvas::DrawColor);
@@ -214,8 +219,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn draw_world_line(&mut self, hud: ObjectId, args: &[Value]) {
-        let owner = self.store.read_or(hud, classes::HUD::PlayerOwner, None);
-        if owner.and_then(|owner| self.store.read_or(owner, classes::PlayerController::Player, None)).is_none() {
+        let Some(owner) = self.store.read_or(hud, classes::HUD::PlayerOwner, None) else { return };
+        let Some(player) = self.store.read_or(owner, classes::PlayerController::Player, None) else { return };
+        if self.viewport() != Some(player) && !self.store.is_a(player, Kind::Viewport) {
             return;
         }
         let color = match args.get(2) {
@@ -225,37 +231,53 @@ impl<L: LoaderRef> Vm<L> {
         self.media.canvas.items.push(CanvasItem::WorldLine { from: vec3(args.first()), to: vec3(args.get(1)), color: color.unwrap_or([255; 4]) });
     }
 
-    fn draw_actor(&mut self, args: &[Value]) -> Result<Option<Value>, Error> {
+    fn draw_actor(&mut self, canvas: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
         let clears = bool_arg(args, 2);
         if let Some(actor) = object_arg(args, 0) {
-            let view = self.call_view()?;
+            let (fov, view) = if let Some(player) = self.canvas_player(canvas) {
+                let fov = optional_float(args, 3, self.store.read_or(player, classes::Controller::FovAngle, 0.0));
+                let start = (Some(player), self.store.vector(player, classes::Actor::Location), self.store.rotator_of(player, classes::Actor::Rotation));
+                let (_, eye, rotation) = self.calc_view(player, start)?.unwrap_or(start);
+                (fov, Some((eye, rotation)))
+            } else {
+                (float_arg(args, 3), None)
+            };
             let store = &self.store;
             let draw_scale = store.read_or(actor, classes::Actor::DrawScale, 0.0);
             let scale = store.vector(actor, classes::Actor::DrawScale3D).map(|s| s * draw_scale);
             let (location, rotation) = (store.vector(actor, classes::Actor::Location), store.rotator_of(actor, classes::Actor::Rotation));
             let canvas = &mut self.media.canvas;
-            let clear_z = clears || std::mem::take(&mut canvas.clear_next);
-            canvas.items.push(CanvasItem::Actor { actor, wireframe: bool_arg(args, 1), clear_z, fov: float_arg(args, 3), location, rotation, scale, view });
+            let clear_z = std::mem::take(&mut canvas.clear_next) || clears;
+            canvas.items.push(CanvasItem::Actor { actor, wireframe: bool_arg(args, 1), clear_z, fov, location, rotation, scale, view });
         } else if clears {
             self.media.canvas.clear_next = true;
         }
         Ok(None)
     }
 
-    fn world_to_screen(&mut self, this: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
-        let viewport_less = !self.store.is_a(this, Kind::Interaction) && self.store.read_or(this, classes::Canvas::Viewport, None).is_none();
-        let Some(player) = self.player().filter(|_| !viewport_less) else { return Ok(None) };
-        let location = if given(args, 1) { vec3(args.get(1)) } else { self.store.vector(player, classes::Actor::Location) };
-        let rotation = if given(args, 2) { rot3(args.get(2)) } else { self.store.rotator_of(player, classes::Actor::Rotation) };
-        let Some((_, eye, rotation)) = self.calc_view(player, (None, location, rotation))? else { return Ok(None) };
-        let fov = self.store.read_or(player, classes::Controller::FovAngle, 0.0);
-        Ok(Some(Value::Vector(project_point(vec3(args.first()), eye, rotation, fov, self.media.canvas.size))))
+    pub(crate) fn canvas_player(&self, canvas: ObjectId) -> Option<ObjectId> {
+        let viewport = self.store.read_or(canvas, classes::Canvas::Viewport, None)?;
+        self.store.read_or(viewport, classes::Player::Actor, None)
     }
 
-    fn call_view(&mut self) -> Result<Option<(Vector, Rotator)>, Error> {
-        let Some(player) = self.player() else { return Ok(None) };
-        let start = (Some(player), self.store.vector(player, classes::Actor::Location), self.store.rotator_of(player, classes::Actor::Rotation));
-        Ok(self.calc_view(player, start)?.map(|(_, location, rotation)| (location, rotation)))
+    pub(crate) fn projection_view(&mut self, this: ObjectId, args: &[Value]) -> Result<Option<(Vector, Rotator, f32)>, Error> {
+        let player = if self.store.is_a(this, Kind::Interaction) {
+            self.store.read_or(this, classes::Interaction::ViewportOwner, None).or_else(|| self.viewport())
+                .and_then(|viewport| self.store.read_or(viewport, classes::Player::Actor, None))
+        } else {
+            let player = self.canvas_player(this);
+            if player.is_none() {
+                self.diagnostics.log.push("Canvas projection has no viewport controller".to_owned());
+            }
+            player
+        };
+        let Some(player) = player else { return Ok(None) };
+        let location = if given(args, 1) { vec3(args.get(1)) } else { self.store.vector(player, classes::Actor::Location) };
+        let rotation = if given(args, 2) { rot3(args.get(2)) } else { self.store.rotator_of(player, classes::Actor::Rotation) };
+        let start = (None, location, rotation);
+        let (_, eye, rotation) = self.calc_view(player, start)?.unwrap_or(start);
+        let fov = self.store.read_or(player, classes::Controller::FovAngle, 0.0);
+        Ok(Some((eye, rotation, fov)))
     }
 }
 
@@ -591,6 +613,12 @@ fn clip_tile(mut cur: [f32; 2], mut size: [f32; 2], mut uv: [f32; 4], clip: [f32
 }
 
 #[cfg(test)]
+mod hud_callbacks;
+
+#[cfg(test)]
+mod projection;
+
+#[cfg(test)]
 mod clip_tests {
     use super::{Align, CanvasFont, CanvasItem, Wrapped, clip_tile, inset_hud_items};
 
@@ -690,22 +718,29 @@ mod clip_tests {
         let hud = package.class("HUD", None);
         package.property(hud, "PlayerOwner", PropertyType::Object, 0);
         let controller = package.class("PlayerController", None);
+        let player = package.class("Player", None);
+        let viewport = package.class("Viewport", Some(player));
+        package.class("ModViewport", Some(viewport));
         package.property(controller, "Player", PropertyType::Object, 0);
         let dir = package.write_to_temp("hud-world-line").unwrap();
         let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(std::sync::Arc::new(loader));
-        let [hud, controller] = ["HUD", "PlayerController"].map(|name| {
+        let [hud, controller, host, remote, viewport] = ["HUD", "PlayerController", "Player", "Player", "ModViewport"].map(|name| {
             let class = vm.find_class("Fixture", name).unwrap();
             vm.new_object(class, None)
         });
         vm.store.set(hud, classes::HUD::PlayerOwner, Value::Object(Some(controller)));
         let color = Value::Struct(vec![Value::Byte(30), Value::Byte(20), Value::Byte(10), Value::Byte(40)]);
         let mut args = [Value::Vector([1.0, 2.0, 3.0].into()), Value::Vector([4.0, 5.0, 6.0].into()), color];
-        vm.call_native("Draw3DLine", Some(hud), &mut args).unwrap();
-        assert!(vm.media.canvas.items.is_empty());
-        vm.store.set(controller, classes::PlayerController::Player, Value::Object(Some(controller)));
-        vm.call_native("Draw3DLine", Some(hud), &mut args).unwrap();
-        assert_eq!(vm.media.canvas.items, [CanvasItem::WorldLine { from: [1.0, 2.0, 3.0].into(), to: [4.0, 5.0, 6.0].into(), color: [10, 20, 30, 40] }]);
+        vm.host.client.viewport = Some(host);
+        for player in [None, Some(remote), Some(controller), Some(host), Some(viewport)] {
+            vm.store.set(controller, classes::PlayerController::Player, Value::Object(player));
+            assert_eq!(vm.call_native("Draw3DLine", Some(hud), &mut args).unwrap(), None);
+            if player == Some(host) || player == Some(viewport) {
+                assert_eq!(vm.media.canvas.items.pop(), Some(CanvasItem::WorldLine { from: [1.0, 2.0, 3.0].into(), to: [4.0, 5.0, 6.0].into(), color: [10, 20, 30, 40] }));
+            }
+            assert!(vm.media.canvas.items.is_empty());
+        }
     }
 }

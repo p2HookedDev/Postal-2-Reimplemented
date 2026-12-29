@@ -410,7 +410,9 @@ impl<L: LoaderRef> Vm<L> {
         {
             if self.store.physics_of(pawn) != Some(EPhysics::Falling) {
                 self.move_actor(pawn, Vector::new(0.0, 0.0, -WALL_HIT_DROP), Bases::Block)?;
-                self.adjust_from_wall(controller, normal, wall)?;
+                if let Some(current) = self.store.read_or(pawn, classes::Pawn::Controller, None) {
+                    self.adjust_from_wall(current, normal, wall)?;
+                }
             }
             self.event(pawn, crate::states::Event::HitWall, args)?;
         }

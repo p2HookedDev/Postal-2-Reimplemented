@@ -1,5 +1,5 @@
 use p2_math::{Rotator, Vector};
-use crate::enums::EPhysics;
+use crate::enums::{ENetMode, EPhysics};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
 use super::{
@@ -113,10 +113,7 @@ impl<L: LoaderRef> Vm<L> {
         let world = |vm: &Self, b: ObjectId| Some(b) == vm.level || vm.store.read_or(b, classes::Actor::bWorldGeometry, false);
         if old != base {
             if let Some(old) = old.filter(|&o| !world(self, o)) {
-                if let Some(Value::Array(attached)) = self.store.get(old, classes::Actor::Attached) {
-                    let kept = attached.into_iter().filter(|a| *a != Value::Object(Some(actor))).collect();
-                    self.store.set(old, classes::Actor::Attached, Value::Array(kept));
-                }
+                self.store.edit_words(old, classes::Actor::Attached, |words| words.retain(|&word| crate::memory::object(word) != Some(actor)));
                 self.event(old, crate::states::Event::Detach, [Value::Object(Some(actor))])?;
             }
             self.store.set(actor, classes::Actor::Base, Value::Object(base));
@@ -128,16 +125,13 @@ impl<L: LoaderRef> Vm<L> {
                 self.update_relative_rotation(actor);
             }
             if let Some(new) = base.filter(|&b| !world(self, b)) {
-                if let Some(Value::Array(mut attached)) = self.store.get(new, classes::Actor::Attached) {
-                    attached.push(Value::Object(Some(actor)));
-                    self.store.set(new, classes::Actor::Attached, Value::Array(attached));
-                }
+                self.store.edit_words(new, classes::Actor::Attached, |words| words.push(crate::memory::object_word(Some(actor))));
                 self.event(new, crate::states::Event::Attach, [Value::Object(Some(actor))])?;
             }
             self.event(actor, crate::states::Event::BaseChange, Vec::new())?;
         }
         let base = self.store.read_or(actor, classes::Actor::Base, None);
-        if base.is_none_or(|b| world(self, b)) && self.on_bone(actor) {
+        if base.is_none_or(|b| world(self, b)) && self.on_bone(actor) && self.net_mode() != Some(ENetMode::Client) {
             self.store.set(actor, classes::Actor::AttachmentBone, Value::Name(NameId::NONE));
         }
         Ok(())

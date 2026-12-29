@@ -202,13 +202,13 @@ impl Graph {
         route
     }
 
-    fn finish_route(&self, store: &mut ObjectStore, controller: ObjectId, pawn: ObjectId, route: &[usize], first: usize) {
+    fn finish_route(&self, store: &mut ObjectStore, controller: ObjectId, route: &[usize], first: usize) {
         let cache: Vec<Value> = (0..ROUTE_CACHE).map(|i| Value::Object(route.get(first + i).map(|&n| self.nodes[n].actor))).collect();
         store.set(controller, classes::Controller::RouteCache, Value::Array(cache));
         if let (Some(&a), Some(&b)) = (route.get(first), route.get(first + 1))
-            && let Some(spec) = self.nodes[a].specs.iter().find(|s| s.end == b)
+            && let Some(pawn) = store.read_or(controller, classes::Controller::Pawn, None)
         {
-            let radius = spec.radius as f32;
+            let radius = self.nodes[a].specs.iter().find(|s| s.end == b).map_or(0.0, |spec| spec.radius as f32);
             store.set(pawn, classes::Pawn::NextPathRadius, Value::Float(radius));
         }
     }
@@ -347,18 +347,18 @@ impl<L: LoaderRef> Vm<L> {
             group::Nav::FindPathTo => Value::Object(self.find_path(this, None, vec3(args.first()), path_reset(args, 1))?),
             group::Nav::FindRandomDest => {
                 let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(Some(Value::Object(None))) };
-                let weight = self.find_path_toward(this, pawn, None, Vector::ZERO, Evaluator::Random, PathReset::Clear)?;
+                let weight = self.find_path_toward(pawn, None, Vector::ZERO, Evaluator::Random, PathReset::Clear)?;
                 let goal = self.store.read_or(this, classes::Controller::RouteGoal, None).filter(|&g| weight > 0.0 && self.store.is_a(g, Kind::NavigationPoint));
                 Value::Object(goal)
             }
             group::Nav::FindBestInventoryPath => {
                 let Some(pawn) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(Some(Value::Object(None))) };
-                let weight = self.find_path_toward(this, pawn, None, Vector::ZERO, Evaluator::Inventory(float_arg(args, 0)), PathReset::Clear)?;
+                let weight = self.find_path_toward(pawn, None, Vector::ZERO, Evaluator::Inventory(float_arg(args, 0)), PathReset::Clear)?;
                 if let Some(min_weight) = args.first_mut() {
                     *min_weight = Value::Float(weight);
                     outputs.publish(self, 0, Value::Float(weight));
                 }
-                Value::Object(if weight > 0.0 { self.set_path(this, pawn, PathGoal::Initial)? } else { None })
+                Value::Object(if weight > 0.0 { self.set_path(this, PathGoal::Initial)? } else { None })
             }
             group::Nav::actorReachable => {
                 let reachable = match (self.store.read_or(this, classes::Controller::Pawn, None), object_arg(args, 0)) {
@@ -423,18 +423,20 @@ impl<L: LoaderRef> Vm<L> {
         };
         self.store.set(controller, classes::Controller::PendingMover, Value::Object(None));
         self.store.set(controller, classes::Controller::bPreparingMove, Value::Bool(false));
-        let weight = self.find_path_toward(controller, pawn, goal, location, Evaluator::EndPoint, reset)?;
+        let weight = self.find_path_toward(pawn, goal, location, Evaluator::EndPoint, reset)?;
         if weight <= 0.0 {
             return Ok(None);
         }
-        self.set_path(controller, pawn, PathGoal::Initial)
+        self.set_path(controller, PathGoal::Initial)
     }
 
-    fn set_path(&mut self, controller: ObjectId, pawn: ObjectId, goal: PathGoal) -> Result<Option<ObjectId>, Error> {
+    fn set_path(&mut self, controller: ObjectId, goal: PathGoal) -> Result<Option<ObjectId>, Error> {
         let mut best = match self.store.element_of(controller, classes::Controller::RouteCache, 0) {
             Some(Value::Object(next)) => next,
             _ => None,
         };
+        // Script events during the search can replace the controller's pawn.
+        let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else { return Ok(best) };
         if !self.valid_anchor(pawn) {
             return Ok(best);
         }
@@ -457,8 +459,8 @@ impl<L: LoaderRef> Vm<L> {
                             set_goal_list(&mut self.store, controller, goals);
                             return Ok(Some(detour));
                         }
-                        if self.find_path_toward(controller, pawn, Some(detour), Vector::ZERO, Evaluator::EndPoint, PathReset::Clear)? > 0.0 {
-                            best = self.set_path(controller, pawn, PathGoal::Intermediate)?;
+                        if self.find_path_toward(pawn, Some(detour), Vector::ZERO, Evaluator::EndPoint, PathReset::Clear)? > 0.0 {
+                            best = self.set_path(controller, PathGoal::Intermediate)?;
                         }
                     }
                 }
@@ -468,26 +470,28 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(best);
         }
         match best {
-            Some(path) => self.handle_special(controller, pawn, path),
+            Some(path) => self.handle_special(controller, path),
             None => Ok(None),
         }
     }
 
-    fn handle_special(&mut self, controller: ObjectId, pawn: ObjectId, path: ObjectId) -> Result<Option<ObjectId>, Error> {
+    fn handle_special(&mut self, controller: ObjectId, path: ObjectId) -> Result<Option<ObjectId>, Error> {
         if !self.store.read_or(controller, classes::Controller::bCanDoSpecial, false) || goal_list(&self.store, controller)[GOAL_LIST - 1].is_some() {
             return Ok(Some(path));
         }
+        let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else { return Ok(Some(path)) };
         let Some(Value::Object(Some(goal))) = self.event_value(path, crate::states::Event::SpecialHandling, [Value::Object(Some(pawn))])? else {
             return Ok(Some(path));
         };
         if goal == path {
             return Ok(Some(path));
         }
+        let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else { return Ok(Some(path)) };
         if self.actor_reachable(pawn, goal, LineOfSight::Unknown, AnchorCheck::Checked) {
             return Ok(Some(goal));
         }
-        if self.find_path_toward(controller, pawn, Some(goal), Vector::ZERO, Evaluator::EndPoint, PathReset::Clear)? > 0.0 {
-            return self.set_path(controller, pawn, PathGoal::Intermediate);
+        if self.find_path_toward(pawn, Some(goal), Vector::ZERO, Evaluator::EndPoint, PathReset::Clear)? > 0.0 {
+            return self.set_path(controller, PathGoal::Intermediate);
         }
         Ok(Some(path))
     }
@@ -625,16 +629,19 @@ impl<L: LoaderRef> Vm<L> {
         let visited = visited as f32;
         if ready && best < self.store.read_or(item, classes::Pickup::MaxDesireability, 0.0) / visited {
             let desire = self.event_value(controller, "Desireability", [Value::Object(Some(item))])?;
-            return Ok(desire.as_ref().map_or(0.0, float) / visited);
+            // The script can change the marker's cost while rating the pickup.
+            let cost = self.store.read_or(spot, classes::NavigationPoint::visitedWeight, UNVISITED);
+            return Ok(desire.as_ref().map_or(0.0, float) / cost as f32);
         }
         Ok(0.0)
     }
 
-    fn find_path_toward(&mut self, controller: ObjectId, pawn: ObjectId, goal: Option<ObjectId>, goal_location: Vector, evaluator: Evaluator, reset: PathReset) -> Result<f32, Error> {
+    fn find_path_toward(&mut self, pawn: ObjectId, goal: Option<ObjectId>, goal_location: Vector, evaluator: Evaluator, reset: PathReset) -> Result<f32, Error> {
+        self.store.set(pawn, classes::Pawn::NextPathRadius, Value::Float(0.0));
+        let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None) else { return Ok(0.0) };
         if self.graph().nodes.is_empty() {
             return Ok(0.0);
         }
-        self.store.set(pawn, classes::Pawn::NextPathRadius, Value::Float(0.0));
         let specified_end = evaluator == Evaluator::EndPoint;
         let mut goal_location = goal_location;
         let mut goal = goal;
@@ -717,8 +724,11 @@ impl<L: LoaderRef> Vm<L> {
         self.nav_graph = Some(graph);
         let (best, best_weight) = searched?;
         let best = best.and_then(|best| self.graph().index.get(&best).copied());
-        if let Some(best) = best {
-            self.set_route_cache(controller, pawn, &FoundRoute { best, start_distance, end_distance });
+        // A path evaluator can transfer the searching pawn to another controller.
+        if let Some(best) = best
+            && let Some(owner) = self.store.read_or(pawn, classes::Pawn::Controller, None)
+        {
+            self.set_route_cache(owner, &FoundRoute { best, start_distance, end_distance });
         }
         Ok(best_weight)
     }
@@ -803,14 +813,14 @@ impl<L: LoaderRef> Vm<L> {
             && self.reached_destination(pawn, location, self.store.vector(anchor, classes::Actor::Location) - location, Some(anchor))
     }
 
-    fn set_route_cache(&mut self, controller: ObjectId, pawn: ObjectId, found: &FoundRoute) {
+    fn set_route_cache(&mut self, controller: ObjectId, found: &FoundRoute) {
         let graph = self.nav_graph.get_or_insert_with(Graph::default);
         let route = graph.start_route(&mut self.store, controller, found);
         let mut first = 0;
         if let Some(&n) = route.get(1) {
             let (next, next_location, start_location) = (graph.nodes[n].actor, graph.nodes[n].location, graph.nodes[route[0]].location);
             first = 1;
-            if found.start_distance > 0.0 {
+            if found.start_distance > 0.0 && let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) {
                 let location = self.store.vector(pawn, classes::Actor::Location);
                 let to_pawn = (location - next_location).size();
                 let along = (start_location - next_location).size();
@@ -821,7 +831,7 @@ impl<L: LoaderRef> Vm<L> {
                 first = usize::from(skip);
             }
         }
-        self.nav_graph.get_or_insert_with(Graph::default).finish_route(&mut self.store, controller, pawn, &route, first);
+        self.nav_graph.get_or_insert_with(Graph::default).finish_route(&mut self.store, controller, &route, first);
     }
 
     pub(crate) fn actor_reachable(&mut self, pawn: ObjectId, target: ObjectId, sight: LineOfSight, anchor: AnchorCheck) -> bool {

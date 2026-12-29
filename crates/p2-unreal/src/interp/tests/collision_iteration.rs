@@ -146,16 +146,14 @@ fn spawn_on_first_hit() -> PackageBuilder {
         let head = code.token(Token::Iterator).byte(0x61).byte(65)
             .token(Token::ObjectConst).object(class).token(Token::InstanceVariable).object(current)
             .token(Token::FloatConst).int(400.0_f32.to_bits() as i32).token(Token::EndFunctionParms);
-        let spawn_once = |code: Script| code.token(Token::LetBool).token(Token::InstanceVariable).object(once).token(Token::False)
-            .token(Token::Let).token(Token::InstanceVariable).object(child).byte(0x61).byte(22)
+        let spawn = |code: Script| code.token(Token::Let).token(Token::InstanceVariable).object(child).byte(0x61).byte(22)
             .token(Token::ObjectConst).object(class).token(Token::EndFunctionParms);
         let body = |code: Script| {
             let code = append_seen(code, seen, current);
             if f == touch {
                 return code;
             }
-            let next = code.offset() + 8 + spawn_once(Script::new()).offset();
-            spawn_once(code.token(Token::JumpIfNot).word(next as u16).token(Token::InstanceVariable).object(once))
+            run_once(code, once, spawn)
         };
         let pop = head.offset() + 3 + body(Script::new()).offset();
         let code = body(head.word(pop as u16)).token(Token::IteratorNext);

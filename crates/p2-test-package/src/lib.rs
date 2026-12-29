@@ -32,6 +32,10 @@ impl Script {
         self.byte(token as u8)
     }
 
+    pub fn return_void(self) -> Self {
+        self.token(Token::Return).token(Token::Nothing)
+    }
+
     pub fn byte(mut self, value: u8) -> Self {
         self.bytes.push(value);
         self.size += 1;
@@ -54,6 +58,11 @@ impl Script {
         compact(&mut self.bytes, reference);
         self.size += 4;
         self
+    }
+
+    pub fn context_field(self, receiver: i32, field: i32, width: u8) -> Self {
+        self.token(Token::Context).token(Token::InstanceVariable).object(receiver)
+            .word(5).byte(width).token(Token::InstanceVariable).object(field)
     }
 
     pub fn offset(&self) -> u32 {

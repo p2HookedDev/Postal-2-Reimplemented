@@ -18,6 +18,10 @@ mod playback;
 mod notify;
 mod sequences;
 mod root;
+#[cfg(test)]
+mod completion;
+#[cfg(test)]
+mod weapon_switch;
 
 const MAX_CHANNEL: i32 = 256;
 const START_LOOP: f32 = 1e-4;

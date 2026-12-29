@@ -373,7 +373,10 @@ impl<L: LoaderRef> Code<L> {
         let sight = natives::ItemSight::of(vm, function.native_id, target, &values);
         let touching = natives::TouchingWalk::of(vm, function.native_id, target, &values);
         let walk = vm.list_walk(function.native_id, target, values, first_new);
-        let iteration = Iteration { items, next: 0, targets, end, body: each.body, walk, sight, touching };
+        // TraceActors preserves the previous result when a hit fails its class test.
+        let clear_before_scan = function.native_id != Some(Native::TraceActors)
+            && targets[0].as_ref().is_some_and(|place| matches!(place.root, super::Root::Instance(_)));
+        let iteration = Iteration { items, next: 0, targets, clear_before_scan, end, body: each.body, walk, sight, touching };
         Ok(vm.advance(frame, iteration))
     }
 

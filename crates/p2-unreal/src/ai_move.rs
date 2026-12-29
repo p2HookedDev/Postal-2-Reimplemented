@@ -84,7 +84,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(Some(Value::Bool(current == number)));
             }
             group::Move::MoveTo | group::Move::MoveToWithRadius => {
-                let Some(pawn) = pawn else {
+                let Some(original) = pawn else {
                     if native == group::Move::MoveToWithRadius {
                         self.diagnostics.log.push(NO_RADIUS_MOVE_PAWN.to_owned());
                     }
@@ -97,7 +97,7 @@ impl<L: LoaderRef> Vm<L> {
                     true => (optional_float(args, 2, DEFAULT_TARGET_RADIUS), optional_float(args, 3, 1.0), bool_arg(args, 4)),
                     false => (0.0, optional_float(args, 2, 1.0), bool_arg(args, 3)),
                 };
-                self.set_walking(pawn, walk)?;
+                let Some(pawn) = self.set_walking(this, original, walk)? else { return Ok(None) };
                 self.store.set(this, classes::Controller::MoveTarget, Value::Object(None));
                 self.store.set(pawn, classes::Pawn::bReducedSpeed, Value::Bool(false));
                 self.store.set(pawn, classes::Pawn::DesiredSpeed, Value::Float(self.desired_speed(pawn, speed)));
@@ -105,7 +105,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.store.set(pawn, classes::Pawn::NextPathRadius, Value::Float(0.0));
                 self.store.set(this, classes::Controller::Focus, Value::Object(focus));
                 if radius_version {
-                    let timer = self.store.read_or(pawn, classes::FPSPawn::PathCheckTimePoint, 0.0);
+                    let timer = self.store.read_or(original, classes::FPSPawn::PathCheckTimePoint, 0.0);
                     self.store.set(this, classes::Controller::MoveTimer, Value::Float(timer));
                     self.store.set(this, classes::FPSController::TargetRadius, Value::Float(radius));
                 } else {
@@ -117,12 +117,12 @@ impl<L: LoaderRef> Vm<L> {
                     self.store.set_vector(this, classes::Controller::FocalPoint, destination);
                 }
                 self.store.set(this, classes::Controller::bAdvancedTactics, Value::Bool(false));
-                self.start_move(this, pawn, destination);
-                self.move_toward(pawn, destination, None, radius_version.then_some(radius))?;
-                self.latent_wait(if radius_version { LatentMove::MoveToWithRadius } else { LatentMove::MoveTo });
+                let action = if radius_version { LatentMove::MoveToWithRadius } else { LatentMove::MoveTo };
+                self.start_move(this, pawn, destination, action);
+                self.move_toward(if radius_version { original } else { pawn }, destination, None, radius_version.then_some(radius))?;
             }
             group::Move::MoveToward | group::Move::MoveTowardWithRadius => {
-                let (Some(target), Some(pawn)) = (object_arg(args, 0), pawn) else { return Ok(None) };
+                let (Some(target), Some(original)) = (object_arg(args, 0), pawn) else { return Ok(None) };
                 let radius_version = native == group::Move::MoveTowardWithRadius;
                 let focus = if given(args, 1) { object_arg(args, 1) } else { Some(target) };
                 let first = usize::from(radius_version);
@@ -130,14 +130,14 @@ impl<L: LoaderRef> Vm<L> {
                 let speed = optional_float(args, 2 + first, 1.0);
                 let offset = optional_float(args, 3 + first, 0.0);
                 let strafing = bool_arg(args, 4 + first);
-                self.set_walking(pawn, bool_arg(args, 5 + first))?;
+                let Some(pawn) = self.set_walking(this, original, bool_arg(args, 5 + first))? else { return Ok(None) };
                 self.store.set(pawn, classes::Pawn::bReducedSpeed, Value::Bool(false));
                 self.store.set(pawn, classes::Pawn::DesiredSpeed, Value::Float(self.desired_speed(pawn, speed)));
                 self.store.set(this, classes::Controller::MoveTarget, Value::Object(Some(target)));
                 self.store.set(this, classes::Controller::Focus, Value::Object(focus));
                 let destination = self.store.vector(target, classes::Actor::Location);
                 if radius_version {
-                    let timer = self.store.read_or(pawn, classes::FPSPawn::PathCheckTimeActor, 0.0);
+                    let timer = self.store.read_or(original, classes::FPSPawn::PathCheckTimeActor, 0.0);
                     self.store.set(this, classes::Controller::MoveTimer, Value::Float(timer));
                     self.store.set(this, classes::FPSController::TargetRadius, Value::Float(radius));
                 } else if self.store.is_a(target, Kind::Pawn) {
@@ -148,20 +148,26 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 self.store.set_vector(this, classes::Controller::Destination, destination);
                 self.store.set(this, classes::Controller::bAdvancedTactics, Value::Bool(strafing));
-                self.start_move(this, pawn, destination);
+                let action = if radius_version { LatentMove::MoveTowardWithRadius } else { LatentMove::MoveToward };
+                self.start_move(this, pawn, destination, action);
                 let mut destination_offset = 0.0;
+                let mut moving = pawn;
                 if self.store.is_a(target, Kind::NavigationPoint) {
                     if self.store.read_or(target, classes::NavigationPoint::bSpecialMove, false) {
                         self.event(target, crate::states::Event::SuggestMovePreparation, [Value::Object(Some(pawn))])?;
+                        let Some(current) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(None) };
+                        moving = current;
                     }
-                    self.take_current_path(this, pawn, target)?;
+                    self.take_current_path(this, moving, target)?;
+                    let Some(current) = self.store.read_or(this, classes::Controller::Pawn, None) else { return Ok(None) };
+                    moving = current;
                     let straight = self.store.read_or(target, classes::NavigationPoint::bNeverUseStrafing, false) || self.store.read_or(target, classes::NavigationPoint::bForceNoStrafing, false);
                     if !radius_version && !straight {
                         if let Some(path) = self.store.read_or(this, classes::Controller::CurrentPath, None) {
-                            self.set_up_serpentine(pawn, path);
+                            self.set_up_serpentine(moving, path);
                         }
                         if self.store.read_or(this, classes::Controller::RouteGoal, None) != Some(target) {
-                            let room = (self.store.read_or(pawn, classes::Pawn::NextPathRadius, 0.0) - self.store.read_or(pawn, classes::Actor::CollisionRadius, 0.0)).max(0.0);
+                            let room = (self.store.read_or(moving, classes::Pawn::NextPathRadius, 0.0) - self.store.read_or(moving, classes::Actor::CollisionRadius, 0.0)).max(0.0);
                             destination_offset = (self.rng.frand() * 0.3 + 0.7) * room;
                         }
                     }
@@ -169,12 +175,14 @@ impl<L: LoaderRef> Vm<L> {
                 if offset != 0.0 {
                     destination_offset = offset;
                 }
-                self.store.set(pawn, classes::Pawn::DestinationOffset, Value::Float(destination_offset));
-                self.store.set(pawn, classes::Pawn::NextPathRadius, Value::Float(0.0));
+                self.store.set(moving, classes::Pawn::DestinationOffset, Value::Float(destination_offset));
+                self.store.set(moving, classes::Pawn::NextPathRadius, Value::Float(0.0));
                 if !self.store.read_or(this, classes::Controller::bPreparingMove, false) {
-                    self.move_toward(pawn, destination, Some(target), radius_version.then_some(radius))?;
+                    let destination = self.store.vector(this, classes::Controller::Destination);
+                    let goal = self.store.read_or(this, classes::Controller::MoveTarget, None);
+                    let radius = radius_version.then(|| self.store.read_or(this, classes::FPSController::TargetRadius, radius));
+                    self.move_toward(if radius_version { original } else { moving }, destination, goal, radius)?;
                 }
-                self.latent_wait(if radius_version { LatentMove::MoveTowardWithRadius } else { LatentMove::MoveToward });
             }
             group::Move::FinishRotation => self.latent_wait(LatentMove::FinishRotation),
             group::Move::EndClimbLadder => self.end_climb_ladder(this, pawn),
@@ -212,7 +220,11 @@ impl<L: LoaderRef> Vm<L> {
         self.script.latent.movement = Some(action);
     }
 
-    fn start_move(&mut self, controller: ObjectId, pawn: ObjectId, destination: Vector) {
+    fn start_move(&mut self, controller: ObjectId, pawn: ObjectId, destination: Vector, action: LatentMove) {
+        if let Some(state) = self.script.states.of_mut(controller) {
+            state.latent_move = Some(action);
+        }
+        self.latent_wait(action);
         self.store.set(controller, classes::Controller::bAdjusting, Value::Bool(false));
         self.store.set(controller, classes::Controller::CurrentPath, Value::Object(None));
         self.store.set_vector(controller, classes::Controller::AdjustLoc, destination);
@@ -334,11 +346,13 @@ impl<L: LoaderRef> Vm<L> {
         heading
     }
 
-    fn set_walking(&mut self, pawn: ObjectId, walk: bool) -> Result<(), Error> {
-        if walk != self.store.read_or(pawn, classes::Pawn::bIsWalking, false) {
-            self.event(pawn, crate::states::Event::SetWalking, [Value::Bool(walk)])?;
+    fn set_walking(&mut self, controller: ObjectId, pawn: ObjectId, walk: bool) -> Result<Option<ObjectId>, Error> {
+        if walk == self.store.read_or(pawn, classes::Pawn::bIsWalking, false) {
+            return Ok(Some(pawn));
         }
-        Ok(())
+        self.event(pawn, crate::states::Event::SetWalking, [Value::Bool(walk)])?;
+        // The radius variants keep the original pawn only for the timer and first step.
+        Ok(self.store.read_or(controller, classes::Controller::Pawn, None))
     }
 
     fn desired_speed(&self, pawn: ObjectId, speed: f32) -> f32 {
@@ -730,7 +744,7 @@ impl<L: LoaderRef> Vm<L> {
             let rotation = self.store.rotator_of(pawn, classes::Actor::Rotation);
             self.store.set(controller, classes::Actor::Rotation, Value::Rotator(rotation));
         }
-        if self.sight_paused() || self.store.read_or(controller, classes::Actor::bStasis, false) {
+        if self.paused() {
             return Ok(());
         }
         self.check_monitored_pawn(controller)

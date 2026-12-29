@@ -176,6 +176,7 @@ struct Iteration {
     items: Vec<Value>,
     next: usize,
     targets: [Option<Place>; 3],
+    clear_before_scan: bool,
     end: usize,
     body: usize,
     walk: Option<ListWalk>,

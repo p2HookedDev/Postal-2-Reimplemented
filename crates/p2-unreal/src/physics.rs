@@ -199,6 +199,8 @@ pub(crate) use pawn::PawnStep;
 mod rotation;
 mod sweep;
 mod walking;
+#[cfg(test)]
+mod wall_events;
 
 #[cfg(test)]
 mod tests {

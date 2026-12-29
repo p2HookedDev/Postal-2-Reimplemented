@@ -11,13 +11,11 @@ pub(super) fn damage_recorder(p: &mut PackageBuilder, class: i32, vector: Ty, ow
         ("Momentum", vector), ("DamageType", Ty::Object)] {
         p.property(event, name, ty, CPF_PARM);
     }
-    let member = |code: Script, field| code.token(Token::Context).token(Token::InstanceVariable).object(owner)
-        .word(5).byte(4).token(Token::InstanceVariable).object(field);
     let mut code = Script::new();
     for pair in fields.windows(2) {
-        code = member(member(code.token(Token::Let), pair[0]), pair[1]);
+        code = code.token(Token::Let).context_field(owner, pair[0], 4).context_field(owner, pair[1], 4);
     }
-    (event, member(code.token(Token::Let), *fields.last().unwrap()))
+    (event, code.token(Token::Let).context_field(owner, *fields.last().unwrap(), 4))
 }
 
 #[test]

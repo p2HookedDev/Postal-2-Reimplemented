@@ -60,6 +60,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn advance(&mut self, frame: &mut Frame, mut iteration: Iteration) -> Flow {
+        if iteration.clear_before_scan && let Some(place) = &iteration.targets[0] {
+            self.write_place(frame, place, Value::Object(None));
+        }
         let item = loop {
             if let Some(touching) = &mut iteration.touching {
                 let Some(object) = touching.next(&self.store, &mut iteration.next) else { return self.end_iteration(frame, &iteration) };
@@ -103,7 +106,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn end_iteration(&mut self, frame: &mut Frame, iteration: &Iteration) -> Flow {
-        if let Some(place) = &iteration.targets[0] {
+        if !iteration.clear_before_scan && let Some(place) = &iteration.targets[0] {
             self.write_place(frame, place, Value::Object(None));
         }
         Flow::Goto(iteration.end + 1)

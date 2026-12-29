@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     BspHulls, CYLINDER_PULL_BACK, Hit, MeshCollision, Primitive, Sides, box_check, fast_line_check, line_check_node, line_pull_back_units, mesh_box_check, mesh_box_overlaps, mesh_line_check,
-    mesh_line_check_at, point_check, point_zone, pull_back, pull_back_units, segment_cylinder, terrain_box_check, terrain_line_check, zone_hops,
+    mesh_line_check_at, point_check, point_zone, pull_back, pull_back_units, segment_cylinder, sweep::terrain_box_contact, terrain_box_check, terrain_line_contact, zone_hops,
 };
 
 const GRID_CELL: f32 = 512.0;
@@ -20,6 +20,13 @@ const LEVEL_PULL_BACK: f32 = 0.5;
 pub enum Struck {
     Bsp,
     Actor(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitSurface {
+    Bsp(usize),
+    Terrain(usize, usize),
+    Mesh(u32),
 }
 
 #[derive(Clone)]
@@ -246,37 +253,54 @@ impl StaticWorld {
     }
 
     pub fn level(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Struck, Hit, Option<usize>)> {
-        if extent != Vector::ZERO {
-            let bsp = self.bsp_box(start, end, extent).map(|hit| (Struck::Bsp, hit));
-            let terrain = self.terrain_hits(start, end, LEVEL_PULL_BACK, |t| terrain_box_check(t, start, end, extent)).map(|(owner, hit)| (Struck::Actor(owner), hit));
-            return bsp.into_iter().chain(terrain).min_by(earliest).map(|(struck, hit)| (struck, hit, None));
-        }
-        let bsp = self.model.as_ref().and_then(|model| line_check_node(model, start, end)).map(|(hit, node)| (Struck::Bsp, pull_back(start, end, hit, LEVEL_PULL_BACK), node));
-        let terrain = self.terrain_hits(start, end, LEVEL_PULL_BACK, |t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|(owner, hit)| (Struck::Actor(owner), hit, None));
+        self.level_contact(start, end, extent).map(|(struck, hit, surface)| {
+            let node = match surface {
+                Some(HitSurface::Bsp(node)) => Some(node),
+                _ => None,
+            };
+            (struck, hit, node)
+        })
+    }
+
+    pub fn level_contact(&self, start: Vector, end: Vector, extent: Vector) -> Option<(Struck, Hit, Option<HitSurface>)> {
+        let line = extent == Vector::ZERO;
+        let bsp = if line {
+            self.model.as_ref().and_then(|model| line_check_node(model, start, end))
+                .map(|(hit, node)| (Struck::Bsp, pull_back(start, end, hit, LEVEL_PULL_BACK), node.map(HitSurface::Bsp)))
+        } else {
+            self.bsp_box(start, end, extent).map(|hit| (Struck::Bsp, hit, None))
+        };
+        let terrain = self.terrain_hits(start, end, LEVEL_PULL_BACK, |t| {
+            if line { terrain_line_contact(t, start, end, Sides::FrontOnly) } else { terrain_box_contact(t, start, end, extent) }
+        }).map(|(owner, hit, (x, y))| (Struck::Actor(owner), hit, Some(HitSurface::Terrain(x, y))));
         bsp.into_iter().chain(terrain).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
     }
 
     pub fn meshes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit)> {
+        self.mesh_contact(start, end, extent, keep).map(|(owner, hit, _)| (owner, hit))
+    }
+
+    pub fn mesh_contact(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit, Option<HitSurface>)> {
         if extent != Vector::ZERO {
-            return self.mesh_boxes(start, end, extent, keep);
+            return self.mesh_boxes(start, end, extent, keep).map(|(owner, hit)| (owner, hit, None));
         }
         let length = (end - start).size();
         let keep = &keep;
         self.line_grid.with_near(start, end, 0.0, |near| {
             let kept = || near.iter().map(move |&i| &self.lines[i]).filter(move |shape| keep(shape.owner));
-            let (hit, index, _) = mesh_line_check_at(kept().map(|shape| &*shape.shape), start, end)?;
+            let (hit, index, triangle) = mesh_line_check_at(kept().map(|shape| &*shape.shape), start, end)?;
             let shape = kept().nth(index)?;
-            Some((shape.owner, pull_back(start, end, hit, line_pull_back_units(shape.primitive, length))))
+            Some((shape.owner, pull_back(start, end, hit, line_pull_back_units(shape.primitive, length)), shape.shape.slot(triangle).map(HitSurface::Mesh)))
         })
     }
 
     pub fn terrain_and_boxes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit)> {
-        let terrain = self.terrain_hits(start, end, LEVEL_PULL_BACK, |t| terrain_box_check(t, start, end, extent));
+        let terrain = self.terrain_hits(start, end, LEVEL_PULL_BACK, |t| terrain_box_contact(t, start, end, extent)).map(|(owner, hit, _)| (owner, hit));
         terrain.chain(self.mesh_boxes(start, end, extent, keep)).min_by(earliest)
     }
 
     pub fn lines(&self, start: Vector, end: Vector, keep: impl Fn(u32) -> bool) -> Option<Hit> {
-        let terrain = self.terrain_hits(start, end, 0.0, |t| terrain_line_check(t, start, end, Sides::FrontOnly)).map(|(_, hit)| hit);
+        let terrain = self.terrain_hits(start, end, 0.0, |t| terrain_line_contact(t, start, end, Sides::FrontOnly)).map(|(_, hit, _)| hit);
         let mesh = self.line_grid.with_near(start, end, 0.0, |near| mesh_line_check(near.iter().map(|&i| &self.lines[i]).filter(|shape| keep(shape.owner)).map(|shape| &*shape.shape), start, end));
         terrain.chain(mesh).min_by(|a, b| a.time.total_cmp(&b.time))
     }
@@ -304,10 +328,11 @@ impl StaticWorld {
         })
     }
 
-    fn terrain_hits(&self, start: Vector, end: Vector, pull: f32, check: impl Fn(&Terrain) -> Option<Hit>) -> impl Iterator<Item = (u32, Hit)> {
+    fn terrain_hits(&self, start: Vector, end: Vector, pull: f32, check: impl Fn(&Terrain) -> Option<(Hit, (usize, usize))>) -> impl Iterator<Item = (u32, Hit, (usize, usize))> {
         self.terrains.iter().filter_map(move |t| {
-            let hit = pull_back(start, end, check(&t.terrain)?, pull);
-            (self.owner_at(hit.location) == Some(t.zone)).then_some((t.owner, hit))
+            let (hit, quad) = check(&t.terrain)?;
+            let hit = pull_back(start, end, hit, pull);
+            (self.owner_at(hit.location) == Some(t.zone)).then_some((t.owner, hit, quad))
         })
     }
 }

@@ -37,25 +37,26 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
             return Ok(None);
         }
         group::Placement::SetBase => {
-            let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
+            let Some(this) = this else { return Ok(None) };
             let base = object_arg(args, 0);
             let floor = match args.get(1) {
                 Some(value) if is_struct_value(value) => vec3(Some(value)),
                 _ => [0.0, 0.0, 1.0].into(),
             };
             vm.set_base(this, base, floor)?;
-            Value::Bool(true)
+            return Ok(None);
         }
         group::Placement::SetOwner => {
-            let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
+            let Some(this) = this else { return Ok(None) };
             vm.set_owner(this, object_arg(args, 0))?;
-            Value::Bool(true)
+            return Ok(None);
         }
         group::Placement::SetCollision | group::Placement::SetCollisionSize | group::Placement::SetDrawScale | group::Placement::SetDrawScale3D | group::Placement::SetStaticMesh | group::Placement::SetDrawType
         => {
-            let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
-            set_actor_properties(vm, native, this, args)?;
-            Value::Bool(true)
+            if let Some(this) = this {
+                set_actor_properties(vm, native, this, args)?;
+            }
+            return Ok((native == group::Placement::SetCollisionSize).then_some(Value::Bool(this.is_some())));
         }
         group::Placement::SetRelativeLocation => {
             let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
@@ -81,9 +82,8 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
             };
             if native == group::Placement::AttachToBone {
                 let bone = name_arg(args, 1);
-                let wanted = vm.store.name(bone).to_ascii_lowercase();
-                let matched = vm.skeletal_mesh(this).is_some_and(|mesh| {
-                    vm.posed_mesh(mesh).is_none_or(|mesh| mesh.match_ref_bone(&wanted).is_some())
+                let matched = bone != NameId::NONE && vm.skeletal_mesh(this).is_some_and(|mesh| {
+                    vm.posed_mesh(mesh).is_none_or(|mesh| mesh.match_ref_bone(&vm.store.name(bone).to_ascii_lowercase()).is_some())
                 });
                 if !matched {
                     return Ok(Some(Value::Bool(false)));
@@ -322,6 +322,9 @@ fn controller_list<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sense, this: Opt
         vm.store.set(level, classes::LevelInfo::ControllerList, Value::Object(Some(this)));
     }
 }
+
+#[cfg(test)]
+mod attachments;
 
 #[cfg(test)]
 mod tests {

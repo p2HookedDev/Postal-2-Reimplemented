@@ -163,16 +163,30 @@ impl ObjectStore {
 
     #[inline]
     pub(crate) fn member_words<const N: usize>(&self, object: ObjectId, property: impl PropertyName) -> Option<[(u32, memory::Shape); N]> {
-        const { assert!(N <= 3, "member_words reaches a struct's first three members (`MemLayout::head`)") };
         self.check_drawn_read(property);
         let object_ref = self.object(object);
         let (base, memory::Shape::Struct(id)) = property.word_in(self, object_ref.class?)? else { return None };
+        Some(self.struct_words(object_ref, base, id))
+    }
+
+    pub(crate) fn fixed_members<const N: usize>(&self, object: ObjectId, property: impl PropertyName, index: usize) -> Option<[Value; N]> {
+        let field = self.field(object, property)?;
+        let memory::Shape::Struct(id) = field.shape else { return None };
+        if index >= field.dim as usize {
+            return None;
+        }
+        let base = field.word + index as u32 * field.words;
+        Some(self.struct_words(self.object(object), base, id).map(|(word, shape)| memory::scalar(word, shape)))
+    }
+
+    fn struct_words<const N: usize>(&self, object: &Object, base: u32, id: memory::LayoutId) -> [(u32, memory::Shape); N] {
+        const { assert!(N <= 3, "Only the first three members are in MemLayout::head") };
         let head = &self.memory.get(id).head;
-        let words = &object_ref.mem().words;
-        Some(std::array::from_fn(|i| match head.get(i) {
+        let words = &object.mem().words;
+        std::array::from_fn(|i| match head.get(i) {
             Some(&(word, shape)) if shape != memory::Shape::Map => (words.get((base + word) as usize).copied().unwrap_or(0), shape),
             _ => (0, memory::Shape::Map),
-        }))
+        })
     }
 
     pub fn color_of(&self, object: ObjectId, property: impl PropertyName) -> Option<[u8; 4]> {

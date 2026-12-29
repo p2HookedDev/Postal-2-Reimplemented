@@ -1,6 +1,6 @@
 use p2_math::Vector;
 use rustc_hash::FxHashSet;
-use crate::enums::EProbe;
+use crate::enums::{ENetRole, EProbe};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
 use crate::classes;
 use crate::native::Field;
@@ -275,12 +275,8 @@ impl<L: LoaderRef> Vm<L> {
         (in_view && !self.any_hit(eye, seen_at, Vector::ZERO, Some(trigger), trace::WORLD)).then_some(player)
     }
 
-    pub(crate) fn sight_paused(&self) -> bool {
-        self.level.is_some_and(|level| self.store.read_or(level, classes::LevelInfo::Pauser, None).is_some())
-    }
-
     pub(crate) fn controller_sight(&mut self, controller: ObjectId, delta: f32) -> Result<(), Error> {
-        if self.sight_paused() || self.store.read_or(controller, classes::Actor::bStasis, false) {
+        if self.paused() || self.store.read_or(controller, classes::Actor::Role, ENetRole::Authority as u8) != ENetRole::Authority as u8 {
             return Ok(());
         }
         if self.store.read_or(controller, classes::Controller::SightCounter, 0.0) < 0.0 {
@@ -330,7 +326,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn player_sight(&mut self, controller: ObjectId, delta: f32) -> Result<(), Error> {
-        if self.sight_paused() {
+        if self.paused() {
             return Ok(());
         }
         let counter = self.store.read_or(controller, classes::Controller::SightCounter, 0.0);

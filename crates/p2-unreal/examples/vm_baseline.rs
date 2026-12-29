@@ -202,7 +202,7 @@ fn prepare(loader: Arc<Loader>, work: Work) -> impl FnMut(usize) -> i64 {
         }
         Work::Property => Some("Read"),
         Work::CollidingActors => {
-            radius::populate(&mut vm, class);
+            radius::populate(&mut vm, class, 0);
             Some(radius::WALK)
         }
         Work::PickTarget | Work::PickShared => {
@@ -250,7 +250,7 @@ fn prepare(loader: Arc<Loader>, work: Work) -> impl FnMut(usize) -> i64 {
     }
 }
 
-fn report(work: Work, phase: &str, n: usize, mut samples: Vec<(u128, u64)>, checksum: i64) {
+fn report(work: impl std::fmt::Debug, phase: &str, n: usize, mut samples: Vec<(u128, u64)>, checksum: i64) {
     samples.sort_unstable();
     let time = |rank: usize| samples[rank].0 as f64 / n as f64;
     let counts = samples.iter().map(|s| s.1);
@@ -269,16 +269,34 @@ fn sample(run: &mut impl FnMut(usize) -> i64, n: usize, checksum: &mut i64) -> (
     (elapsed, allocations.count_total)
 }
 
+fn measure<F: FnMut(usize) -> i64>(work: impl Copy + std::fmt::Debug, prepare: impl Fn() -> F, initial: i64, expected: i64) {
+    let mut cold = 0;
+    let samples = (0..SAMPLES).map(|_| sample(&mut prepare(), 1, &mut cold)).collect();
+    assert_eq!(cold, initial * SAMPLES as i64);
+    report(work, "first", 1, samples, cold);
+
+    let mut run = prepare();
+    black_box(run(WARMUP));
+    let mut warm = 0;
+    let samples = (0..SAMPLES).map(|_| sample(&mut run, BATCH, &mut warm)).collect();
+    assert_eq!(warm, expected);
+    report(work, "warm", BATCH, samples, warm);
+}
+
 fn main() {
+    let radius_only = std::env::args().skip(1).any(|arg| arg == "--radius");
     let (standard, dispatch) = loaders();
     let lookups = lookup_loader();
     let controllers = targets::loader();
-    let nearby = radius::loader();
+    let (nearby, moving) = radius::loaders();
     println!("{SAMPLES} samples, first use x1, warmup {WARMUP}, warm x{BATCH}, median/p95 per operation");
     for work in [Work::Property, Work::Virtual, Work::Assignment, Work::Output, Work::State,
         Work::Alternating, Work::Overflow, Work::Delegate, Work::StringWrite, Work::ObjectPath, Work::Fields, Work::Collisions,
         Work::ObjectMiss, Work::UserPath, Work::StringLong, Work::StringWide, Work::LoadedMiss, Work::PickTarget, Work::PickShared,
         Work::CollidingActors] {
+        if radius_only && !matches!(work, Work::CollidingActors) {
+            continue;
+        }
         let loader = match work {
             Work::Alternating | Work::Overflow | Work::Delegate => &dispatch,
             Work::StringWrite | Work::StringLong | Work::StringWide | Work::ObjectPath | Work::ObjectMiss
@@ -287,8 +305,6 @@ fn main() {
             Work::CollidingActors => &nearby,
             _ => &standard,
         };
-        let mut cold = 0;
-        let samples = (0..SAMPLES).map(|_| sample(&mut prepare(loader.clone(), work), 1, &mut cold)).collect();
         let initial = match work {
             Work::Property | Work::Virtual | Work::Alternating | Work::Overflow => 7,
             Work::StringWrite => TEXT.len() as i64,
@@ -300,13 +316,6 @@ fn main() {
             Work::Fields | Work::Collisions | Work::PickShared => 1,
             Work::Delegate | Work::Assignment | Work::Output | Work::State => 8,
         };
-        assert_eq!(cold, initial * SAMPLES as i64);
-        report(work, "first", 1, samples, cold);
-
-        let mut run = prepare(loader.clone(), work);
-        black_box(run(WARMUP));
-        let mut warm = 0;
-        let samples = (0..SAMPLES).map(|_| sample(&mut run, BATCH, &mut warm)).collect();
         let start = 7 + WARMUP as i64;
         let n = (BATCH * SAMPLES) as i64;
         let expected = match work {
@@ -320,8 +329,10 @@ fn main() {
             Work::Assignment | Work::Output => n * start + n * (n + 1) / 2,
             Work::State => SAMPLES as i64 * start + n * (SAMPLES as i64 + 1) / 2,
         };
-        assert_eq!(warm, expected);
-        report(work, "warm", BATCH, samples, warm);
+        measure(work, || prepare(loader.clone(), work), initial, expected);
     }
-    targets::verify(controllers);
+    radius::measure_movement(moving);
+    if !radius_only {
+        targets::verify(controllers);
+    }
 }

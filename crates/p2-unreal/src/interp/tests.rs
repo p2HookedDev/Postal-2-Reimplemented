@@ -10,10 +10,14 @@ mod damage_order;
 mod damping;
 mod dispatch;
 mod engine;
+mod inventory;
+mod iterator_outputs;
 mod native_inputs;
 mod native_outputs;
 mod outputs;
 mod radius_outputs;
+mod sight_outputs;
+mod surfaces;
 mod switches;
 
 #[test]
@@ -83,6 +87,15 @@ fn fixture(package: PackageBuilder, tag: &str) -> (Vm<Arc<Loader>>, ClassId, Obj
     let class = vm.find_class("Fixture", "Thing").unwrap();
     let object = vm.new_object(class, None);
     (vm, class, object)
+}
+
+fn run_once(code: Script, flag: i32, body: impl Fn(Script) -> Script) -> Script {
+    let branch = |s: Script, end| s.token(Token::JumpIfNot).word(end).token(Token::InstanceVariable).object(flag)
+        .token(Token::LetBool).token(Token::InstanceVariable).object(flag).token(Token::False);
+    let next = code.offset() + body(branch(Script::new(), 0)).offset();
+    let code = body(branch(code, next as u16));
+    assert_eq!(code.offset(), next);
+    code
 }
 
 fn vector(x: f32, y: f32, z: f32) -> Value {
