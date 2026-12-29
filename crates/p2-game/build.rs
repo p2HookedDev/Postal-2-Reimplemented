@@ -51,12 +51,29 @@ fn commit() -> String {
     let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
     watched.extend(git(&["symbolic-ref", "-q", "HEAD"]));
     for name in watched {
-        if let Some(path) = git(&["rev-parse", "--git-path", &name]).filter(|path| Path::new(path).is_file()) {
-            println!("cargo:rerun-if-changed={path}");
+        if let Some(path) = git(&["rev-parse", "--git-path", &name])
+            && let Some(watch) = revision_watch(&name, Path::new(&path))
+        {
+            println!("cargo:rerun-if-changed={}", watch.display());
         }
     }
     git(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_else(|| "unknown".to_owned())
 }
+
+fn revision_watch<'a>(name: &str, path: &'a Path) -> Option<&'a Path> {
+    if path.is_file() {
+        return Some(path);
+    }
+    // A commit on a packed branch creates a loose ref without touching HEAD or packed-refs.
+    if name.starts_with("refs/") {
+        return path.parent()?.ancestors().find(|dir| dir.is_dir());
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "../p2-tests/unit/p2-game/build.rs"]
+mod tests;
 
 fn std_dll_dir() -> Option<PathBuf> {
     let rustc = std::env::var_os("RUSTC")?;

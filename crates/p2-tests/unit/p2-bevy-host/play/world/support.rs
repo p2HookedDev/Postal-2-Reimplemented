@@ -37,6 +37,16 @@ impl PlayWorld {
         self.presented = true;
     }
 
+    pub(crate) fn next_canvas(&mut self, view: p2_unreal::PlayerView, items: Vec<CanvasItem>, draws: CanvasDraws, step: f32) {
+        let hud = HudFrame { items: items.into(), view: Some(view), draws: Arc::new(draws), ..HudFrame::default() };
+        self.ready = Some(VmFrame { step, hud, ..VmFrame::default() });
+        assert!(self.present(0), "the report is presented");
+    }
+
+    pub(crate) fn pass_time(&mut self, seconds: f32) {
+        self.shown.frame(seconds);
+    }
+
     pub(crate) fn set_hud_view(&mut self, view: p2_unreal::PlayerView) {
         self.frame.hud.view = Some(view);
     }

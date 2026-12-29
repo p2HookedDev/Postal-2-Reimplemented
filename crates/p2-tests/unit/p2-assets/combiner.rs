@@ -162,6 +162,24 @@ fn retail_errors() {
 }
 
 #[test]
+fn a_mask_over_one_bitmap_replaces_only_its_alpha() {
+    let program = stage_program(&node(Input::Bitmap("a"), Input::Missing, Mask::Other(Input::Bitmap("m")), ops(ColorOperation::Material1, AlphaOperation::Mask))).unwrap();
+    assert_eq!(textures(&program), [Some("m"), Some("a")]);
+    for diffuse in [WHITE, [0.5; 4]] {
+        assert!(close(evaluate(&program, &[B, A], diffuse), [0.2, 0.4, 0.6, 0.75]));
+    }
+}
+
+#[test]
+fn a_vertex_mask_over_one_bitmap_supplies_its_alpha_once() {
+    let program = stage_program(&node(Input::Bitmap("a"), Input::Missing, Mask::Other(Input::VertexColor), ops(ColorOperation::Material1, AlphaOperation::Mask))).unwrap();
+    assert_eq!(textures(&program), [Some("a")]);
+    for alpha in [0.0, 0.25, 0.5, 1.0] {
+        assert!(close(evaluate(&program, &[A], [0.5, 0.5, 0.5, alpha]), [0.2, 0.4, 0.6, alpha]));
+    }
+}
+
+#[test]
 fn a_missing_material2_draws_material1_alone() {
     let program = stage_program(&node(Input::Bitmap("a"), Input::Missing, Mask::None, ops(ColorOperation::Material1, AlphaOperation::Add))).unwrap();
     assert_eq!(textures(&program), [Some("a")]);

@@ -73,6 +73,90 @@ fn scripted_texture_dimensions_follow_live_bitmap_fields_without_a_mip_export() 
     }
 }
 
+const FORMAT: &str = "Format";
+const DXT1: u8 = 3;
+const UNKNOWN_FORMAT: u8 = 12;
+
+fn texture_class(p: &mut PackageBuilder) -> i32 {
+    let class = p.class(TEXTURE, None);
+    p.property(class, FORMAT, PropertyType::Byte, 0);
+    class
+}
+
+fn textured(p: &mut PackageBuilder, class: i32, name: &str, format: u8, mips: &[([u32; 2], Vec<u8>)]) -> usize {
+    let texture = p.texture(class, name, mips.to_vec());
+    p.default_value(texture, FORMAT, p2_test_package::DefaultValue::Byte(format));
+    texture as usize - 1
+}
+
+#[test]
+fn a_texture_size_agrees_with_the_whole_texture_and_copies_no_mip() {
+    use p2_assets::{read_texture, read_texture_size};
+    use p2_script::{Objects, Source};
+    const TOP: usize = 128 * 128 / 2;
+    let mips = [([128, 128], vec![12; TOP]), ([64, 64], vec![20; TOP / 4]), ([32, 32], Vec::new())];
+    let payload: usize = mips.iter().map(|(_, data)| data.len()).sum();
+    let loader = Loader::default();
+    let read = |format, mips: &[_], lower_patch: Option<(usize, i32)>| {
+        let mut p = PackageBuilder::new(PACKAGE);
+        let class = texture_class(&mut p);
+        let export = textured(&mut p, class, "Wall", format, mips);
+        let mut data = p.bytes();
+        if let Some((at, value)) = lower_patch {
+            let top = data.windows(TOP).position(|bytes| bytes.iter().all(|&byte| byte == 12)).unwrap();
+            let at = top + TOP + 10 + at;
+            data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let package = p2_package::Package::parse(&data).unwrap();
+        let source = Source { package: &package, data: &data };
+        let (mut whole, mut size) = (None, None);
+        let whole_bytes = allocation_counter::measure(|| whole = Some(read_texture(&mut Objects::new(&loader), source, export))).bytes_total;
+        let size_bytes = allocation_counter::measure(|| size = Some(read_texture_size(&mut Objects::new(&loader), source, export))).bytes_total;
+        let whole = whole.unwrap().map(|texture| texture.mips.first().map(|mip| [mip.width, mip.height])).map_err(|error| error.to_string());
+        let size = size.unwrap().map_err(|error| error.to_string());
+        assert_eq!(size, whole);
+        (size, whole_bytes, size_bytes)
+    };
+    let (size, whole_bytes, size_bytes) = read(DXT1, &mips, None);
+    assert_eq!(size, Ok(Some([128, 128])));
+    assert!(size_bytes + payload as u64 <= whole_bytes, "{size_bytes} bytes for the size, {whole_bytes} for the texture");
+    assert_eq!(read(DXT1, &[], None).0, Ok(None));
+    assert_eq!(read(DXT1, &mips[2..], None).0, Ok(Some([32, 32])));
+    let lower_width = 4 + 2 + TOP / 4;
+    for (format, patch, fault) in [
+        (UNKNOWN_FORMAT, None, "unknown texture format 12"),
+        (DXT1, Some((0, 0)), "invalid lazy array skip offset"),
+        (DXT1, Some((0, i32::MAX)), "unexpected end of data"),
+        (DXT1, Some((lower_width, -1)), "invalid mip size"),
+    ] {
+        let error = read(format, &mips, patch).0.unwrap_err();
+        assert!(error.starts_with(fault), "{error}");
+    }
+}
+
+#[test]
+fn texture_sizes_come_from_loaded_and_side_packages_once() {
+    let mut p = PackageBuilder::new(PACKAGE);
+    let class = texture_class(&mut p);
+    textured(&mut p, class, "Own", DXT1, &[([64, 32], vec![0; 8]), ([32, 16], vec![0; 8])]);
+    let mut side = PackageBuilder::new("Walls");
+    let class = texture_class(&mut side);
+    textured(&mut side, class, "Brick", DXT1, &[([16, 8], vec![0; 8])]);
+    textured(&mut side, class, "Bare", DXT1, &[]);
+    textured(&mut side, class, "Odd", UNKNOWN_FORMAT, &[([16, 8], vec![0; 8])]);
+    let dir = p.write_to_temp("texture-sizes").unwrap();
+    std::fs::write(dir.join("Walls.utx"), side.bytes()).unwrap();
+    let mut loader = Loader::new(&dir, &["*.u".into(), "*.utx".into()]).unwrap();
+    loader.load_scripts().unwrap();
+    let mut vm = Vm::new(Arc::new(loader));
+    for (path, size) in [("Fixture.Own", [64, 32]), ("Walls.Brick", [16, 8]), ("Walls.Bare", [0, 0]), ("Walls.Odd", [0, 0])] {
+        let texture = vm.stub(path, TEXTURE);
+        assert_eq!(vm.texture_size(texture), size, "{path}");
+        assert_eq!(vm.media.texture_sizes.insert(texture, [3, 5]), Some(size));
+        assert_eq!(vm.texture_size(texture), [3, 5]);
+    }
+}
+
 #[test]
 fn texture_fallback_preserves_size_outputs_and_reports_unrecognized_mod_calls() {
     let mut p = PackageBuilder::new(PACKAGE);

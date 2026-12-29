@@ -21,6 +21,8 @@ fn collision_switches() -> PackageBuilder {
     let touching = p.array_property(actor, "Touching", Ty::Object, 0);
     p.property(actor, "Owner", Ty::Object, 0);
     p.property(actor, "bBlockActors", Ty::Bool, 0);
+    p.property(actor, "bStatic", Ty::Bool, 0);
+    p.property(actor, "bWorldGeometry", Ty::Bool, 0);
     let players = p.property(actor, PLAYERS, Ty::Bool, 0);
     let only = p.property(actor, "bOnlyAffectPawns", Ty::Bool, 0);
     let dirty = p.property(actor, "bNetDirty", Ty::Bool, 0);
@@ -93,6 +95,60 @@ fn switch_flag(vm: &mut Vm<Arc<Loader>>, receiver: ObjectId, function: &str, val
 }
 
 #[test]
+fn cycling_static_collision_only_revisits_the_actors_whose_flags_changed() {
+    const COUNT: usize = 39;
+    const SPACING: f32 = 800.0;
+    const OTHERS: usize = 1024;
+    let (mut vm, class, _) = fixture(collision_switches(), "static-collision-cycle");
+    let walls = (0..COUNT).map(|i| {
+        let wall = trace_target(&mut vm, class);
+        assert!(vm.store.set(wall, Actor::bStatic, Bool(true)));
+        assert!(vm.store.set(wall, Actor::bWorldGeometry, Bool(true)));
+        assert!(vm.store.set(wall, Actor::bCollideActors, Bool(false)));
+        assert!(vm.store.set(wall, Actor::bBlockZeroExtentTraces, Bool(false)));
+        assert!(vm.store.set(wall, Actor::Location, vector(SPACING * i as f32, 0.0, 0.0)));
+        wall
+    }).collect::<Vec<_>>();
+    for _ in 0..OTHERS {
+        let bystander = trace_target(&mut vm, class);
+        assert!(vm.store.set(bystander, Actor::Location, vector(0.0, 4000.0, 0.0)));
+    }
+    vm.cache_world_shapes(p2_collision::StaticWorld::new(None, Vec::new(), None));
+    vm.collision_hash();
+    vm.diagnostics.count_work = true;
+    for enabled in [true, false] {
+        for &wall in &walls {
+            switch_flag(&mut vm, wall, COLLIDE, Bool(enabled));
+            assert!(vm.store.set(wall, Actor::bBlockZeroExtentTraces, Bool(enabled)));
+        }
+        let nearby = vm.colliders_near([0.0, 0.0], [SPACING * (COUNT - 1) as f32, 0.0], 10.0);
+        let expected = if enabled { walls.as_slice() } else { &[] };
+        assert_eq!(nearby.iter().map(|entry| entry.actor).collect::<Vec<_>>(), expected);
+        assert!(nearby.iter().all(|entry| entry.blocks));
+        vm.give_entries(nearby);
+        assert_eq!(vm.collision_hash_census(), (OTHERS + expected.len(), 0, 0));
+    }
+    let counts = vm.take_work_counts();
+    let reads = counts.iter().find(|(name, _)| *name == "hash actor").unwrap().1;
+    assert_eq!(reads, 2 * walls.len() as u64);
+}
+
+#[test]
+fn an_unchanged_static_collision_setting_still_relinks_in_script_order() {
+    let (mut vm, wall, pawn, prop) = switch_fixture("static-relink");
+    assert!(vm.store.set(wall, Actor::bStatic, Bool(true)));
+    assert!(vm.store.set(wall, Actor::bCollideActors, Bool(true)));
+    let order = |vm: &mut Vm<Arc<Loader>>| vm.radius_actors(Vector::ZERO, 400.0, |_, id| Some(id));
+    assert_eq!(order(&mut vm), [wall, pawn, prop]);
+    switch_flag(&mut vm, wall, COLLIDE, Bool(true));
+    assert!(vm.hash.built);
+    assert_eq!(order(&mut vm), [pawn, prop, wall]);
+    vm.hash.built = false;
+    assert_eq!(order(&mut vm), [pawn, prop, wall]);
+    assert!(vm.store.object_list(wall, Actor::Touching).is_empty());
+}
+
+#[test]
 fn pawn_filter_restarts_contacts_and_preserves_blocking_flags() {
     for mode in [Off, On] {
         let (mut vm, receiver, pawn, prop) = switch_fixture("pawn-filter");
@@ -125,19 +181,22 @@ fn pawn_filter_restarts_contacts_and_preserves_blocking_flags() {
 
 #[test]
 fn collision_unlinks_before_untouch_and_notifies_the_peer_first() {
-    let (mut vm, receiver, pawn, prop) = switch_fixture("collision-unlink");
-    vm.store.set(prop, Actor::bCollideActors, Bool(false));
-    switch_flag(&mut vm, receiver, COLLIDE, Bool(true));
-    assert_eq!(vm.store.get(receiver, ON_ENTRY), Some(Int(0)));
-    assert_eq!(vm.store.get(pawn, ON_ENTRY), Some(Int(1)));
-    switch_flag(&mut vm, receiver, COLLIDE, Bool(false));
-    assert_eq!(vm.store.get(pawn, ON_EXIT), Some(Int(1)));
-    assert_eq!(vm.store.get(receiver, ON_EXIT), Some(Int(0)));
-    for actor in [pawn, receiver] {
-        assert_eq!(vm.store.get(actor, SEEN), Some(sequence(&[pawn])));
-        assert!(vm.store.object_list(actor, Actor::Touching).is_empty());
+    for fixed in [false, true] {
+        let (mut vm, receiver, pawn, prop) = switch_fixture("collision-unlink");
+        assert!(vm.store.set(receiver, Actor::bStatic, Bool(fixed)));
+        vm.store.set(prop, Actor::bCollideActors, Bool(false));
+        switch_flag(&mut vm, receiver, COLLIDE, Bool(true));
+        assert_eq!(vm.store.get(receiver, ON_ENTRY), Some(Int(0)));
+        assert_eq!(vm.store.get(pawn, ON_ENTRY), Some(Int(1)));
+        switch_flag(&mut vm, receiver, COLLIDE, Bool(false));
+        assert_eq!(vm.store.get(pawn, ON_EXIT), Some(Int(1)));
+        assert_eq!(vm.store.get(receiver, ON_EXIT), Some(Int(0)));
+        for actor in [pawn, receiver] {
+            assert_eq!(vm.store.get(actor, SEEN), Some(sequence(&[pawn])));
+            assert!(vm.store.object_list(actor, Actor::Touching).is_empty());
+        }
+        assert_eq!(vm.store.get(receiver, Actor::bBlockPlayers), Some(Bool(false)));
     }
-    assert_eq!(vm.store.get(receiver, Actor::bBlockPlayers), Some(Bool(false)));
 }
 
 #[test]

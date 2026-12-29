@@ -11,7 +11,8 @@ pub(crate) struct SwitchedLook {
 
 impl AnimatedMaterials {
     pub(super) fn switched_section(&self, section: &SectionView) -> Option<SectionView> {
-        let SwitchedLook { was, now } = self.switched.get(&section.texture.as_ref()?.id())?;
+        let look = self.switched.get(&section.texture.as_ref()?.id())?;
+        let [was, now] = [&look.was, &look.now].map(|look| look.under_skin(section.layers.skin_color));
         let mut current = section.clone();
         current.alpha_mode = surface_alpha_mode(section.alpha_mode, was.alpha_mode, now.alpha_mode);
         current.two_sided = surface_two_sided(section.two_sided, was.two_sided, now.two_sided);
@@ -20,7 +21,6 @@ impl AnimatedMaterials {
         current.uv.clone_from(&now.uv);
         current.layers.clone_from(&now.layers);
         current.layers.switchable = true;
-        current.layers.skin_color = section.layers.skin_color;
         Some(current)
     }
 }
@@ -36,14 +36,16 @@ pub(super) fn surface_two_sided(drawn: bool, was: bool, now: bool) -> bool {
 }
 
 pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &HashMap<AssetId<Image>, SwitchedLook>) {
-    let mut restyled = restyle::<StandardMaterial>(world, looks, |m| m, |m| m, |_, _| {}, MaterialId::Standard);
-    restyled.extend(restyle::<SkyStandardMaterial>(world, looks, |m| &m.base, |m| &mut m.base, |_, _| {}, MaterialId::SkyStandard));
+    let mut animated = world.get_resource_mut::<AnimatedMaterials>().map(|mut held| std::mem::take(&mut *held)).unwrap_or_default();
+    let mut restyled = restyle::<StandardMaterial>(world, looks, &animated, |m| m, |m| m, |_, _| {}, MaterialId::Standard);
+    restyled.extend(restyle::<SkyStandardMaterial>(world, looks, &animated, |m| &m.base, |m| &mut m.base, |_, _| {}, MaterialId::SkyStandard));
     // The binding systems can skip existing materials, so a restyle must keep their live handles.
     macro_rules! layered {
         ($kind:ident, $material:ty, $extension:ident) => {
             restyled.extend(restyle::<$material>(
                 world,
                 looks,
+                &animated,
                 |m| &m.base,
                 |m| &mut m.base,
                 |m, layers| {
@@ -58,20 +60,23 @@ pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &Hash
     layered!(MeshLit, MeshLitMaterial, DynamicLit);
     layered!(Blended, BlendedMaterial, OpaqueDecals);
     layered!(ActorLit, ActorLitMaterial, HardwareLighting);
-    let Some(mut animated) = world.get_resource_mut::<AnimatedMaterials>() else { return };
+    let Some(mut held) = world.get_resource_mut::<AnimatedMaterials>() else { return };
     for (&image, look) in looks {
         animated.switched.entry(image).and_modify(|held| held.now.clone_from(&look.now)).or_insert_with(|| look.clone());
     }
     for (material, image) in restyled {
         let Some(SwitchedLook { now, .. }) = looks.get(&image) else { continue };
+        let now = now.under_skin(animated.skin(material));
         animated.forget(material);
-        animated.watch(material, now, Some(image));
+        animated.watch(material, &now, Some(image));
     }
+    *held = animated;
 }
 
 fn restyle<M: bevy::pbr::Material>(
     world: &mut bevy::ecs::world::World,
     looks: &HashMap<AssetId<Image>, SwitchedLook>,
+    animated: &AnimatedMaterials,
     base: impl Fn(&M) -> &StandardMaterial,
     base_mut: impl Fn(&mut M) -> &mut StandardMaterial,
     layered: impl Fn(&mut M, &Layers),
@@ -91,20 +96,22 @@ fn restyle<M: bevy::pbr::Material>(
         let Some(look) = looks.get(&image) else { continue };
         let Some(mut material) = store.get_mut(id) else { continue };
         let material = &mut *material;
+        let skin = animated.skin(wrap(id));
+        let [was, now] = [&look.was, &look.now].map(|look| look.under_skin(skin));
         let drawn = base_mut(material);
-        let alpha = surface_alpha_mode(drawn.alpha_mode, look.was.alpha_mode, look.now.alpha_mode);
+        let alpha = surface_alpha_mode(drawn.alpha_mode, was.alpha_mode, now.alpha_mode);
         if drawn.alpha_mode != alpha {
             drawn.alpha_mode = alpha;
             alpha_changes.insert(id);
         }
-        drawn.double_sided = surface_two_sided(drawn.double_sided, look.was.two_sided, look.now.two_sided);
+        drawn.double_sided = surface_two_sided(drawn.double_sided, was.two_sided, now.two_sided);
         drawn.cull_mode = cull_for(drawn.double_sided);
-        let [r, g, b, a] = look.now.tint;
+        let [r, g, b, a] = now.tint;
         drawn.base_color = Color::linear_rgba(r, g, b, a);
-        drawn.emissive = look.now.emissive();
-        drawn.emissive_texture.clone_from(&look.now.glow);
+        drawn.emissive = now.emissive();
+        drawn.emissive_texture.clone_from(&now.glow);
         drawn.uv_transform = Affine2::IDENTITY;
-        layered(material, &look.now.layers);
+        layered(material, &now.layers);
         restyled.push((wrap(id), image));
     }
     // The handle survives a switch, so sun_casters needs a change tick on each affected draw.

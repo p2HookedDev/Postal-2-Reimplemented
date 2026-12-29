@@ -1,5 +1,5 @@
 use p2_package::{Export, Package, Reader};
-use p2_script::{Objects, Resolve, Source};
+use p2_script::{ObjectProperties, Objects, Resolve, Source};
 
 use crate::Error;
 use crate::read::{count, lazy_bytes, unsigned};
@@ -85,11 +85,20 @@ pub fn read_texture<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: 
     let lod_set = object.byte("LODSet");
     let min_lod = object.int("MinLOD");
     let animation = object.object_in(ANIM_NEXT, src.package).map(|next| TextureAnimation { next, min_frame_rate: object.float(MIN_FRAME_RATE), max_frame_rate: object.float(MAX_FRAME_RATE) });
-    let mut r = src.package.export_reader(src.data, &src.package.exports[export])?;
-    r.seek(object.native_offset)?;
-    let count = count(&mut r)?;
-    let mips = (0..count).map(|_| read_mip(&mut r)).collect::<Result<_, _>>()?;
+    let mut mips = Vec::new();
+    walk_mips(&object, src, export, |mip| mips.push(Mip { width: mip.width, height: mip.height, data: mip.data.to_vec() }))?;
     Ok(Texture { format, palette, mips, masked, clamp, lod_set, min_lod, animation })
+}
+
+/// A texture [`read_texture`] rejects is rejected here too, whichever mip is bad.
+pub fn read_texture_size<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Option<[u32; 2]>, Error> {
+    let object = objects.read(src, export)?;
+    TextureFormat::from_byte(object.byte("Format"))?;
+    let mut size = None;
+    walk_mips(&object, src, export, |mip| {
+        size.get_or_insert([mip.width, mip.height]);
+    })?;
+    Ok(size)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -262,23 +271,37 @@ pub fn read_palette(pkg: &Package, file: &[u8], export: &Export) -> Result<Vec<[
 
 pub(crate) fn after_mips<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Reader<'a>, Error> {
     let object = objects.read(src, export)?;
+    walk_mips(&object, src, export, |_| {})
+}
+
+struct FileMip<'a> {
+    width: u32,
+    height: u32,
+    data: &'a [u8],
+}
+
+fn walk_mips<'a>(object: &ObjectProperties, src: Source<'a>, export: usize, mut each: impl FnMut(FileMip<'a>)) -> Result<Reader<'a>, Error> {
     let mut r = src.package.export_reader(src.data, &src.package.exports[export])?;
     r.seek(object.native_offset)?;
     for _ in 0..count(&mut r)? {
-        read_mip(&mut r)?;
+        each(read_mip(&mut r)?);
     }
     Ok(r)
 }
 
-fn read_mip(r: &mut Reader) -> Result<Mip, Error> {
-    let data = lazy_bytes(r)?.to_vec();
+fn read_mip<'a>(r: &mut Reader<'a>) -> Result<FileMip<'a>, Error> {
+    let data = lazy_bytes(r)?;
     let width = unsigned(r, MIP_SIZE)? as u32;
     let height = unsigned(r, MIP_SIZE)? as u32;
     r.bytes(2)?;
-    Ok(Mip { width, height, data })
+    Ok(FileMip { width, height, data })
 }
 
 
 #[cfg(test)]
 #[path = "../../p2-tests/unit/p2-assets/texture/dxt_tests.rs"]
 mod dxt_tests;
+
+#[cfg(test)]
+#[path = "../../p2-tests/unit/p2-assets/texture/mip_tests.rs"]
+mod mip_tests;

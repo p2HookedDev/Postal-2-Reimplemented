@@ -26,14 +26,8 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
             Value::Bool(vm.move_actor_turning(this, Vector::ZERO, rot3(args.first()), Bases::Block)?.moved)
         }
         group::Placement::LinkMesh => {
-            if let Some(this) = this
-                && let Some(Value::Object(mesh)) = args.first()
-                && *mesh != vm.store.read_or(this, classes::Actor::Mesh, None)
-            {
-                vm.store.set(this, classes::Actor::Mesh, Value::Object(*mesh));
-                if bool_arg(args, 1) {
-                    vm.apply_kept_mesh(this);
-                }
+            if let (Some(this), Some(Value::Object(mesh))) = (this, args.first()) {
+                link_mesh(vm, this, *mesh, bool_arg(args, 1));
             }
             return Ok(None);
         }
@@ -127,6 +121,26 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
         }
     };
     Ok(Some(value))
+}
+
+fn link_mesh<L: LoaderRef>(vm: &mut Vm<L>, actor: ObjectId, mesh: Option<ObjectId>, keep_anim: bool) {
+    let old = vm.store.read_or(actor, classes::Actor::Mesh, None);
+    if mesh == old {
+        return;
+    }
+    let toggled = mesh.is_some() != old.is_some();
+    let had_shape = toggled && vm.primitive_placement(actor).is_some();
+    vm.store.set(actor, classes::Actor::Mesh, Value::Object(mesh));
+    if toggled && vm.primitive_placement(actor).is_some() != had_shape {
+        // Only the trace shape changed. LinkMesh keeps the actor's order in radius queries.
+        if vm.store.read_or(actor, classes::Actor::bStatic, false) {
+            vm.replace_static_shape(actor);
+        }
+        vm.update_hash_entry(actor);
+    }
+    if keep_anim {
+        vm.apply_kept_mesh(actor);
+    }
 }
 
 fn transform_warp(native: group::Placement, coords: [Vector; 4], args: &mut [Value], pair: OutputPair) {

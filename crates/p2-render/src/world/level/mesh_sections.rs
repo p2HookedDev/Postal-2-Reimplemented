@@ -9,7 +9,7 @@ use p2_package::PackageId;
 use super::vertex_mesh::{VertexModel, VertexSequence};
 use super::{MaterialCache, SceneAssets, SkinMaterial};
 use crate::world::scene::{MaterialImages, SectionView, Skin};
-use crate::world::shader_layers::StageCoords;
+use crate::world::shader_layers::{StageCoords, white_with_alpha};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SectionChunks {
@@ -37,6 +37,13 @@ pub fn sections_of_static_mesh<S: SceneAssets>(mesh: &StaticMesh, t: &mut S, chu
 
 pub(super) fn static_section(section: &mut Mesh, mesh: &StaticMesh, found: Option<MaterialImages>) -> SectionView {
     let Some(mut found) = found else { return SectionView::textured(Handle::default(), None) };
+    if found.stages.as_ref().is_some_and(|images| images.vertex_opacity) {
+        if (0..mesh.positions.len()).any(|index| mesh.vertex_alpha(index) != u8::MAX) {
+            section.insert_attribute(Mesh::ATTRIBUTE_COLOR, white_with_alpha(mesh));
+        } else {
+            found.stages = None;
+        }
+    }
     let held = |stream: u8| if mesh.uv_stream(stream).is_some() { stream } else { 0 };
     let base = held(found.state.uv_stream.unwrap_or(0));
     let above = StageCoords::above(&found.state);
@@ -56,7 +63,8 @@ pub(super) fn static_section(section: &mut Mesh, mesh: &StaticMesh, found: Optio
     } else {
         (first, second)
     };
-    let mut view = SectionView::textured(Handle::default(), Some(found));
+    let layers = found.layers_with(found.stages.as_ref());
+    let mut view = SectionView::layered(Handle::default(), Some(found), layers);
     if let Some(stages) = &view.layers.stages {
         for (stage, data) in stages.images.program.stages.iter().zip(&mut view.layers.params.stages) {
             if let Some(stream) = stage.texture.as_ref().and_then(|slot| drawn(slot.coords)) {

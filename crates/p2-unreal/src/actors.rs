@@ -1,4 +1,5 @@
-use p2_math::Vector;
+use p2_assets::pose::Frame;
+use p2_math::{Rotator, Vector};
 use crate::states::Event;
 use crate::{Error, ObjectId, LoaderRef, Value, Vm};
 use crate::classes;
@@ -104,11 +105,36 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) || self.bone_attachment(actor).is_none() {
             return;
         }
+        let [x, y, z] = axes;
+        let rotation = crate::natives::orthogonal_rotation(x, y, z);
+        if self.store.vector(actor, classes::Actor::Location) == location && self.store.rotator_of(actor, classes::Actor::Rotation) == rotation {
+            return;
+        }
         self.store.set_undrawn(actor, classes::Actor::Location, Value::Vector(location));
-        self.store.set_undrawn(actor, classes::Actor::Rotation, Value::Rotator(crate::natives::orthogonal_rotation(axes[0], axes[1], axes[2])));
+        self.store.set_undrawn(actor, classes::Actor::Rotation, Value::Rotator(rotation));
         self.volume_moved(actor);
         self.relocate(actor);
     }
+
+    pub(crate) fn place_on_bone(&mut self, actor: ObjectId) {
+        let Some((base, bone)) = self.bone_attachment(actor) else { return };
+        let Some(mesh) = self.skeletal_mesh(base).and_then(|mesh| self.posed_mesh(mesh)) else { return };
+        let Some(Some(frame)) = self.bone_frame(base, bone) else { return };
+        let offset = self.store.vector(actor, classes::Actor::RelativeLocation);
+        let turn = self.store.rotator_of(actor, classes::Actor::RelativeRotation);
+        let Frame { axes, origin } = socket_frame(&mesh, self.store.name(bone), &frame, offset, turn);
+        self.place_attachment(actor, origin.into(), axes.map(Vector::from));
+    }
+}
+
+/// `bone` already follows a socket's alias to its bone, but leaves out the socket's own place on that bone.
+fn socket_frame(mesh: &crate::bones::PosedMesh, name: &str, bone: &Frame, offset: Vector, turn: Rotator) -> Frame {
+    let alias = mesh.aliases.iter().position(|(alias, _)| alias.eq_ignore_ascii_case(name));
+    let tag = alias.and_then(|alias| mesh.mesh.attach_aliases.get(alias)).map_or(Frame::IDENTITY, |alias| {
+        let [origin, axes @ ..] = alias.coords;
+        Frame { axes, origin }
+    });
+    bone.then(&tag).then(&Frame { origin: offset.into(), ..Frame::from_rotator(turn.into()) })
 }
 
 pub(crate) fn cylinders_meet(here: Vector, there: Vector, radii: f32, heights: f32) -> bool {

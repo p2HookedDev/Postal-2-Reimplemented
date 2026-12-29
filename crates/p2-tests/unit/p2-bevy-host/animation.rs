@@ -148,6 +148,60 @@ fn a_bone_scaled_to_nothing_gives_a_finite_joint() {
     assert!(attached.is_finite(), "{attached}");
 }
 
+const ATTACHED_AT: [f32; 3] = [2.0, -5.0, -3.0];
+const QUARTER: i32 = 16384;
+
+fn stretched_body(scale: [f32; 3]) -> Mat4 {
+    unreal_mesh_matrix([10.0, 0.0, 0.0].into(), Mat4::IDENTITY, scale.into(), Vector::ZERO, [1.0; 3].into(), Vector::ZERO, [0, QUARTER, 0].into())
+}
+
+fn check_attached(frame: Mat4, location: [f32; 3], forward: [f32; 3], right: [f32; 3]) {
+    let [forward, right] = [forward, right].map(Vec3::from_array);
+    let expected = Mat4::from_cols(forward.extend(0.0), right.extend(0.0), forward.cross(right).extend(0.0), Vec3::from_array(location).extend(1.0));
+    assert!(frame.abs_diff_eq(expected, 0.01), "{frame} expected {expected}");
+}
+
+#[test]
+fn an_attachment_offset_is_stretched_mirrored_and_turned_with_the_bone_but_the_attachment_is_only_turned() {
+    let still = Quat::IDENTITY;
+    let turned = Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    for (scale, bone, yaw, location, forward, right) in [
+        ([2.0, 2.0, 2.0], still, QUARTER, [20.0, 10.0, -6.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        ([2.0, 1.0, 3.0], still, QUARTER / 2, [15.0, 10.0, -9.0], [-0.4472, 0.8944, 0.0], [-0.8944, -0.4472, 0.0]),
+        ([-2.0, 2.0, 2.0], still, 0, [20.0, -10.0, -6.0], [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]),
+        ([2.0, -2.0, 2.0], still, 0, [0.0, 10.0, -6.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([2.0, 1.0, 3.0], turned, 0, [12.0, -4.0, -9.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ] {
+        let bone = Mat4::from_rotation_translation(bone, Vec3::new(3.0, 0.0, 0.0));
+        check_attached(attachment_frame(stretched_body(scale), bone, ATTACHED_AT.into(), [0, yaw, 0].into()), location, forward, right);
+    }
+    let collapsed = Mat4::from_scale_rotation_translation(Vec3::ZERO, still, Vec3::new(3.0, 0.0, 0.0));
+    let frame = attachment_frame(stretched_body([2.0, 1.0, 3.0]), collapsed, ATTACHED_AT.into(), [0; 3].into());
+    assert!(frame.is_finite() && frame.w_axis.truncate().abs_diff_eq(Vec3::new(10.0, 6.0, 0.0), 0.01), "{frame}");
+}
+
+#[test]
+fn a_socket_places_its_attachment_by_its_own_frame_on_the_stretched_bone() {
+    let coords = [[1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut item = AnimatedMesh::two_bones();
+    Arc::make_mut(&mut item.mesh).attach_aliases = vec![p2_assets::AttachAlias { alias: 0, bone: 1, coords }];
+    let mut pose = CanvasPose::new(&item.with_aliases(|name| ["Socket", "B1"][name].to_owned()));
+    pose.bones = vec![Mat4::IDENTITY, Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0))];
+    for (bone, location, forward, right) in [
+        ("socket", [6.0, 18.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        ("b1", [15.0, 10.0, -9.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+    ] {
+        let attachment = crate::actors::BoneAttachment {
+            base: ObjectId::from_index(1),
+            bone: bone.into(),
+            bone_id: p2_unreal::NameId::NONE,
+            relative_location: ATTACHED_AT.into(),
+            relative_rotation: [0, QUARTER, 0].into(),
+        };
+        check_attached(pose.child_frame(stretched_body([2.0, 1.0, 3.0]), &attachment).unwrap(), location, forward, right);
+    }
+}
+
 #[test]
 fn blending_reaches_only_the_marked_bones() {
     let base = vec![([0.0, 0.0, 0.0, 1.0], [0.0; 3]); 2];

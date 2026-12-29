@@ -139,6 +139,14 @@ p2_math::retail_enum! {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpacityLayer {
+    pub material: i32,
+    pub outer_alpha: u8,
+    pub shader: i32,
+    pub diffuse: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlowLayer {
     pub material: i32,
     pub mask: i32,
@@ -343,7 +351,7 @@ pub struct RenderState {
     pub blending: Option<Blending>,
     pub two_sided: bool,
     pub uv: Vec<UvModifier>,
-    pub opacity: Option<i32>,
+    pub opacity: Option<OpacityLayer>,
     pub opacity_override: Option<OpacityOverride>,
     pub wet: Option<i32>,
     pub color: Option<[u8; 4]>,
@@ -520,7 +528,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
                 return Ok(BaseTexture::Color);
             }
             MaterialKind::VertexColor => return Ok(BaseTexture::Color),
-            MaterialKind::Shader => shader(&object, pkg, state),
+            MaterialKind::Shader => shader(current, &object, pkg, state),
             MaterialKind::FinalBlend => final_blend(&object, state),
             MaterialKind::ColorModifier => {
                 state.two_sided |= object.bool("RenderTwoSided");
@@ -599,7 +607,7 @@ fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderSta
     });
 }
 
-fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> &'static [&'static str] {
+fn shader(shader: i32, object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> &'static [&'static str] {
     let (diffuse, detail, specular) = (object.reference_in(DIFFUSE, pkg), object.reference_in(DETAIL, pkg), object.reference_in("Specular", pkg));
     state.two_sided |= object.bool(TWO_SIDED);
     state.wireframe |= object.bool("Wireframe");
@@ -621,7 +629,8 @@ fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> 
     };
     // Equal references of two packages can name different objects.
     if opacity != 0 && (other_package || opacity != diffuse) {
-        state.opacity = Some(opacity);
+        state.opacity = Some(OpacityLayer { material: opacity, outer_alpha: state.color.map_or(255, |color| color[3]), shader, diffuse });
+        (state.combiner_uv, state.combiner_uv_stream) = (state.uv.len(), state.uv_stream);
     }
     let output = OutputBlending::from_byte(object.byte("OutputBlending"));
     let blending = match output {

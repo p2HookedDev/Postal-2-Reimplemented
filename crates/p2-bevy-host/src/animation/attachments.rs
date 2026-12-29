@@ -223,9 +223,8 @@ pub(crate) fn attached_transform(follow: &FollowActor, frame: Mat4) -> Transform
 }
 
 pub fn attachment_frame(body: Mat4, bone: Mat4, relative_location: Vector, relative_rotation: Rotator) -> Mat4 {
-    let (_, rotation, position) = (body * bone).to_scale_rotation_translation();
-    let rotation = if rotation.is_finite() { rotation } else { Quat::IDENTITY };
-    Mat4::from_rotation_translation(rotation, position)
-        * Mat4::from_translation(Vec3::from_array(relative_location.into()))
-        * p2_bevy_assets::rotator_matrix(relative_rotation)
+    let unreal = |location: Vector, rotation| Mat4::from_translation(Vec3::from_array(location.into())) * p2_bevy_assets::rotator_matrix(rotation);
+    // The body's scale and mirroring reach the offset, but the attachment keeps only a rotation.
+    let (location, rotation) = BoneFrame::of(body * bone * unreal(relative_location, relative_rotation)).placement();
+    unreal(location, rotation)
 }

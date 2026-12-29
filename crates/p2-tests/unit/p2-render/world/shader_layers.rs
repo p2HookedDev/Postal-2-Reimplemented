@@ -5,7 +5,7 @@ use super::*;
 fn staged(count: usize) -> Staged {
     let stage = Stage { texture: None, color: Combine::PASS, alpha: Combine::PASS };
     let program = StageProgram { stages: vec![stage; count], factor: None };
-    Staged { images: Arc::new(StageImages { program, textures: Vec::new(), cube: None }), outer_uv: Vec::new(), inherited: StageCoords::Inherited, tint: [1.0; 4] }
+    Staged { images: Arc::new(StageImages { program, textures: Vec::new(), cube: None, vertex_opacity: false }), outer_uv: Vec::new(), inherited: StageCoords::Inherited, tint: [1.0; 4] }
 }
 
 #[test]

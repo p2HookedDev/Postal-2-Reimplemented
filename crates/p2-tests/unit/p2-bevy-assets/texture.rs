@@ -27,7 +27,7 @@ fn constant_alpha_replaces_alpha() {
 #[test]
 fn alpha_on_black() {
     let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(1, 1, vec![10, 20, 30, 77])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
-    assert_eq!(alpha_on_black_image(&texture, None).unwrap().data.unwrap(), [0, 0, 0, 77]);
+    assert_eq!(alpha_on_color_image(&texture, None, [0; 3]).unwrap().data.unwrap(), [0, 0, 0, 77]);
 }
 
 #[test]

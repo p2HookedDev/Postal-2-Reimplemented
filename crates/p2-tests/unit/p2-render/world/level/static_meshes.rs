@@ -3,9 +3,10 @@ use p2_assets::CombineOps;
 use p2_bevy_assets::library::Library;
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 
-use super::super::mesh_sections::tests::{combined, mesh_with, plain, stream, uvs};
-use super::super::{CombinedSkin, TintedSkin};
+use super::super::mesh_sections::tests::{combined, faded_mesh, mesh_with, plain, stream, uvs, vertex_colors, vertex_masked, with_fades};
+use super::super::{CombinedSkin, TintedSkin, switched_images};
 use super::*;
+use crate::world::shader_layers::SkinColor;
 use crate::world::shader_layers::StageCoords::{Inherited, Stream};
 
 const TINT: [u8; 4] = [128, 64, 255, 255];
@@ -30,6 +31,15 @@ impl Statics {
             package.default_value(picture, "Format", DefaultValue::Byte(5));
             picture
         });
+        let [coat, switch] = ["ColorModifier", "MaterialSwitch"].map(|class| {
+            let class = package.class(class, None);
+            package.property(class, "Material", PropertyType::Object, 0);
+            class
+        });
+        let coat = package.object(coat, "Coat");
+        package.default_value(coat, "Material", DefaultValue::Object(dirt));
+        let swap = package.object(switch, "Swap");
+        package.default_value(swap, "Material", DefaultValue::Object(coat));
         let system = package.write_to_temp(tag).unwrap();
         std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
         let mut library = Library::new(None);
@@ -117,6 +127,29 @@ fn placings_merge_by_tint_over_one_picture() {
     assert_eq!(corners, [3, 6]);
 }
 
+#[test]
+fn placings_over_a_switch_stay_apart_by_the_fixed_tints_its_target_hides() {
+    let Statics { mut game, id, brick, .. } = Statics::new("render-statics-switched/System");
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let mut parts = StaticParts::default();
+    let found = [TINT, [255, 0, 0, 255], TINT].map(|color| {
+        let skin = PlacedSkin::Made(tint("Statics.Swap", color));
+        let found = section_images(&mut game, &mut assets, &cache, Some(&skin), (id, Some(brick))).unwrap();
+        assert!(found.state.color_modifier);
+        assert_eq!(found.skin, Some(SkinColor { color, two_sided: true, ..Default::default() }));
+        place(&mut parts, 1, &found, &Transform::IDENTITY, None);
+        found
+    });
+    assert_eq!(found[0].state, found[1].state);
+    let switched = switched_images(&mut game, &cache);
+    assert!(switched.len() == 1 && switched[0].1.whole);
+    assert_eq!(switched[0].1.image, found[0].image.id());
+    let mut corners: Vec<_> = merged(parts).iter().map(|(_, _, mesh)| mesh.count_vertices()).collect();
+    corners.sort_unstable();
+    assert_eq!(corners, [3, 6]);
+}
+
 fn place(parts: &mut StaticParts, streams: usize, found: &MaterialImages, transform: &Transform, colors: Option<&[[f32; 4]]>) {
     let mesh = mesh_with(streams);
     let mut section = static_mesh_to_meshes(&mesh).remove(0);
@@ -191,5 +224,34 @@ fn a_plain_material_batches_its_stream_without_a_second_set() {
         let [(uv_sets, _, mesh)] = batches.as_slice() else { panic!("one batch") };
         assert_eq!(*uv_sets, [true, false]);
         assert_eq!(uvs(mesh, Mesh::ATTRIBUTE_UV_0), Some(corners(first, 1)));
+    }
+}
+
+#[test]
+fn a_vertex_mask_leaves_unlit_placings_unlit_and_lit_ones_their_own_light() {
+    use crate::world::view::vertex_lit;
+
+    let built = |source: &StaticMesh, combiner| {
+        let mut base = static_mesh_to_meshes(source).remove(0);
+        let view = SectionView { no_scene_lights: true, ..static_section(&mut base, source, Some(vertex_masked(combiner))) };
+        (base, view)
+    };
+    let faded = faded_mesh();
+    let (base, view) = built(&faded, None);
+    for light in [[128, 64, 32, 255], [10, 200, 90, 255]] {
+        let (section, lit) = placed_section(&base, &view, &faded, Some(&[light; 4]));
+        let [r, g, b, _] = lighting_colors(&[light])[0];
+        assert!(vertex_lit(&lit));
+        assert_eq!(vertex_colors(&section), Some(with_fades([r, g, b])));
+
+        let (section, unlit) = placed_section(&base, &view, &faded, None);
+        assert!(!vertex_lit(&unlit) && unlit.layers.stages.is_some());
+        assert_eq!(vertex_colors(&section), Some(with_fades([1.0; 3])));
+    }
+    for (source, combiner) in [(&mesh_with(1), None), (&faded, Some(1))] {
+        let (base, view) = built(source, combiner);
+        let (section, unlit) = placed_section(&base, &view, source, None);
+        assert!(vertex_lit(&unlit));
+        assert_eq!(vertex_colors(&section), None);
     }
 }

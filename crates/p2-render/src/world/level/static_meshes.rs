@@ -116,6 +116,16 @@ fn section_images(game: &mut Game, t: &mut PendingAssets, cache: &MaterialCache,
     override_images.or_else(|| cache.images(game, t, mesh_id, material?))
 }
 
+fn placed_section(base: &Mesh, view: &SectionView, mesh: &StaticMesh, lighting: Option<&[[u8; 4]]>) -> (Mesh, SectionView) {
+    let (mut section, mut view) = (base.clone(), view.clone());
+    match lighting.filter(|_| !view.fullbright) {
+        Some(lighting) => section.insert_attribute(Mesh::ATTRIBUTE_COLOR, view.layers.vertex_colors(&lighting_colors(lighting), mesh).into_owned()),
+        // The lit mesh shader would take the base's white vertex colours for its light.
+        None => view.fullbright |= section.contains_attribute(Mesh::ATTRIBUTE_COLOR),
+    }
+    (section, view)
+}
+
 #[expect(clippy::too_many_lines, reason = "one mesh's sections, its lamp casters and every way a placing of it is drawn")]
 fn static_mesh_models(
     game: &mut Game,
@@ -139,7 +149,7 @@ fn static_mesh_models(
         let found = section_images(game, t, cache, skins.get(i), (mesh_id, materials.get(i).copied()));
         SectionView { no_scene_lights: true, ..static_section(section, &mesh, found) }
     }).collect();
-    let blended: Vec<bool> = views.iter().map(|view| !matches!(view.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))).collect();
+    let unbatched: Vec<bool> = base.iter().zip(&views).map(|(section, view)| !matches!(view.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) || section.contains_attribute(Mesh::ATTRIBUTE_COLOR)).collect();
     let material_keys: Vec<String> = views.iter().map(SectionView::material_key).collect();
     let sections = |t: &mut PendingAssets, lighting: Option<&[[u8; 4]]>, relit: bool, mirrored: bool, keep: &dyn Fn(usize) -> bool| -> Vec<SectionView> {
         base.iter()
@@ -147,17 +157,14 @@ fn static_mesh_models(
             .enumerate()
             .filter(|&(i, _)| keep(i))
             .map(|(_, (section, view))| {
-                let mut section = section.clone();
-                if let Some(lighting) = lighting.filter(|_| !view.fullbright) {
-                    section.insert_attribute(Mesh::ATTRIBUTE_COLOR, view.layers.vertex_colors(&lighting_colors(lighting), &mesh).into_owned());
-                }
+                let (mut section, view) = placed_section(section, view, &mesh, lighting);
                 if relit {
                     keep_for_relighting(&mut section);
                 }
                 if mirrored {
                     section.invert_winding().ok();
                 }
-                SectionView { mesh: t.add_mesh(section), ..view.clone() }
+                SectionView { mesh: t.add_mesh(section), ..view }
             })
             .collect()
     };
@@ -239,20 +246,20 @@ fn static_mesh_models(
         }
         let colors = lighting.as_deref().map(lighting_colors);
         let culled = zone.as_ref().filter(|zone| !zone.zones.is_empty());
-        for (i, section) in base.iter().enumerate().filter(|&(i, _)| !blended[i]) {
+        for (i, section) in base.iter().enumerate().filter(|&(i, _)| !unbatched[i]) {
             let view = &views[i];
             let colors = colors.as_deref().filter(|_| !view.fullbright).map(|colors| view.layers.vertex_colors(colors, &mesh));
             parts.batch((section, view, &material_keys[i]), &transform, colors.as_deref(), culled);
         }
-        if blended.contains(&true) {
+        if unbatched.contains(&true) {
             match lighting {
-                Some(lighting) => parts.models.push(ModelView { sections: sections(t, Some(&lighting), false, mirrored, &|i| blended[i]), instances: vec![transform], zone, casts: true }),
+                Some(lighting) => parts.models.push(ModelView { sections: sections(t, Some(&lighting), false, mirrored, &|i| unbatched[i]), instances: vec![transform], zone, casts: true }),
                 None => unlit[usize::from(mirrored)].push((transform, zone)),
             }
         }
     }
     for (mirrored, unlit) in unlit.into_iter().enumerate().filter(|(_, unlit)| !unlit.is_empty()) {
-        let sections = sections(t, None, false, mirrored == 1, &|i| blended[i]);
+        let sections = sections(t, None, false, mirrored == 1, &|i| unbatched[i]);
         parts.models.extend(unlit.into_iter().map(|(transform, zone)| ModelView { sections: sections.clone(), instances: vec![transform], zone, casts: true }));
     }
     true

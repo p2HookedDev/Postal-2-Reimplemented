@@ -83,6 +83,13 @@ impl Rig {
         Self { vm, actor, mesh }
     }
 
+    pub(crate) fn set_socket(vm: &mut Vm<Arc<Loader>>, mesh: ObjectId, coords: [[f32; 3]; 4]) {
+        let posed = vm.media.bone_data.meshes.get_mut(&mesh).unwrap().as_mut().unwrap();
+        let posed = Arc::get_mut(posed).unwrap();
+        assert_eq!(posed.aliases[0].0, SOCKET);
+        posed.mesh.attach_aliases.push(p2_assets::AttachAlias { alias: 0, bone: 1, coords });
+    }
+
     pub(crate) fn call(&mut self, native: &str, args: &mut [Value]) -> Option<Value> {
         let result = self.vm.call_native(native, Some(self.actor), args).unwrap();
         assert!(self.vm.diagnostics.missing_natives.is_empty());

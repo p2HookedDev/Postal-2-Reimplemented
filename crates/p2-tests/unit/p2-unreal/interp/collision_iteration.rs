@@ -210,6 +210,7 @@ fn spawn_on_first_hit() -> PackageBuilder {
     p.property(actor, "Owner", Ty::Object, 0);
     p.property(actor, "bBlockActors", Ty::Bool, 0);
     p.property(actor, "bSkipEncroachmentCheck", Ty::Bool, 0);
+    p.property(actor, "bStatic", Ty::Bool, 0);
     p.property(actor, MOVABLE, Ty::Bool, 0);
     p.default_value(class, MOVABLE, DefaultValue::Bool(true));
     let extent = "bBlockNonZeroExtentTraces";
@@ -338,19 +339,34 @@ fn far_move_hides_the_mover_from_touch_queries_then_relinks_even_after_a_veto() 
 
 #[test]
 fn nested_placement_restores_collision_membership_after_rebuild_and_error() {
-    let (mut vm, class, outer) = fixture(spawn_on_first_hit(), "rebuild-unlinked");
-    let inner = trace_target(&mut vm, class);
     let query = |vm: &mut Vm<Arc<Loader>>| vm.radius_actors(Vector::ZERO, 400.0, |_, id| Some(id));
-    assert_eq!(query(&mut vm), [outer, inner]);
-    let result = vm.while_unlinked(outer, |vm| {
-        let result = vm.while_unlinked(inner, |vm| {
-            vm.hash.built = false;
-            assert!(query(vm).is_empty());
-            Err::<(), _>("callback failed")
+    for (fixed, rebuild) in [(false, true), (true, true), (true, false)] {
+        let (mut vm, class, outer) = fixture(spawn_on_first_hit(), "rebuild-unlinked");
+        let inner = trace_target(&mut vm, class);
+        for actor in [outer, inner] {
+            assert!(vm.store.set(actor, Actor::bStatic, Bool(fixed)));
+        }
+        assert_eq!(query(&mut vm), [outer, inner]);
+        let result = vm.while_unlinked(outer, |vm| {
+            let result = vm.while_unlinked(inner, |vm| {
+                if rebuild {
+                    vm.hash.built = false;
+                }
+                assert!(query(vm).is_empty());
+                Err::<(), _>("callback failed")
+            });
+            vm.relocate(outer);
+            assert!(vm.hash.built);
+            assert_eq!(query(vm), [inner]);
+            result
         });
-        assert_eq!(query(vm), [inner]);
-        result
-    });
-    assert!(result.is_err());
-    assert_eq!(query(&mut vm), [inner, outer]);
+        assert!(result.is_err());
+        assert!(vm.hash.built);
+        assert_eq!(query(&mut vm), [inner, outer]);
+        vm.relocate(inner);
+        assert!(vm.hash.built);
+        assert_eq!(query(&mut vm), [outer, inner]);
+        vm.hash.built = false;
+        assert_eq!(query(&mut vm), [outer, inner]);
+    }
 }

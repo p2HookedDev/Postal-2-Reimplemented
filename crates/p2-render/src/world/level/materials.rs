@@ -13,7 +13,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::SceneAssets;
 use super::switches::is_switch;
 use crate::world::scene::{MaterialImages, ModelView, WorldPassUse};
-use crate::world::shader_layers::{STAGE_CUBE, STAGE_TEXTURES, StageCoords, StageImages, StageSlot};
+use crate::world::shader_layers::{STAGE_CUBE, STAGE_TEXTURES, SkinColor, StageCoords, StageImages, StageSlot, tinted};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SkinMaterial {
@@ -33,20 +33,24 @@ pub struct TintedSkin {
 
 impl TintedSkin {
     pub(crate) fn apply(&self, images: &mut MaterialImages) {
+        let &Self { color, two_sided, alpha_blend, .. } = self;
         let state = &mut images.state;
-        state.two_sided |= self.two_sided;
-        state.color_blend |= self.alpha_blend;
+        state.two_sided |= two_sided;
+        state.color_blend |= alpha_blend;
+        // A switch can later select a material without the ColorModifier that hides this colour.
+        if !state.color_modifier || state.switch.is_some() {
+            images.skin = Some(SkinColor { color, two_sided, alpha_blend, ..SkinColor::default() });
+        }
         if state.color_modifier {
             return;
         }
-        let tinted = |inner: Option<[u8; 4]>| Some(inner.map_or(self.color, |inner| std::array::from_fn(|i| p2_math::mul_byte_round(self.color[i], inner[i]))));
-        if state.combiner.is_some() {
-            state.combiner_color = tinted(state.combiner_color);
+        if state.combiner.is_some() || images.stages.is_some() {
+            state.combiner_color = Some(tinted(color, state.combiner_color));
         }
         if let Some(fade) = &mut state.fade {
-            fade.outer = tinted(fade.outer);
+            fade.outer = Some(tinted(color, fade.outer));
         }
-        state.multiply_color(self.color);
+        state.multiply_color(color);
     }
 }
 
@@ -99,10 +103,9 @@ impl MaterialCache {
     }
 
     pub fn skin_at<S: SceneAssets>(&self, game: &mut Game, t: &mut S, skins: &[Option<SkinMaterial>], slot: usize) -> Option<MaterialImages> {
-        let skin = skins.get(slot)?.as_ref()?;
-        let mut images = self.skin_images(game, t, skin)?;
-        if !images.state.color_modifier && matches!(skin, SkinMaterial::Tinted(_) | SkinMaterial::Constant { .. }) {
-            images.skin_slot = Some(slot);
+        let mut images = self.skin_images(game, t, skins.get(slot)?.as_ref()?)?;
+        if let Some(skin) = &mut images.skin {
+            skin.slot = slot;
         }
         Some(images)
     }
@@ -115,7 +118,8 @@ impl MaterialCache {
             }
             &SkinMaterial::Constant { color, two_sided, alpha_blend } => {
                 let state = RenderState { color: Some(color), two_sided, color_blend: alpha_blend, ..RenderState::default() };
-                Some(MaterialImages { state, ..self.source_images(game, t, TextureSource::default())? })
+                let skin = Some(SkinColor { color, two_sided, alpha_blend, ..SkinColor::default() });
+                Some(MaterialImages { state, skin, ..self.source_images(game, t, TextureSource::default())? })
             }
             SkinMaterial::Combined(combined) => {
                 let materials = [game.export_by_path(&combined.material1)?, game.export_by_path(&combined.material2)?];
@@ -149,13 +153,14 @@ impl MaterialCache {
                     let cube = entry_cell(&self.speculars, key).get_or_init(|| game.specular_image(specular).map(|cube| t.add_picture(cube))).clone()?;
                     Some((cube, specular_params(source)?))
                 });
-                let stages = source.stages.and_then(|combiner| self.stage_images(game, t, combiner)).map(Arc::new);
-                Some(MaterialImages { image: handle, glow, detail, specular, stages, skin_slot: None, state: RenderState::default() })
+                let stages = self.stage_images(game, t, source).map(Arc::new);
+                Some(MaterialImages { image: handle, glow, detail, specular, stages, skin: None, state: RenderState::default() })
             })
             .clone()
     }
 
-    fn stage_images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, combiner: (PackageId, usize)) -> Option<StageImages> {
+    fn stage_images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, source: TextureSource) -> Option<StageImages> {
+        let combiner = source.stages?;
         let (mut textures, mut cube): (Vec<(StagePicture, Handle<Image>)>, Option<(StagePicture, Handle<Image>)>) = (Vec::new(), None);
         let program = game.combiner_program(combiner)?.try_map(|input| {
             let key = input.picture;
@@ -186,7 +191,9 @@ impl MaterialCache {
             let coords = StageCoords::of(&input);
             Some(StageSlot { slot, uv: input.uv, size, coords })
         })?;
-        Some(StageImages { program, textures: textures.into_iter().map(|(_, handle)| handle).collect(), cube: cube.map(|(_, handle)| handle) })
+        let vertex_opacity = source.opacity.is_some()
+            && matches!(program.stages.as_slice(), [stage] if stage.alpha.arg1.source == p2_assets::combiner::Source::Diffuse);
+        Some(StageImages { program, vertex_opacity, textures: textures.into_iter().map(|(_, handle)| handle).collect(), cube: cube.map(|(_, handle)| handle) })
     }
 }
 

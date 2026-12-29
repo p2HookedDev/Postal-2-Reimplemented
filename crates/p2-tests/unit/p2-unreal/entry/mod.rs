@@ -136,3 +136,38 @@ fn entry_actors_stay_out_of_the_map_walks_while_the_map_runs() {
     vm.release_entry();
     assert!(vm.entry_level().is_none());
 }
+
+#[test]
+fn fixed_actors_of_the_swapped_out_level_stay_out_of_the_current_collision_hash() {
+    use crate::classes::Actor;
+    use crate::save::callbacks::save_fixture;
+    use crate::Value::Bool;
+    use p2_test_package::{PackageBuilder, PropertyType as Ty};
+
+    let mut p = PackageBuilder::new("Fixture");
+    let actor = p.class("Actor", None);
+    let level = p.class("LevelInfo", Some(actor));
+    p.object(level, "MapLevel");
+    let flags = [Actor::bStatic, Actor::bCollideActors];
+    for flag in flags {
+        p.property(actor, flag.declared().name, Ty::Bool, 0);
+    }
+    let mut vm = save_fixture(p, "entry-hash");
+    let class = vm.find_class("Fixture", "Actor").unwrap();
+    let [map_actor, entry_actor] = [(); 2].map(|()| {
+        let actor = vm.new_object(class, None);
+        for flag in flags {
+            assert!(vm.store.set(actor, flag, Bool(true)));
+        }
+        vm.swap_entry();
+        actor
+    });
+    for (own, other) in [(map_actor, entry_actor), (entry_actor, map_actor)] {
+        for _ in 0..2 {
+            assert_eq!(vm.radius_actors(p2_math::Vector::ZERO, 10.0, |_, id| Some(id)), [own]);
+            vm.set_collision(other, [None; 3]).unwrap();
+            assert!(vm.hash.built);
+        }
+        vm.swap_entry();
+    }
+}

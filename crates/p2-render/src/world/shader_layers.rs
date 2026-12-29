@@ -102,6 +102,11 @@ pub struct StageImages {
     pub(crate) program: StageProgram<StageSlot>,
     pub(crate) textures: Vec<Handle<Image>>,
     pub(crate) cube: Option<Handle<Image>>,
+    pub(crate) vertex_opacity: bool,
+}
+
+pub(crate) fn white_with_alpha(mesh: &StaticMesh) -> Vec<[f32; 4]> {
+    (0..mesh.positions.len()).map(|index| [1.0, 1.0, 1.0, f32::from(mesh.vertex_alpha(index)) / 255.0]).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,11 +180,25 @@ impl PassState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SkinColor {
-    pub slot: usize,
-    pub inner: [u8; 4],
-    pub actor: Option<(p2_handoff::ObjectId, Option<usize>)>,
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkinColor {
+    pub(crate) slot: usize,
+    pub(crate) color: [u8; 4],
+    pub(crate) two_sided: bool,
+    pub(crate) alpha_blend: bool,
+    pub(crate) actor: Option<(p2_handoff::ObjectId, Option<usize>)>,
+}
+
+pub(crate) fn tinted(outer: [u8; 4], inner: Option<[u8; 4]>) -> [u8; 4] {
+    inner.map_or(outer, |inner| std::array::from_fn(|i| p2_math::mul_byte_round(outer[i], inner[i])))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct OwnLook {
+    pub color: Option<[u8; 4]>,
+    /// The material's own `ColorModifier` replaces the colour of every modifier around it.
+    pub color_modifier: bool,
+    pub blended: (AlphaMode, f32),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -194,6 +213,7 @@ pub struct Layers {
     pub(crate) pass: PassState,
     pub(crate) fade: Option<FadeLayer>,
     pub(crate) skin_color: Option<SkinColor>,
+    pub(crate) own: OwnLook,
     pub(crate) static_light_1x: bool,
     pub(crate) switchable: bool,
 }
@@ -224,7 +244,7 @@ impl Layers {
             ..ShaderLayers::default()
         };
         let specular_uv = if flat_specular.is_some() { specular_uv } else { Vec::new() };
-        Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None, pass: PassState::default(), fade: None, skin_color: None, static_light_1x: false, switchable: false }
+        Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None, pass: PassState::default(), fade: None, skin_color: None, own: OwnLook::default(), static_light_1x: false, switchable: false }
     }
 
     pub(crate) fn with_stages(mut self, staged: Staged) -> Self {
@@ -280,7 +300,7 @@ impl Layers {
         let layers = layers.iter().map(id).collect::<Vec<_>>();
         let stage_textures = stage_textures.iter().map(id).collect::<Vec<_>>();
         let tint = self.stages.as_ref().map(|staged| staged.tint);
-        let skin = self.skin_color.filter(|skin| skin.actor.is_some());
+        let skin = self.skin_color.filter(|skin| self.switchable || skin.actor.is_some()).map(|skin| (skin, self.own));
         format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?} {skin:?} {}", self.params, self.premultiplied, self.specular_uv, id(&stage_cube), self.pass, self.fade, self.switchable)
     }
 }

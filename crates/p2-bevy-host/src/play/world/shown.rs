@@ -39,8 +39,12 @@ impl Shown {
     pub(super) fn tick(&mut self, old: &VmFrame, new: &VmFrame, actors: &FxHashMap<ObjectId, ActorSnapshot>, landed: &mut FxHashSet<ObjectId>) {
         let glide = self.glide;
         self.places.tick(glide, actors, landed);
-        let shown = old.view.map(|view| (self.view((view.location, view.rotation)), (view.location, view.rotation)));
-        self.view_from = shown.zip(new.view).filter(|((_, mid), to)| (to.location - mid.0).size() <= GLIDE_REACH).map(|((from, mid), _)| [from, mid]);
+        let same_shot = |before: &p2_unreal::PlayerView, now: &p2_unreal::PlayerView| (before.actor, before.behind, before.cutscene) == (now.actor, now.behind, now.cutscene);
+        let continued = old.view.zip(new.view).filter(|(before, now)| same_shot(before, now) && (now.location - before.location).size() <= GLIDE_REACH);
+        self.view_from = continued.map(|(before, _)| {
+            let mid = (before.location, before.rotation);
+            [self.view(mid), mid]
+        });
         let posed = |frame: &VmFrame, actor: &ObjectId| frame.poses.get(actor).is_some_and(Option::is_some);
         self.pose_from.retain(|actor, _| posed(old, actor) && posed(new, actor));
         for (&actor, pose) in &old.poses {

@@ -22,6 +22,6 @@ pub use skin::{bone_matrices, frame_matrix, scaled_bone_matrices, scaled_bone_ma
 pub use smooth::smoothed_skeletal_mesh;
 pub use terrain::{SectorVertices, alpha_map_image, terrain_layer_mesh, terrain_sector_vertices, terrain_vertex_color};
 pub use texture::{
-    TextureDecode, alpha_on_black_image, cube_image, set_block_compression, texture_combined, texture_glow,
+    TextureDecode, alpha_on_color_image, cube_image, set_block_compression, texture_combined, texture_glow,
     texture_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity,
 };

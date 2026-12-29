@@ -151,10 +151,10 @@ pub fn texture_with_constant_alpha(texture: &Texture, palette: Option<&[[u8; 4]]
     Some(rgba_image(width, height, texels))
 }
 
-pub fn alpha_on_black_image(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<Image> {
+pub fn alpha_on_color_image(texture: &Texture, palette: Option<&[[u8; 4]]>, rgb: [u8; 3]) -> Option<Image> {
     let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
     for texel in &mut texels {
-        *texel = [0, 0, 0, texel[3]];
+        texel[..3].copy_from_slice(&rgb);
     }
     Some(rgba_image(width, height, texels))
 }

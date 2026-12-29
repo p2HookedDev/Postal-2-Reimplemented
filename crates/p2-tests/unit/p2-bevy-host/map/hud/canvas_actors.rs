@@ -119,8 +119,8 @@ fn repeated_parent_draws_place_separate_children_on_the_current_bones() {
         children.sort_unstable_by_key(|child| child.0);
         children
     };
-    assert_eq!(show(world, false, [1.0, 4.0], true), [(0, 14.0, Some(0), 2.0), (1, 71.0, Some(0), 5.0)]);
-    assert_eq!(show(world, true, [5.0, 2.0], true), [(0, 18.0, Some(0), 6.0), (1, 67.0, Some(1), 3.0)]);
+    assert_eq!(show(world, false, [1.0, 4.0], true), [(0, 14.0, Some(0), 2.0), (1, 40.0 + 2.0 * (10.0 + 4.0 + 3.0), Some(0), 5.0)]);
+    assert_eq!(show(world, true, [5.0, 2.0], true), [(0, 18.0, Some(0), 6.0), (1, 40.0 + 2.0 * (10.0 + 2.0 + 3.0), Some(1), 3.0)]);
     assert_eq!(show(world, false, [3.0, 2.0], false), [(0, 16.0, Some(0), 4.0)]);
     assert!(world.resource::<Play>().world().unwrap().shown.places.bone_frame(child).is_none());
 }
@@ -776,7 +776,7 @@ fn fading_a_canvas_skin_reuses_the_mesh_and_keeps_each_calls_joints() {
         let key = |skins| ModelKey::Skeletal { path: path.into(), skins };
         let mut model = spawned.spawn_models.remove(&key(Vec::new())).unwrap().unwrap();
         let SpawnModel::Skeletal { sections, .. } = &mut model else { panic!() };
-        let section = SectionView::textured(Handle::default(), Some(MaterialImages { skin_slot: Some(0), ..Default::default() }));
+        let section = SectionView::textured(Handle::default(), Some(MaterialImages { skin: Some(Default::default()), ..Default::default() }));
         sections[0] = SectionView { skin: sections[0].skin.take(), ..section };
         spawned.spawn_models.insert(key(vec![template]), Some(model));
     }
@@ -805,4 +805,84 @@ fn fading_a_canvas_skin_reuses_the_mesh_and_keeps_each_calls_joints() {
     let before = show(world, 55);
     assert_eq!(before, show(world, 176));
     assert_eq!(before, show(world, 15));
+}
+
+const HELD_FROM: (Vector, Rotator) = (Vector::new(300.0, -120.0, 40.0), Rotator::new(1500, 65000, 900));
+const HELD_TO: (Vector, Rotator) = (Vector::new(-250.0, 80.0, -60.0), Rotator::new(63000, 700, 64500));
+const HELD_AT: [Vector; 2] = [Vector::new(12.0, 3.0, -7.0), Vector::new(12.0, 6.0, -5.0)];
+
+fn held_view((location, rotation): (Vector, Rotator)) -> p2_unreal::PlayerView {
+    p2_unreal::PlayerView { actor: None, location, rotation, behind: false, interpolating: false, cutscene: false, bob_time: 0.0 }
+}
+
+fn held_item((eye, rotation): (Vector, Rotator), at: Vector) -> CanvasItem {
+    CanvasItem::Actor {
+        actor: WEAPON, wireframe: false, clear_z: true, fov: 90.0,
+        location: eye + rotation.rotate(at), rotation, scale: [1.0; 3].into(), view: Some((eye, rotation)),
+    }
+}
+
+#[test]
+fn the_latest_script_draw_places_the_weapon_child_and_flash_between_reports() {
+    use p2_render::effects::particle_frame::DrawnParticles;
+
+    let part = ObjectId::from_index(3);
+    let mut host = FlashHost::new(crate::play::Seen::Nowhere);
+    let part_mesh = register_model(host.app.world_mut(), "Part");
+    let report = |host: &mut FlashHost, view, at| {
+        let children = vec![child_on(part, 0, WEAPON, "b1", 3.0), child_on(FLASH, 0, WEAPON, "b1", 3.0)];
+        let weapon = CanvasDraw { children, ..sample(&host.weapon, 1.0) };
+        let root = Some((WEAPON, 0));
+        let child = CanvasDraw { root, ..sample(&part_mesh, 1.0) };
+        let draws = [((WEAPON, 0), weapon), ((part, 0), child), ((FLASH, 0), flash_draw(root, ON))].into_iter().collect();
+        host.play().next_canvas(held_view(view), vec![held_item(view, at)], draws, FRAME);
+    };
+    for (view, at) in [(HELD_FROM, HELD_AT[0]), (HELD_TO, HELD_AT[1]), (HELD_TO, HELD_AT[0])] {
+        report(&mut host, view, at);
+        let location = view.0 + view.1.rotate(at);
+        let weapon_at = Vec3::from(to_bevy(location));
+        let socket = Vec3::from(to_bevy(location + view.1.rotate(Vector::new(14.0, 0.0, 0.0))));
+        for wait in [0.0, FRAME / 4.0, FRAME / 2.0, 0.080] {
+            host.play().pass_time(wait);
+            host.present(FRAME);
+            let world = host.app.world_mut();
+            let mut models = world.query::<(&FollowActor, &CanvasDrawn, &Transform)>();
+            let [weapon, child] = [WEAPON, part].map(|actor| models.iter(world).find(|(follow, ..)| follow.actor == actor).unwrap().2.translation);
+            let flash = &world.resource::<DrawnParticles>().actors[0];
+            let sprite = flash.emitters[0].sprites[0].location;
+            let shown = world.get::<Transform>(flash.parent).unwrap().transform_point(Vec3::from(to_bevy(sprite)));
+            assert!(weapon.distance(weapon_at) < 0.01, "weapon {weapon} at {wait}");
+            assert!(child.distance(socket) < 0.01, "child {child} at {wait}");
+            assert!(shown.distance(socket) < 0.01, "flash {shown} at {wait}");
+        }
+    }
+}
+
+#[test]
+fn recoil_uses_the_scripted_position_in_the_draw_camera() {
+    let mut play = PlayWorld::with_actors([]);
+    play.set_hud_view(held_view(HELD_TO));
+    let item = held_item(HELD_TO, HELD_AT[1]);
+    let CanvasItem::Actor { location, .. } = item else { panic!() };
+    let placed = Vec3::from(to_bevy(location));
+    let from_eye = |(location, rotation): (Vector, Rotator), at: Vec3| {
+        let eye = SceneView::look_from(location, rotation, Vec3::ZERO);
+        eye.rotation.inverse() * (at - eye.position)
+    };
+    let newest = Vec3::new(6.0, -5.0, -12.0);
+    assert!(from_eye(HELD_TO, placed).distance(newest) < 0.01);
+
+    let mut motion = Default::default();
+    assert_eq!(seen_from_view(Some(&play), &item, &motion), None);
+    motion.step(0.0, 10, Some((WEAPON, 400.0)), |_| true);
+    let recoil = motion.offset(WEAPON).expect("the shot moves the weapon");
+    let expected = recoil.transform_point3(newest);
+    assert!(expected.distance(newest) > 0.1);
+    let elsewhere = (Vector::new(40.0, 500.0, 90.0), Rotator::new(4000, 30000, 2000));
+    for camera in [HELD_TO, elsewhere] {
+        play.set_hud_view(held_view(camera));
+        let seen = seen_from_view(Some(&play), &item, &motion).unwrap().transform_point3(placed);
+        let shown = from_eye(camera, seen);
+        assert!(shown.distance(expected) < 0.01, "{shown} instead of {expected}");
+    }
 }

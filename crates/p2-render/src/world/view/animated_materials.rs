@@ -11,7 +11,7 @@ use p2_assets::FadeLayer;
 use p2_assets::combiner::MAX_STAGES;
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
-use crate::world::shader_layers::{SkinColor, divides, projected_uv_rows};
+use crate::world::shader_layers::{OwnLook, SkinColor, divides, projected_uv_rows, tinted};
 
 #[derive(Resource, Default)]
 pub struct AnimatedMaterials {
@@ -20,8 +20,16 @@ pub struct AnimatedMaterials {
     rows: FxHashMap<MaterialId, u32>,
     free_rows: Vec<u32>,
     pub(super) skin_colors: FxHashMap<(ObjectId, Option<usize>), Vec<[u8; 4]>>,
-    painted: FxHashMap<MaterialId, (SkinColor, Option<FadeLayer>)>,
+    painted: FxHashMap<MaterialId, Painted>,
+    fixed_skins: FxHashMap<MaterialId, SkinColor>,
     seconds: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Painted {
+    skin: SkinColor,
+    own: OwnLook,
+    fade: Option<FadeLayer>,
 }
 
 #[derive(Clone)]
@@ -37,6 +45,11 @@ impl AnimatedMaterials {
         self.switched.clear();
         self.skin_colors.clear();
         self.painted.clear();
+        self.fixed_skins.clear();
+    }
+
+    pub(super) fn skin(&self, id: MaterialId) -> Option<SkinColor> {
+        self.painted.get(&id).map(|painted| painted.skin).or_else(|| self.fixed_skins.get(&id).copied())
     }
 
     pub(crate) fn watch(&mut self, material: impl Into<MaterialId>, section: &SectionView, base: Option<AssetId<Image>>) {
@@ -52,9 +65,15 @@ impl AnimatedMaterials {
         if let Some(staged) = staged.filter(|staged| staged.moving()) {
             self.watched.push((id, Moving::Stages(staged.clone())));
         }
-        if let Some(skin) = section.layers.skin_color.filter(|skin| skin.actor.is_some()) {
-            self.painted.insert(id, (skin, section.layers.fade));
-        } else if let Some(fade) = section.layers.fade {
+        let Layers { skin_color, own, fade, .. } = section.layers;
+        if let Some(skin) = skin_color.filter(|skin| skin.actor.is_some()) {
+            self.painted.insert(id, Painted { skin, own, fade });
+            return;
+        }
+        if let Some(skin) = skin_color.filter(|_| section.layers.switchable || base.is_some_and(|image| self.switched.contains_key(&image))) {
+            self.fixed_skins.insert(id, skin);
+        }
+        if let Some(fade) = fade {
             self.watched.push((id, Moving::Color(fade)));
         }
     }
@@ -62,14 +81,18 @@ impl AnimatedMaterials {
     pub(crate) fn alias(&mut self, from: MaterialId, to: MaterialId) {
         let copies: Vec<_> = self.watched.iter().filter(|(watched, _)| *watched == from).map(|(_, moving)| (to, moving.clone())).collect();
         self.watched.extend(copies);
-        if let Some(&skin) = self.painted.get(&from) {
-            self.painted.insert(to, skin);
+        if let Some(&painted) = self.painted.get(&from) {
+            self.painted.insert(to, painted);
+        }
+        if let Some(&skin) = self.fixed_skins.get(&from) {
+            self.fixed_skins.insert(to, skin);
         }
     }
 
     pub(super) fn forget(&mut self, id: MaterialId) {
         self.watched.retain(|(watched, _)| *watched != id);
         self.painted.remove(&id);
+        self.fixed_skins.remove(&id);
         if let Some(row) = self.rows.remove(&id) {
             self.free_rows.push(row);
         }
@@ -280,10 +303,9 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
 }
 
 fn skin_color(inner: [u8; 4], outer: [u8; 4], fade: Option<FadeLayer>, seconds: f64) -> Color {
-    let tint = |base: [u8; 4]| std::array::from_fn(|i| p2_math::mul_byte_round(outer[i], base[i]));
     let color = match fade {
-        Some(fade) => FadeLayer { outer: Some(tint(fade.outer.unwrap_or([255; 4]))), ..fade }.color(seconds),
-        None => tint(inner),
+        Some(fade) => FadeLayer { outer: Some(tinted(outer, fade.outer)), ..fade }.color(seconds),
+        None => tinted(outer, Some(inner)),
     };
     let [r, g, b, a] = crate::world::scene::linear_tint(Some(color));
     Color::linear_rgba(r, g, b, a)
@@ -294,9 +316,10 @@ pub(super) fn apply_skin_colors(mut animated: ResMut<AnimatedMaterials>, mut sto
         return;
     }
     let AnimatedMaterials { painted, skin_colors, seconds, .. } = &mut *animated;
-    painted.retain(|&id, (skin, fade)| {
-        let outer = skin.actor.and_then(|actor| skin_colors.get(&actor)?.get(skin.slot)).copied().unwrap_or([255; 4]);
-        stores.color(id, skin_color(skin.inner, outer, *fade, *seconds))
+    painted.retain(|&id, &mut Painted { skin, own, fade }| {
+        let actor = skin.actor.filter(|_| !own.color_modifier);
+        let outer = actor.and_then(|actor| skin_colors.get(&actor)?.get(skin.slot)).copied().unwrap_or([255; 4]);
+        stores.color(id, skin_color(own.color.unwrap_or([255; 4]), outer, fade, *seconds))
     });
 }
 

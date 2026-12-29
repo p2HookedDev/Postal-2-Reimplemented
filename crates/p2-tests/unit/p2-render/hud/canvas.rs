@@ -88,6 +88,63 @@ fn a_tile_is_painted_from_the_frame_its_texture_is_read_and_the_read_is_asked_on
     assert_eq!(source.asked, 2);
 }
 
+#[test]
+fn a_moving_tile_keeps_its_exact_rect_and_the_filter_of_its_scale() {
+    let mut world = bevy::ecs::world::World::new();
+    world.init_resource::<bevy_egui::EguiUserTextures>();
+    let mut state = bevy::ecs::system::SystemState::<EguiContexts>::new(&mut world);
+    let mut contexts = state.get_mut(&mut world).expect("the egui stores");
+    let mut images = Assets::<Image>::default();
+    let mut painter = CanvasPainter::default();
+    let mut source = Reads { asked: 0, ready: true };
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let mut painted = |per_point: f32, sharp_hud, items: &[CanvasItem]| {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        input.viewports.get_mut(&input.viewport_id).unwrap().native_pixels_per_point = Some(per_point);
+        ctx.begin_pass(input);
+        assert_eq!(ctx.pixels_per_point(), per_point);
+        let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
+        painter.paint(&ctx, rect, items, &ModernView { sharp_hud, ..Default::default() }, &mut source, &mut stores);
+        let tiles: Vec<_> = ctx.end_pass().shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Mesh(mesh) => Some((mesh.calc_bounds(), [mesh.vertices[0].uv, mesh.vertices[3].uv], mesh.texture_id)),
+            _ => None,
+        }).collect();
+        assert_eq!(tiles.len(), items.len());
+        tiles
+    };
+    let tile = |at: f32, width, height, u: [f32; 2]| CanvasItem::Tile {
+        material: "t".into(), position: [at, 8.0], size: [width, height], uv: [u[0], 0.0, u[1], 32.0], color: [255; 4], style: 1,
+    };
+    let mut nearest = None;
+    for per_point in [1.0, 2.0] {
+        let (whole, fractional) = (64.0 / per_point, 64.4 / per_point);
+        for step in 0_u8..=10 {
+            let left = (10.0 + f32::from(step) * 0.1) / per_point;
+            let places = [(left, whole), (left + whole, fractional), (left, whole)];
+            let items = [tile(left, whole, whole, [0.0, 32.0]), tile(left + whole, fractional, whole, [0.0, 32.0]), tile(left, whole, whole, [32.0, -32.0])];
+            let (sharp, classic) = (painted(per_point, true, &items), painted(per_point, false, &items));
+            for (at, (left, size)) in places.into_iter().enumerate() {
+                let exact = egui::Rect::from_min_size(egui::pos2(left, 8.0), egui::vec2(size, whole));
+                assert_eq!((sharp[at].0, classic[at].0), (exact, exact), "tile {at}, step {step}, {per_point} pixels per point");
+            }
+            assert_eq!(sharp[0].0.right_top(), sharp[1].0.left_top());
+            assert_eq!(sharp[0].0.right_bottom(), sharp[1].0.left_bottom());
+            assert_eq!(sharp[1], classic[1], "a fractional scale samples as Classic does");
+            assert_eq!(sharp[0].1, [egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)]);
+            assert_eq!(sharp[2].1, [egui::pos2(1.0, 0.0), egui::pos2(0.0, 1.0)]);
+            let nearest = *nearest.get_or_insert(sharp[0].2);
+            assert_ne!(nearest, classic[0].2);
+            assert_eq!([sharp[0].2, sharp[2].2], [nearest; 2]);
+        }
+    }
+    assert_eq!(images.len(), 2);
+    let (_, copy) = images.iter().find(|(id, _)| contexts.image_id(*id) == nearest).unwrap();
+    let bevy::image::ImageSampler::Descriptor(sampler) = &copy.sampler else { panic!("missing sampler") };
+    let point = bevy::image::ImageFilterMode::Nearest;
+    assert_eq!((sampler.min_filter, sampler.mag_filter), (point, point));
+}
+
 struct Glyphs;
 
 impl CanvasSource for Glyphs {

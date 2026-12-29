@@ -244,17 +244,12 @@ impl CanvasPainter {
                 }
                 CanvasItem::Tile { material, position, size, uv, color: c, style } => {
                     let Some((mut id, texels)) = self.texture(material, source, stores) else { continue };
-                    let mut area = egui::Rect::from_min_size(rect.min + egui::vec2(position[0], position[1]), egui::vec2(size[0], size[1]));
-                    let mut size = *size;
+                    let area = egui::Rect::from_min_size(rect.min + egui::vec2(position[0], position[1]), egui::vec2(size[0], size[1]));
                     let mut whole = false;
-                    if sharp_hud {
-                        area = egui::Rect::from_min_max(sharp::on_pixel(area.min, per_point), sharp::on_pixel(area.max, per_point));
-                        size = [area.width(), area.height()];
-                        if sharp::whole_per_texel(size[0] * per_point, uv[2].abs()) && sharp::whole_per_texel(size[1] * per_point, uv[3].abs()) {
-                            let copy = self.nearest.texture(id, &self.images, stores.contexts, stores.images);
-                            whole = copy != id;
-                            id = copy;
-                        }
+                    if sharp_hud && sharp::whole_per_texel(size[0] * per_point, uv[2].abs()) && sharp::whole_per_texel(size[1] * per_point, uv[3].abs()) {
+                        let copy = self.nearest.texture(id, &self.images, stores.contexts, stores.images);
+                        whole = copy != id;
+                        id = copy;
                     }
                     let (u, v) = if whole { ([uv[0], uv[2]], [uv[1], uv[3]]) } else { (inside_borders(uv[0], uv[2], texels.x, size[0]), inside_borders(uv[1], uv[3], texels.y, size[1])) };
                     let uv = egui::Rect::from_min_size(egui::pos2(u[0] / texels.x, v[0] / texels.y), egui::vec2(u[1] / texels.x, v[1] / texels.y));

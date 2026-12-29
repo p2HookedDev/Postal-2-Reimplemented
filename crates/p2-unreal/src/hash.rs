@@ -236,18 +236,26 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn relocate(&mut self, actor: ObjectId) {
         self.hash.radius.relink(actor);
+        self.update_hash_entry(actor);
+    }
+
+    /// Unlike [`Vm::relocate`] it keeps the actor's place in radius queries.
+    pub(crate) fn update_hash_entry(&mut self, actor: ObjectId) {
         if !self.hash.built {
             return;
         }
-        if self.store.read_or(actor, classes::Actor::bStatic, false) {
-            self.hash.built = false;
+        self.count(Work::HashActor);
+        let fixed = self.store.read_or(actor, classes::Actor::bStatic, false);
+        // Script can change a fixed actor of the level that is swapped out.
+        if fixed && !self.store.actor_ids.contains(&actor) {
+            self.hash.remove(actor);
             return;
         }
-        self.count(Work::HashActor);
         match self.hash_read(actor) {
             None => self.hash.remove(actor),
             Some((_, location, reach, layer)) => {
-                let radius = reach.unwrap_or_else(|| self.moved_reach(actor));
+                // The loose bound of a moving actor could give a fixed one more cells than a full build does.
+                let radius = reach.unwrap_or_else(|| if fixed { self.collision_reach(actor) } else { self.moved_reach(actor) });
                 if self.hash.insert(actor, location, radius, layer) {
                     self.count(Work::HashEntry);
                 }

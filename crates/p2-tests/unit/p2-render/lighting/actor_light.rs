@@ -444,6 +444,34 @@ fn canvas_attachments_use_the_light_bounds_of_the_matching_draw_in_both_modes() 
 }
 
 #[test]
+fn a_canvas_attachment_drops_its_vertex_light_and_keeps_its_vertex_mask() {
+    use bevy::mesh::VertexAttributeValues;
+    use p2_assets::combiner::{Combine, Source, Stage, StageProgram};
+    use crate::world::shader_layers::{StageCoords, StageImages, Staged};
+
+    let shape = Arc::new(StaticMesh { positions: vec![[0.0; 3]; 3], alphas: [0, 51, 255].map(|alpha| [9, 9, 9, alpha]).to_vec(), ..Default::default() });
+    let mut alpha = Combine::PASS;
+    alpha.arg1.source = Source::Diffuse;
+    let staged = |vertex_opacity| {
+        let program = StageProgram { stages: vec![Stage { texture: None, color: Combine::PASS, alpha }], factor: None };
+        let images = Arc::new(StageImages { program, textures: Vec::new(), cube: None, vertex_opacity });
+        Layers::default().with_stages(Staged { images, outer_uv: Vec::new(), inherited: StageCoords::Inherited, tint: [1.0; 4] })
+    };
+    for (layers, alphas) in [(staged(true), [0.0, 0.2, 1.0]), (staged(false), [1.0; 3]), (Layers::default(), [1.0; 3])] {
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, shape.positions.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.5, 0.25, 2.0, 0.1]; 3]);
+        let mut meshes = Assets::<Mesh>::default();
+        let target = meshes.add(mesh);
+        let mut lit = ActorLit::static_mesh(ObjectId::from_index(1), Arc::clone(&shape), [1.0; 3].into(), Vector::ZERO).with_layers(layers);
+        attach_to_hud_base(&mut lit, &mut ActorLightCache::default(), &Mesh3d(target.clone()), (1.0, 4, None), &mut meshes);
+        assert!(matches!(lit.shading, Shading::Tint));
+        let Some(VertexAttributeValues::Float32x4(colors)) = meshes.get(&target).unwrap().attribute(Mesh::ATTRIBUTE_COLOR) else { panic!() };
+        assert_eq!(*colors, alphas.map(|alpha| [1.0, 1.0, 1.0, alpha]));
+    }
+}
+
+#[test]
 fn repeated_draws_separate_vertex_light_while_sections_share_it() {
     use bevy::ecs::system::RunSystemOnce;
 

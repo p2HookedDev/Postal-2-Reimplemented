@@ -215,6 +215,114 @@ fn one_odd_sample_keeps_the_look_ahead_two_stop_it() {
     assert_eq!(LookAhead::scale(&samples(2)), 0.0);
 }
 
+const LOOK_TICK: f32 = 1.0 / 60.0;
+const LOOK_TARGET: p2_math::Vector = p2_math::Vector::new(100.0, -40.0, 72.0);
+const COUNTS_SENT: [f32; 2] = [10.0, 0.0];
+const COUNTS_WAITING: [f32; 2] = [5.0, 0.0];
+const TURN_PER_TICK: i32 = 200;
+const LOOK_LEAD: i32 = 300;
+
+fn first_person_at(yaw: i32) -> p2_unreal::PlayerView {
+    p2_unreal::PlayerView { actor: Some(ObjectId::from_index(1)), location: LOOK_TARGET, rotation: p2_math::Rotator::new(0, yaw, 0), behind: false, interpolating: false, cutscene: false, bob_time: 0.0 }
+}
+
+fn behind_at(yaw: i32) -> p2_unreal::PlayerView {
+    let rotation = p2_math::Rotator::new(-5536, yaw, 0);
+    p2_unreal::PlayerView { location: LOOK_TARGET - rotation.vector() * 166.0, rotation, behind: true, ..first_person_at(yaw) }
+}
+
+fn cutscene_at(yaw: i32) -> p2_unreal::PlayerView {
+    p2_unreal::PlayerView { behind: false, interpolating: true, cutscene: true, ..behind_at(yaw) }
+}
+
+fn camera_at(view: p2_unreal::PlayerView) -> Transform {
+    let placed = SceneView::look_from(view.location, view.rotation, Vec3::ZERO);
+    Transform::from_translation(placed.position).with_rotation(placed.rotation)
+}
+
+fn look_world() -> World {
+    let mut play = Play::default();
+    play.set(Some(PlayWorld::with_actors([])));
+    let mut world = World::new();
+    world.insert_resource(play);
+    world.insert_resource(PlayerInput { playing: true, ..PlayerInput::default() });
+    world.init_resource::<OverlayLook>();
+    world.spawn(SceneView::default());
+    world
+}
+
+fn draw_look(world: &mut World, report: Option<p2_unreal::PlayerView>) -> Transform {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut play = world.resource_mut::<Play>();
+    let play = &mut *play;
+    let shown = play.world.as_mut().expect("a world plays");
+    shown.pass_time(LOOK_TICK / 2.0);
+    if let Some(view) = report {
+        shown.ready = Some(VmFrame { view: Some(view), step: LOOK_TICK, ..VmFrame::default() });
+        assert!(shown.present(0), "the report is presented");
+        play.look.track_in_flight(COUNTS_SENT, Some(view), false);
+    }
+    play.backlog.mouse = COUNTS_WAITING;
+    world.run_system_once(look_ahead).expect("the camera is placed");
+    if let Some(view) = report {
+        assert_eq!(world.resource::<OverlayLook>().0, Some(camera_at(view)), "the overlay keeps the game's newest view");
+    }
+    let camera = *world.query::<&SceneView>().single(world).expect("one camera");
+    Transform::from_translation(camera.position).with_rotation(camera.rotation)
+}
+
+fn off_centre(camera: Transform) -> f32 {
+    let to_target = Vec3::from(to_bevy(LOOK_TARGET)) - camera.translation;
+    to_target.cross(camera.rotation * Vec3::NEG_Z).length()
+}
+
+#[test]
+fn a_view_placed_by_its_own_turn_keeps_its_target_centred_under_the_mouse() {
+    let views: [fn(i32) -> p2_unreal::PlayerView; 2] = [behind_at, cutscene_at];
+    for view_at in views {
+        let mut world = look_world();
+        for tick in 0..4 * LOOK_SAMPLES as i32 {
+            for report in [Some(view_at(65000 + tick * TURN_PER_TICK)), None] {
+                let off = off_centre(draw_look(&mut world, report));
+                assert!(off < 0.25, "tick {tick}: the target is {off} units off centre");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_learned_look_ahead_ends_at_the_cut_behind_and_is_learned_anew_in_first_person() {
+    let mut world = look_world();
+    let mut yaw = 65000;
+    let turn_ahead = |world: &mut World, ticks: usize, yaw: &mut i32| {
+        for _ in 0..ticks {
+            *yaw += TURN_PER_TICK;
+            draw_look(world, None);
+            draw_look(world, Some(first_person_at(*yaw)));
+        }
+        let camera = draw_look(world, None);
+        assert_eq!(camera, camera_at(first_person_at(*yaw + LOOK_LEAD)), "first person runs ahead by the counts not yet shown");
+    };
+    turn_ahead(&mut world, LOOK_SAMPLES + 1, &mut yaw);
+
+    yaw += 32768;
+    for report in [Some(behind_at(yaw)), None] {
+        assert_eq!(draw_look(&mut world, report), camera_at(behind_at(yaw)), "the cut behind shows the game's own view");
+    }
+    for _ in 0..2 * LOOK_SAMPLES {
+        yaw += TURN_PER_TICK;
+        for report in [Some(behind_at(yaw)), None] {
+            let off = off_centre(draw_look(&mut world, report));
+            assert!(off < 0.25, "the target is {off} units off centre");
+        }
+    }
+
+    for report in [Some(first_person_at(yaw)), None] {
+        assert_eq!(draw_look(&mut world, report), camera_at(first_person_at(yaw)), "the cut back shows the game's own view");
+    }
+    turn_ahead(&mut world, LOOK_SAMPLES, &mut yaw);
+}
+
 const FRAME_TIME: f32 = 0.0039;
 
 fn shown_motion(frames: usize, ready: impl Fn(usize) -> f64, step: impl Fn(usize) -> f64) -> Vec<f64> {

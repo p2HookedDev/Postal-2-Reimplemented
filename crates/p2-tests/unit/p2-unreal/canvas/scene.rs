@@ -27,6 +27,7 @@ const ACTORS: i32 = SHOW_ACTORS.cast_signed();
 const PARTICLES: i32 = SHOW_PARTICLES.cast_signed();
 const MESHES: i32 = SHOW_STATIC_MESHES.cast_signed();
 const CULLED: i32 = SHOW_CULLED.cast_signed();
+const QUARTER: i32 = 16384;
 const LIT: i32 = 5;
 const SPRITELESS: i32 = 30;
 
@@ -61,6 +62,13 @@ impl Scene {
             for field in ["CullDistance", "LastRenderTime"] {
                 p.property(class, field, Ty::Float, 0);
             }
+            let rotator = p.struct_type("Rotator");
+            for member in ["Pitch", "Yaw", "Roll"] {
+                p.property(rotator, member, Ty::Int, 0);
+            }
+            for (field, ty) in [("Rotation", rotator), ("RelativeRotation", rotator), ("RelativeLocation", vector)] {
+                p.property(class, field, Ty::Struct(ty), 0);
+            }
             p.array_property(class, "Attached", Ty::Object, 0);
             let level = p.class(LEVEL, Some(class));
             p.property(level, "TimeSeconds", Ty::Float, 0);
@@ -71,10 +79,6 @@ impl Scene {
             p.array_property(volume, "CullTag", Ty::Name, 0);
             let point = p.class(INTERPOLATION_POINT, Some(class));
             p.class(POINT, Some(point));
-            let rotator = p.struct_type("Rotator");
-            for member in ["Pitch", "Yaw", "Roll"] {
-                p.property(rotator, member, Ty::Int, 0);
-            }
             let canvas = p.class("Canvas", None);
             p.property(canvas, VIEWPORT, Ty::Object, 0);
             let viewport = p.class(VIEWPORT, None);
@@ -139,6 +143,20 @@ impl Scene {
         assert!(self.vm.store.set(self.screen, Player::Actor, object(self.player)));
         self.draw(root, &[]);
         self.vm.take_canvas_actors().iter().map(|sample| sample.actor).collect()
+    }
+
+    fn set_offset(&mut self, part: ObjectId, location: [f32; 3], yaw: i32) {
+        assert!(self.vm.store.set(part, Actor::RelativeLocation, Value::Vector(location.into())));
+        assert!(self.vm.store.set(part, Actor::RelativeRotation, Value::Rotator([0, yaw, 0].into())));
+    }
+
+    fn check_place(&self, part: ObjectId, location: [f32; 3], forward: [f32; 3], right: [f32; 3]) {
+        let at = self.vm.store.vector(part, Actor::Location);
+        assert!((at - location.into()).size() < 0.01, "{at:?} expected {location:?}");
+        let [x, y, _] = self.vm.store.rotator_of(part, Actor::Rotation).axes();
+        for (axis, expected) in [(x, forward), (y, right)] {
+            assert!((axis - expected.into()).size() < 0.01, "{axis:?} expected {expected:?}");
+        }
     }
 }
 
@@ -208,10 +226,12 @@ fn each_actor_drawn_carries_its_own_level_time_when_the_draw_returns() {
     assert!(store.set(hidden, Actor::bHidden, Value::Bool(true)));
     assert!(store.set(unresolved, Actor::AttachmentBone, Value::Name(missing)));
     assert!(store.set(screen, Player::Actor, object(player)));
-    for actor in all {
-        assert!(store.set(actor, Actor::LastRenderTime, Value::Float(UNDRAWN)));
-    }
     scene.set_flags(ACTORS);
+    scene.draw(base, &[]);
+    scene.vm.take_canvas_actors();
+    for actor in all {
+        assert!(scene.vm.store.set(actor, Actor::LastRenderTime, Value::Float(UNDRAWN)));
+    }
     for (root, [main_time, entry_time], [base_level, smoke_level], expected) in [
         (Some(base), [8.0, 3.0], [main, entry], [8.0, 8.0, 8.0, 3.0, 8.0, 8.0, UNDRAWN, UNDRAWN]),
         (Some(hidden), [9.0, 4.0], [main, entry], [8.0, 8.0, 8.0, 3.0, 8.0, 8.0, 9.0, UNDRAWN]),
@@ -402,6 +422,11 @@ fn culling_needs_a_show_bit_and_measures_from_the_view_target_of_the_controller_
     assert_eq!(scene.vm.drawn_attachments(base, None), world);
     let all = [base, far, close, too_close, tagged, other_tagged];
     let culled = [base, close, other_tagged];
+    let scatter = |scene: &mut Scene| {
+        for (part, x) in [(far, 0.0), (close, 1000.0), (too_close, 1000.0)] {
+            assert!(scene.vm.store.set(part, Actor::Location, at(x)));
+        }
+    };
     for (replacement, spare) in [(player, other), (other, player)] {
         assert!(scene.vm.store.set(player, REPLACEMENT, object(replacement)));
         assert!(scene.vm.store.set(replacement, PlayerController::ViewTarget, object(target)));
@@ -409,6 +434,7 @@ fn culling_needs_a_show_bit_and_measures_from_the_view_target_of_the_controller_
         for (bits, expected) in [(0, &all[..]), (0x0800, &culled), (0x2000, &culled), (CULLED, &culled)] {
             scene.set_flags(ACTORS | bits);
             assert!(scene.vm.store.set(other, PlayerController::ShowFlags, Value::Int(ACTORS | bits)));
+            scatter(&mut scene);
             assert_eq!(scene.drawn(base), expected, "bits {bits:#x}");
             assert_eq!(scene.drawn(far), [far]);
         }
@@ -424,8 +450,127 @@ fn culling_needs_a_show_bit_and_measures_from_the_view_target_of_the_controller_
         (ACTORS | CULLED, base, &culled, Some(target)),
     ] {
         scene.set_flags(flags);
+        scatter(&mut scene);
         assert_eq!(scene.drawn(root), expected);
         assert_eq!(scene.vm.store.read_or(player, PlayerController::ViewTarget, None), kept);
     }
     assert_eq!(scene.vm.drawn_attachments(base, None), world);
+}
+
+#[test]
+fn a_part_that_draws_nothing_follows_its_socket_when_the_body_moves_turns_is_stretched_or_mirrored() {
+    const OFFSET: [f32; 3] = [2.0, -5.0, -3.0];
+    let mut scene = Scene::new("canvas-undrawn-part");
+    let base = scene.base;
+    let part = scene.attach(base, ACTOR, EDrawType::Sprite);
+    assert!(scene.vm.store.set(part, Actor::DrawType, Value::Byte(DT_NONE)));
+    scene.set_flags(ACTORS);
+    for (body_x, body_yaw, stretch, offset, turn, location, forward, right) in [
+        (10.0, 0, [1.0, 1.0, 1.0], [0.0, 5.0, 12.0], 0, [0.0, 6.0, 24.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]),
+        (10.0, 0, [1.0, 1.0, 1.0], OFFSET, QUARTER, [20.0, 10.0, -6.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        (110.0, QUARTER, [1.0, 1.0, 1.0], [0.0, 5.0, 12.0], 0, [104.0, -10.0, 24.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        (10.0, 0, [1.0, 0.5, 1.5], OFFSET, QUARTER / 2, [15.0, 10.0, -9.0], [-0.4472, 0.8944, 0.0], [-0.8944, -0.4472, 0.0]),
+        (10.0, 0, [-1.0, 1.0, 1.0], OFFSET, 0, [20.0, -10.0, -6.0], [0.0, -1.0, 0.0], [-1.0, 0.0, 0.0]),
+        (10.0, 0, [1.0, -1.0, 1.0], OFFSET, 0, [0.0, 10.0, -6.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+    ] {
+        let store = &mut scene.vm.store;
+        assert!(store.set(base, Actor::Location, Value::Vector([body_x, 0.0, 0.0].into())));
+        assert!(store.set(base, Actor::Rotation, Value::Rotator([0, body_yaw, 0].into())));
+        assert!(store.set(base, Actor::DrawScale3D, Value::Vector(stretch.into())));
+        scene.set_offset(part, offset, turn);
+        assert_eq!(scene.drawn(base), [base, part]);
+        scene.check_place(part, location, forward, right);
+    }
+}
+
+#[test]
+fn a_turned_bone_turns_the_offset_and_a_bone_scaled_to_nothing_swallows_it() {
+    let mut scene = Scene::new("canvas-controlled-bone");
+    let base = scene.base;
+    let part = scene.attach(base, ACTOR, EDrawType::Sprite);
+    let socket = Value::Name(scene.vm.intern(SOCKET));
+    assert!(scene.vm.store.set(base, Actor::DrawScale3D, Value::Vector([1.0, 0.5, 1.5].into())));
+    scene.set_offset(part, [2.0, -5.0, -3.0], 0);
+    scene.set_flags(ACTORS);
+    scene.vm.call_native("SetBoneRotation", Some(base), &mut [socket.clone(), Value::Rotator([0, QUARTER, 0].into()), Value::Int(0), Value::Float(1.0)]).unwrap();
+    assert_eq!(scene.drawn(base), [base, part]);
+    scene.check_place(part, [12.0, -4.0, -9.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+
+    scene.vm.call_native("SetBoneScale", Some(base), &mut [Value::Int(0), Value::Float(0.0), socket]).unwrap();
+    assert_eq!(scene.drawn(base), [base, part]);
+    let at = scene.vm.store.vector(part, Actor::Location);
+    assert!((at - Vector::new(10.0, 6.0, 0.0)).size() < 0.01, "{at:?}");
+}
+
+#[test]
+fn parts_the_draw_leaves_out_keep_their_place() {
+    let mut scene = Scene::new("canvas-left-out-parts");
+    let base = scene.base;
+    let [hidden, unresolved] = [(); 2].map(|()| scene.attach(base, ACTOR, EDrawType::Sprite));
+    let missing = scene.vm.intern(MISSING_SOCKET);
+    assert!(scene.vm.store.set(hidden, Actor::bHidden, Value::Bool(true)));
+    assert!(scene.vm.store.set(unresolved, Actor::AttachmentBone, Value::Name(missing)));
+    for part in [hidden, unresolved] {
+        scene.set_offset(part, [0.0, 5.0, 12.0], QUARTER);
+        assert!(scene.vm.store.set(part, Actor::Location, Value::Vector([1.0, 2.0, 3.0].into())));
+    }
+    scene.set_flags(ACTORS);
+    assert_eq!(scene.drawn(base), [base]);
+    scene.vm.place_on_bone(unresolved);
+    for part in [hidden, unresolved] {
+        scene.check_place(part, [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    }
+}
+
+#[test]
+fn a_part_on_a_moved_part_is_placed_in_the_same_draw_and_drawn_parts_keep_their_samples() {
+    const OFFSET: [f32; 3] = [0.0, 5.0, 12.0];
+    let mut scene = Scene::new("canvas-nested-parts");
+    let Scene { base, mesh, texture, .. } = scene;
+    let limb = scene.attach(base, ACTOR, EDrawType::Mesh);
+    let icon = scene.attach(base, ACTOR, EDrawType::Sprite);
+    let tip = scene.attach(limb, ACTOR, EDrawType::Sprite);
+    assert!(scene.vm.store.set(tip, Actor::DrawType, Value::Byte(DT_NONE)));
+    assert!(scene.vm.store.set(limb, Actor::DrawScale, Value::Float(1.0)));
+    assert!(scene.vm.store.set(limb, Actor::DrawScale3D, Value::Vector([1.0; 3].into())));
+    for part in [icon, tip] {
+        scene.set_offset(part, OFFSET, 0);
+    }
+    scene.set_flags(ACTORS);
+    for x in [0.0, 100.0] {
+        assert!(scene.vm.store.set(base, Actor::Location, Value::Vector([10.0 + x, 0.0, 0.0].into())));
+        assert!(scene.vm.store.set(scene.screen, Player::Actor, object(scene.player)));
+        scene.draw(base, &[]);
+        scene.check_place(limb, [10.0 + x, 6.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]);
+        scene.check_place(icon, [x, 6.0, 24.0],[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]);
+        scene.check_place(tip, [7.0 + x, 1.0, 12.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]);
+
+        let samples = scene.vm.take_canvas_actors();
+        let looks: Vec<_> = samples.iter().map(|sample| (sample.actor, sample.model.as_ref().map(|model| model.mesh), sample.effect)).collect();
+        let sprite = Some(CanvasEffect::Sprite { texture, style: Some(ERenderStyle::Normal) });
+        assert_eq!(looks, [(base, Some(mesh), None), (limb, Some(mesh), None), (icon, None, sprite), (tip, None, None)]);
+        let parents: Vec<_> = samples.iter().filter_map(|sample| sample.parent.as_ref()).map(|parent| (parent.index, parent.relative_location)).collect();
+        assert_eq!(parents, [(0, Vector::ZERO), (0, Vector::from(OFFSET)), (1, Vector::from(OFFSET))]);
+    }
+}
+
+#[test]
+fn a_socket_adds_its_own_place_on_the_stretched_bone_and_a_plain_bone_adds_none() {
+    let coords = [[1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut scene = Scene::new("canvas-socket-tag");
+    Rig::set_socket(&mut scene.vm, scene.mesh, coords);
+    let base = scene.base;
+    let part = scene.attach(base, ACTOR, EDrawType::Sprite);
+    scene.set_flags(ACTORS);
+    assert!(scene.vm.store.set(base, Actor::DrawScale3D, Value::Vector([1.0, 0.5, 1.5].into())));
+    scene.set_offset(part, [2.0, -5.0, -3.0], QUARTER);
+    for (name, location, forward, right) in [
+        ("Socket", [6.0, 18.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        ("tip", [15.0, 10.0, -9.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+    ] {
+        let bone = scene.vm.intern(name);
+        assert!(scene.vm.store.set(part, Actor::AttachmentBone, Value::Name(bone)));
+        assert_eq!(scene.drawn(base), [base, part]);
+        scene.check_place(part, location, forward, right);
+    }
 }

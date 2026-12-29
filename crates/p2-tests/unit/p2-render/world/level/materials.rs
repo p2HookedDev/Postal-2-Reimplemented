@@ -36,10 +36,11 @@ fn live_constant_colors_share_the_packaged_picture_and_alpha_rules() {
     }
     let mut skins = [None, Some(SkinMaterial::Path("Constants.Flat".into())), Some(SkinMaterial::Constant { color: TINT, two_sided: false, alpha_blend: true })];
     assert!(cache.skin_at(game, &mut assets, &skins, 0).is_none());
-    assert_eq!(cache.skin_at(game, &mut assets, &skins, 1).unwrap().skin_slot, None);
+    assert_eq!(cache.skin_at(game, &mut assets, &skins, 1).unwrap().skin, None);
     assert_eq!(skins[2].as_mut().unwrap().take_color(), Some(TINT));
     let live = cache.skin_at(game, &mut assets, &skins, 2).unwrap();
-    assert_eq!((live.skin_slot, live.state.color), (Some(2), Some([255; 4])));
+    assert_eq!(live.skin, Some(SkinColor { slot: 2, color: [255; 4], alpha_blend: true, ..Default::default() }));
+    assert_eq!(live.state.color, Some([255; 4]));
     assert_eq!(live.image, packaged.image);
     assert_eq!(assets.images.len(), 1);
 }
@@ -63,6 +64,91 @@ fn a_tint_reaches_the_combiner_and_the_fade_below_it() {
         let fade = Fade { color1: [255; 4], color2: [255; 4], period: 1.0, phase: 0.0, kind: FadeKind::Linear };
         let faded = tinted(RenderState { fade: Some(FadeLayer { fade, outer: above }), ..RenderState::default() });
         assert_eq!(faded.fade.unwrap().outer, expected);
+    }
+}
+
+#[test]
+fn a_masked_shader_moves_and_tints_its_stages_beside_the_baked_picture() {
+    use crate::world::scene::{SectionView, linear_tint};
+    use bevy::math::Vec4;
+    use p2_test_package::DefaultValue;
+
+    const HALF: [u8; 4] = [128, 255, 255, 255];
+    let mut p = PackageBuilder::new("Skies");
+    let rgba = p.struct_type("Color");
+    for member in ["B", "G", "R", "A"] {
+        p.property(rgba, member, PropertyType::Byte, 0);
+    }
+    let [texture, shader, panner, scaler, coat] = ["Texture", "Shader", "TexPanner", "TexScaler", "ColorModifier"].map(|class| p.class(class, None));
+    for (class, property) in [(shader, "Diffuse"), (shader, "Opacity"), (panner, "Material"), (scaler, "Material"), (coat, "Material")] {
+        p.property(class, property, PropertyType::Object, 0);
+    }
+    for (class, property) in [(texture, "Format"), (panner, "TexCoordSource"), (scaler, "TexCoordSource")] {
+        p.property(class, property, PropertyType::Byte, 0);
+    }
+    for (class, property) in [(panner, "PanRate"), (scaler, "UScale"), (scaler, "VScale")] {
+        p.property(class, property, PropertyType::Float, 0);
+    }
+    p.property(coat, "Color", PropertyType::Struct(rgba), 0);
+    let [cloud, hole] = ["Cloud", "Hole"].map(|name| {
+        let picture = p.texture(texture, name, vec![([1, 1], vec![30; 4])]);
+        p.default_value(picture, "Format", DefaultValue::Byte(5));
+        picture
+    });
+    let [slow, fast] = [("Slow", 0.25), ("Fast", 0.5)].map(|(name, rate)| {
+        let panned = p.object(panner, name);
+        p.default_value(panned, "Material", DefaultValue::Object(cloud));
+        p.default_value(panned, "TexCoordSource", DefaultValue::Byte(13));
+        p.default_value(panned, "PanRate", DefaultValue::Float(rate));
+        panned
+    });
+    let dye = p.object(coat, "Dye");
+    p.default_value(dye, "Material", DefaultValue::Object(slow));
+    p.default_value(dye, "Color", DefaultValue::Color(HALF));
+    let [panel, _, _] = [("Panel", slow), ("Quick", fast), ("Dyed", dye)].map(|(name, diffuse)| {
+        let masked = p.object(shader, name);
+        p.default_value(masked, "Diffuse", DefaultValue::Object(diffuse));
+        p.default_value(masked, "Opacity", DefaultValue::Object(hole));
+        masked
+    });
+    let above = p.object(scaler, "Above");
+    p.default_value(above, "Material", DefaultValue::Object(panel));
+    p.default_value(above, "TexCoordSource", DefaultValue::Byte(13));
+    for scale in ["UScale", "VScale"] {
+        p.default_value(above, scale, DefaultValue::Float(2.0));
+    }
+    let system = p.write_to_temp("render-masked-shaders/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Skies.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+
+    let [scaled, plain, quick] = ["Above", "Panel", "Quick"].map(|name| cache.skin_images(game, &mut assets, &SkinMaterial::Path(format!("Skies.{name}"))).unwrap());
+    assert!(assets.images.iter().any(|(image, _)| *image == scaled.image));
+    assert_ne!(plain.image, quick.image);
+    assert_eq!(plain.stages.as_ref().unwrap().textures, quick.stages.as_ref().unwrap().textures);
+    for (images, scale, pan) in [(&scaled, 2.0, 0.5), (&plain, 1.0, 0.25), (&quick, 1.0, 0.5)] {
+        let staged = images.layers().stages.unwrap();
+        let slots: Vec<_> = staged.images.program.stages.iter().filter_map(|stage| stage.texture.as_ref()).collect();
+        assert_eq!(slots.len(), 2);
+        for (seconds, moved) in [(0.0, 0.0), (1.0, pan)] {
+            for (slot, offset) in slots.iter().zip([0.0, moved]) {
+                assert_eq!(staged.rows(slot, seconds), (Vec4::new(scale, 0.0, offset, 0.0), Vec4::new(0.0, scale, 0.0, 0.0)));
+            }
+        }
+    }
+
+    for (name, own, product) in [("Above", None, TINT), ("Dyed", Some(HALF), [64, 64, 255, 100])] {
+        let material = format!("Skies.{name}");
+        let packaged = cache.skin_images(game, &mut assets, &SkinMaterial::Path(material.clone())).unwrap();
+        let live = SkinMaterial::Tinted(TintedSkin { material, color: TINT, two_sided: false, alpha_blend: false });
+        let tinted = cache.skin_images(game, &mut assets, &live).unwrap();
+        for (images, color) in [(packaged, own), (tinted, Some(product))] {
+            assert_eq!(images.state.color, color);
+            assert_eq!(images.layers().stages.unwrap().tint, linear_tint(color));
+            assert_eq!(SectionView::textured(Handle::default(), Some(images)).layers.own.color, color);
+        }
     }
 }
 
@@ -104,8 +190,49 @@ fn the_last_color_modifier_keeps_earlier_flags_and_tints_the_constant_once() {
         let found = cache.skin_at(game, &mut assets, &[Some(skin)], 0).unwrap();
         assert_eq!(found.state.color, Some([64, 64, 255, 50]));
         assert!(found.state.two_sided && found.state.color_blend);
-        assert!(found.skin_slot.is_none());
+        assert!(found.skin.is_none());
     }
+}
+
+#[test]
+fn a_skin_over_a_switch_keeps_its_slot_and_flags_while_an_inner_color_hides_it() {
+    use p2_test_package::DefaultValue;
+
+    let mut p = PackageBuilder::new("Swaps");
+    let rgba = p.struct_type("Color");
+    for member in ["B", "G", "R", "A"] {
+        p.property(rgba, member, PropertyType::Byte, 0);
+    }
+    let [flat, coat, switch] = ["ConstantColor", "ColorModifier", "MaterialSwitch"].map(|class| p.class(class, None));
+    for class in [flat, coat] {
+        p.property(class, "Color", PropertyType::Struct(rgba), 0);
+    }
+    for class in [coat, switch] {
+        p.property(class, "Material", PropertyType::Object, 0);
+    }
+    let base = p.object(flat, "Flat");
+    p.default_value(base, "Color", DefaultValue::Color([255; 4]));
+    let inner = p.object(coat, "Inner");
+    p.default_value(inner, "Color", DefaultValue::Color(TINT));
+    p.default_value(inner, "Material", DefaultValue::Object(base));
+    let swap = p.object(switch, "Swap");
+    p.default_value(swap, "Material", DefaultValue::Object(inner));
+    let system = p.write_to_temp("render-hidden-tints/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Swaps.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+
+    let tinted = |material: &str| Some(SkinMaterial::Tinted(TintedSkin { material: material.into(), color: [255; 4], two_sided: true, alpha_blend: true }));
+    let skins = [tinted("Swaps.Inner"), tinted("Swaps.Swap")];
+    let [fixed, switched] = [0, 1].map(|slot| cache.skin_at(game, &mut assets, &skins, slot).unwrap());
+    for found in [&switched, &fixed] {
+        assert!(found.state.color_modifier);
+        assert_eq!(found.state.color, Some(TINT));
+    }
+    assert_eq!(switched.skin, Some(SkinColor { slot: 1, color: [255; 4], two_sided: true, alpha_blend: true, actor: None }));
+    assert_eq!(fixed.skin, None);
 }
 
 #[test]
@@ -161,5 +288,51 @@ fn a_switch_drawing_its_fallback_has_its_own_flat_image() {
     assert_eq!(switched.len(), 5);
     for (path, images) in paths.iter().zip(&found).skip(1) {
         assert_eq!(switched[&game.export_by_path(path).unwrap()], (images.image.id(), true), "{path}");
+    }
+}
+
+#[test]
+fn an_imported_vertex_mask_shares_its_stages_between_every_user() {
+    use super::super::mesh_sections::static_section;
+    use super::super::mesh_sections::tests::{faded_mesh, mesh_with, vertex_colors};
+    use crate::world::scene::SectionView;
+    use p2_bevy_assets::static_mesh_to_meshes;
+    use p2_test_package::DefaultValue;
+
+    let mut veils = PackageBuilder::new("Veils");
+    let [texture, shader, vertex] = ["Texture", "Shader", "VertexColor"].map(|class| veils.class(class, None));
+    veils.property(texture, "Format", PropertyType::Byte, 0);
+    for property in ["Diffuse", "Opacity"] {
+        veils.property(shader, property, PropertyType::Object, 0);
+    }
+    let cloth = veils.texture(texture, "Cloth", vec![([1, 1], vec![200; 4])]);
+    veils.default_value(cloth, "Format", DefaultValue::Byte(5));
+    let fade = veils.object(vertex, "Fade");
+    let veil = veils.object(shader, "Veil");
+    for (property, material) in [("Diffuse", cloth), ("Opacity", fade)] {
+        veils.default_value(veil, property, DefaultValue::Object(material));
+    }
+    let mut rooms = PackageBuilder::new("Rooms");
+    let imported = rooms.import("Veils", ("Veils", "Shader"), "Veil");
+    let folder = "render-imported-vertex-mask/System";
+    veils.write_to_temp(folder).unwrap();
+    let system = rooms.write_to_temp(folder).unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, rooms) = library.open(system.parent().unwrap(), "System/Rooms.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+
+    let own = cache.skin_images(game, &mut assets, &SkinMaterial::Path("Veils.Veil".into())).unwrap();
+    let shared = own.stages.clone().unwrap();
+    for (source, fades) in [(faded_mesh(), true), (mesh_with(1), false), (faded_mesh(), true)] {
+        let found = cache.images(game, &mut assets, rooms, imported).unwrap();
+        assert!(Arc::ptr_eq(found.stages.as_ref().unwrap(), &shared));
+        assert!(SectionView::textured(Handle::default(), Some(found.clone())).layers.stages.is_none());
+        let mut section = static_mesh_to_meshes(&source).remove(0);
+        let view = static_section(&mut section, &source, Some(found));
+        assert_eq!(view.texture, Some(own.image.clone()));
+        assert_eq!(view.layers.stages.map(|staged| Arc::ptr_eq(&staged.images, &shared)), fades.then_some(true));
+        assert_eq!(vertex_colors(&section).is_some(), fades);
     }
 }

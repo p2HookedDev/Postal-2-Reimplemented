@@ -9,6 +9,7 @@ const KEEP: &str = "KeepFlags";
 const DRAW: &str = "DrawAs";
 const SWAP: &str = "ReplacePanel";
 const RESIZE: &str = "ResizePanel";
+const LINK: &str = "LinkPanel";
 const SET_LOD: &str = "SetLodStaticMesh";
 const EXT: Vector = Vector::new(1.0, 1.0, 1.0);
 const SECTIONS: [f32; 2] = [64.0, 256.0];
@@ -59,6 +60,8 @@ impl Panel {
         mesh_setter(&mut p, actor, class, "SetDrawType", DRAW, Ty::Byte);
         mesh_setter(&mut p, actor, class, "SetStaticMesh", SWAP, Ty::Object);
         mesh_setter(&mut p, actor, class, "SetDrawScale", RESIZE, Ty::Float);
+        p.property(actor, Actor::Mesh.declared().name, Ty::Object, 0);
+        mesh_setter(&mut p, actor, class, "LinkMesh", LINK, Ty::Object);
         let (mut vm, class, caller) = fixture(p, tag);
         let package = vm.store.class(class).package;
         let paint = exports.map(|index| vm.load_object(package, index as usize - 1).unwrap());
@@ -246,6 +249,54 @@ fn mesh_flags_set_collision_preserves_omitted_flags_and_relinks_fixed_shapes() {
 }
 
 #[test]
+fn mesh_flags_fixed_edits_place_the_same_exact_entry_as_a_cold_build() {
+    use crate::hash::Gather;
+    const SIZE: &str = "SetCollisionSize";
+    const PROBES: [f32; 4] = [-800.0, -400.0, 0.0, 800.0];
+    let [none, near, wide, everywhere] = [[false; 4], [false, false, true, false], [false, true, true, false], [true; 4]];
+    for (geometry, rebuild) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut p = Panel::new("panel-hash");
+        let wall = p.wall;
+        assert!(p.vm.store.set(wall, Actor::bStatic, Bool(true)));
+        assert!(p.vm.store.set(wall, Actor::bWorldGeometry, Bool(geometry)));
+        let long = p.vm.stub("LongPanel", crate::bones::STATIC_MESH);
+        p.vm.world.primitives.seed_mesh(p.mesh, 32.0, 96.0, 1);
+        p.vm.world.primitives.seed_mesh(long, 32.0, 432.0, 1);
+        p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+        let found = |vm: &mut Vm<Arc<Loader>>| [Gather::All, Gather::Traced].map(|gather| PROBES.map(|x| {
+            let entries = vm.entries_near([x, 0.0], [x, 0.0], 0.0, gather);
+            let held = entries.iter().any(|entry| entry.actor == wall);
+            vm.give_entries(entries);
+            held
+        }));
+        let mut traced = !geometry;
+        assert_eq!(found(&mut p.vm), [near, if traced { near } else { none }]);
+        for (edit, value, expected) in [
+            (SIZE, Float(300.0), wide),
+            (SIZE, Float(5000.0), everywhere),
+            (SIZE, Float(0.0), near),
+            (RESIZE, Float(2.0), near),
+            (RESIZE, Float(4.0), wide),
+            (RESIZE, Float(1.0), near),
+            (SWAP, Object(Some(long)), wide),
+        ] {
+            let case = format!("geometry={geometry} rebuild={rebuild} {edit} {value:?}");
+            if edit == SIZE {
+                p.vm.call_native(SIZE, Some(wall), &mut [value]).unwrap();
+            } else {
+                p.set(edit, [value]);
+                traced = true;
+            }
+            assert!(p.vm.hash.built, "{case}");
+            if rebuild {
+                p.vm.hash.built = false;
+            }
+            assert_eq!(found(&mut p.vm), [expected, if traced { expected } else { none }], "{case}");
+        }
+    }
+}
+
+#[test]
 fn mesh_flags_visibility_and_extent_filters_are_independent() {
     for (fixed, initial_lines, initial_boxes) in [(true, true, true), (true, true, false), (true, false, true), (true, false, false), (false, true, true)] {
         let mut p = Panel::new("panel-filter");
@@ -331,6 +382,56 @@ fn mesh_flags_draw_type_and_mesh_lifetime_choose_the_live_primitive() {
     p.set(SWAP, [Object(None)]);
     p.line(768.0, None);
     p.sweep(512.0, None);
+}
+
+#[test]
+fn mesh_flags_a_linked_mesh_replaces_the_static_mesh_until_it_is_cleared() {
+    let [bx, lx] = [600.0, 900.0];
+    let near = |vm: &mut Vm<Arc<Loader>>| vm.radius_actors(Vector::ZERO, 1000.0, |_, id| Some(id));
+    for (fixed, starts_linked) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut p = Panel::new("panel-link");
+        let wall = p.wall;
+        let [rig, other] = ["Rig", "OtherRig"].map(|name| p.vm.stub(name, p2_assets::SKELETAL_MESH_CLASS));
+        let twin = mesh_wall(&mut p.vm, p.class);
+        for actor in [wall, twin] {
+            assert!(p.vm.store.set(actor, Actor::bStatic, Bool(fixed)));
+            assert!(p.vm.store.set(actor, Actor::StaticMesh, Object(Some(p.mesh))));
+            assert!(p.vm.store.set(actor, Actor::Mesh, Object(starts_linked.then_some(rig))));
+            for size in [Actor::CollisionRadius, Actor::CollisionHeight] {
+                assert!(p.vm.store.set(actor, size, Float(8.0)));
+            }
+        }
+        for flag in [Actor::bBlockZeroExtentTraces, Actor::bBlockNonZeroExtentTraces] {
+            assert!(p.vm.store.set(twin, flag, Bool(false)));
+        }
+        p.vm.world.primitives.seed_mesh(p.mesh, bx, lx, 1);
+        p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+        assert_eq!(p.vm.static_line_cached(wall), fixed);
+        p.line(lx, (!starts_linked).then_some(p.paint[1]));
+        p.sweep(bx, (!starts_linked).then_some(wall));
+        assert_eq!(near(&mut p.vm), [wall, twin]);
+        let link = p.vm.find_function(p.class, LINK).unwrap().unwrap();
+        let mut replaced = fixed && starts_linked;
+        for mesh in [None, Some(rig), Some(rig), Some(other), None, None, Some(other), None] {
+            assert!(p.vm.store.set(wall, Actor::bNetDirty, Bool(false)));
+            assert_eq!(p.vm.call(&link, Some(wall), p.class, [Object(mesh)]).unwrap(), None);
+            assert_eq!(p.vm.store.get(wall, Actor::Mesh), Some(Object(mesh)));
+            assert_eq!(p.vm.store.get(wall, Actor::StaticMesh), Some(Object(Some(p.mesh))));
+            assert_eq!(p.vm.store.get(wall, Actor::bNetDirty), Some(Bool(false)));
+            assert!(p.vm.hash.built);
+            replaced |= fixed && mesh.is_some();
+            let shown = mesh.is_none();
+            p.line(lx, shown.then_some(p.paint[1]));
+            p.sweep(bx, shown.then_some(wall));
+            p.sweep(0.0, (!shown).then_some(wall));
+            assert_eq!(p.vm.static_shape_replaced(wall), replaced);
+            assert_eq!(near(&mut p.vm), [wall, twin], "fixed={fixed} starts_linked={starts_linked} {mesh:?}");
+        }
+        if !starts_linked {
+            p.vm.relocate(wall);
+            assert_eq!(near(&mut p.vm), [twin, wall]);
+        }
+    }
 }
 
 #[test]

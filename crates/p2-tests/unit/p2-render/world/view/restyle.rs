@@ -37,7 +37,7 @@ fn drawn_with(layers: Layers) -> SectionView {
 }
 
 fn old_look() -> Layers {
-    let images = StageImages { program: StageProgram { stages: Vec::new(), factor: None }, textures: vec![handle(10), handle(11)], cube: Some(handle(12)) };
+    let images = StageImages { program: StageProgram { stages: Vec::new(), factor: None }, textures: vec![handle(10), handle(11)], cube: Some(handle(12)), vertex_opacity: false };
     Layers {
         detail: Some(handle(13)),
         specular: Some(handle(14)),

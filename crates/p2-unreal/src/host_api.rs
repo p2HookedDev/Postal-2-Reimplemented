@@ -83,8 +83,8 @@ impl<L: LoaderRef> Vm<L> {
         let phase = self.profile_start();
         let path = self.store.object(texture).path.clone();
         let size_of = |loader: &Loader, package: &Package, data: &[u8], export: usize| {
-            let texture = p2_assets::read_texture(&mut Objects::new(loader), Source { package, data }, export).ok()?;
-            texture.mips.first().map(|mip| [mip.width as i32, mip.height as i32])
+            let size = p2_assets::read_texture_size(&mut Objects::new(loader), Source { package, data }, export).ok()??;
+            Some(size.map(|side| side as i32))
         };
         let size = match self.export_of(texture) {
             Some((package, export)) => {

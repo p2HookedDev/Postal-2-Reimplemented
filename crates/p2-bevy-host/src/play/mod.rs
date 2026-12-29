@@ -247,10 +247,12 @@ impl LookAhead {
 
     fn learn(&mut self, view: &p2_unreal::PlayerView) {
         let (now, viewer) = (view.rotation, view.actor);
-        if self.viewer != viewer || view.interpolating {
+        // A view from behind orbits its target, so turning it ahead of its place would swing the target off centre.
+        let keeps_game_turn = view.behind || view.interpolating;
+        if self.viewer != viewer || keeps_game_turn {
             *self = Self { in_flight: self.in_flight, viewer, ..Self::default() };
         }
-        if view.interpolating {
+        if keeps_game_turn {
             return;
         }
         if let Some(before) = self.seen.replace(now) {

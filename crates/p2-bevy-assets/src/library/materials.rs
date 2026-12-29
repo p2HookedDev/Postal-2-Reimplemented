@@ -1,4 +1,5 @@
 use super::*;
+use super::combiner::plain_coords;
 use crate::texture::texture_combined_with_opacity;
 use p2_assets::{OpacityOverride, SurfaceClass};
 use p2_package::NAME_CLASS;
@@ -84,12 +85,30 @@ impl Game {
 
     fn walked_source(&mut self, id: PackageId, material: i32, (walk, mut state): (Walk, RenderState)) -> Option<(TextureSource, RenderState)> {
         let base_only = walk.switch.is_some() || walk.opacity.is_some() || state.alpha_ref.is_some();
-        let stages = walk.combiner.filter(|&combiner| !base_only && self.combiner_program(combiner).is_some());
+        let mut stages = walk.combiner.filter(|&combiner| !base_only && self.combiner_program(combiner).is_some());
         if walk.cube.is_some() && stages.is_none() {
             return None;
         }
+        if walk.opacity.is_some() && walk.combiner.is_none() {
+            stages = self.masked_shader(&walk, &state);
+            state.combiner_color = state.color.filter(|_| stages.is_some());
+        }
         let opacity = walk.opacity.and_then(|(id, reference)| self.alpha_source(id, reference)).map(|(opacity, _)| opacity);
         let combine = walk.combiner.and_then(|(id, export)| self.combine_source(id, export));
+        if opacity.is_some() && combine.is_none() && walk.texture.is_none()
+            && let Some(layer) = state.opacity
+        {
+            if let Some(color) = &mut state.color {
+                color[3] = layer.outer_alpha;
+            }
+            if let Some(fade) = &mut state.fade {
+                fade.fade.color1[3] = 255;
+                fade.fade.color2[3] = 255;
+                if let Some(outer) = &mut fade.outer {
+                    outer[3] = layer.outer_alpha;
+                }
+            }
+        }
         let plain = combine.is_none() && stages.is_none() && walk.wet.is_none() && walk.texture.is_some() && state.uv.is_empty();
         let glow = walk.glow.filter(|_| plain).and_then(|(id, layer)| Some([self.still_texture(id, layer.material)?, self.still_texture(id, layer.mask)?]));
         let detail = walk.detail.and_then(|(id, reference)| self.resolve(id, reference).0?.texture);
@@ -99,6 +118,21 @@ impl Game {
         let source = TextureSource { texture: walk.texture, opacity, wet: walk.wet, combine, stages, glow, detail, specular, switch: walk.switch, darken: state.darken };
         state.class = self.surface_class(id, material);
         Some((source, state))
+    }
+
+    fn masked_shader(&mut self, walk: &Walk, state: &RenderState) -> Option<(PackageId, usize)> {
+        let layered = walk.glow.is_some() || walk.detail.is_some() || walk.specular.is_some() || walk.wet.is_some() || state.unlit || state.darken;
+        let tested = state.final_blend.is_some_and(|last| last.alpha_ref.is_some());
+        let replaced = walk.switch.is_some() || state.opacity_override.is_some();
+        if layered || tested || replaced || state.blending != Some(Blending::Alpha) || !plain_coords(state) {
+            return None;
+        }
+        let shader = (walk.opacity?.0, export_index(state.opacity?.shader)?);
+        let program = self.combiner_program(shader)?;
+        // Precedence between a stream above the shader and another on a branch is unverified.
+        let mut inputs = program.stages.iter().filter_map(|stage| stage.texture.as_ref());
+        let clash = state.combiner_uv_stream.is_some() && inputs.any(|input| input.uv_stream.is_some());
+        (!clash).then_some(shader)
     }
 
     fn resolve(&mut self, id: PackageId, material: i32) -> (Option<Walk>, RenderState) {
@@ -286,7 +320,7 @@ impl Game {
             SpecularMask::None | SpecularMask::Constant(_) => return None,
         };
         let parsed = self.texture_at(id, export)?;
-        alpha_on_black_image(&parsed.texture, parsed.palette.as_deref())
+        alpha_on_color_image(&parsed.texture, parsed.palette.as_deref(), [0; 3])
     }
 
     fn glow_bake(&mut self, source: TextureSource) -> Option<(Image, Image)> {
@@ -384,7 +418,17 @@ impl Game {
         if let Some(wet) = wet {
             return wet_picture(wet);
         }
-        let Some(base) = source.texture else { return Some(Picture::still(white_image())) };
+        let Some(base) = source.texture else {
+            let image = match source.opacity {
+                Some(Opacity::Texture((id, export))) => {
+                    let parsed = self.texture_at(id, export)?;
+                    alpha_on_color_image(&parsed.texture, parsed.palette.as_deref(), [255; 3])?
+                }
+                Some(Opacity::Constant(alpha)) => white_image(alpha),
+                None => white_image(255),
+            };
+            return Some(Picture::still(image));
+        };
         let mask = match (source.opacity, source.specular) {
             (Some(Opacity::Constant(alpha)), _) => {
                 let parsed = self.texture_at(base.0, base.1)?;
@@ -469,7 +513,7 @@ impl Game {
                 }
                 _ => opacity_owner = id,
             }
-            opacity = opacity.or(state.opacity.map(|reference| (opacity_owner, reference)));
+            opacity = opacity.or(state.opacity.map(|layer| (opacity_owner, layer.material)));
             wet = wet.or(export(state.wet));
             combiner = combiner.or(export(state.combiner));
             glow = glow.or(state.glow.map(|references| (id, references)));
@@ -529,10 +573,10 @@ fn tint_texels(texels: &mut [[u8; 4]], tint: [u8; 4]) {
     }
 }
 
-fn white_image() -> Image {
+fn white_image(alpha: u8) -> Image {
     use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
     let size = Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
-    Image::new_fill(size, TextureDimension::D2, &[255; 4], TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::RENDER_WORLD)
+    Image::new_fill(size, TextureDimension::D2, &[255, 255, 255, alpha], TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::RENDER_WORLD)
 }
 
 fn view((width, height, texels): &(u32, u32, Vec<[u8; 4]>)) -> (u32, u32, &[[u8; 4]]) {

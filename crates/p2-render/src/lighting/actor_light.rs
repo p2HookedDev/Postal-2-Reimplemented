@@ -31,7 +31,7 @@ use crate::world::view::{MainView, ShownScene};
 use bevy::transform::components::Transform;
 use crate::world::scene::SectionView;
 use crate::world::level_collision::{LevelCollision, StaticCollision};
-use crate::world::shader_layers::{Layers, ShaderLayers};
+use crate::world::shader_layers::{Layers, ShaderLayers, white_with_alpha};
 use crate::gpu::shaders::{Mark, add_material, apply_marks, is_main};
 
 use p2_render_cpu::MAX_HARDWARE_LIGHTS;
@@ -788,10 +788,11 @@ pub(crate) struct LightActorBuffers {
 }
 
 fn attach_to_hud_base(lit: &mut ActorLit, cache: &mut ActorLightCache, mesh: &Mesh3d, (radius, max_lights, bounds): (f32, usize, Option<[Vec3; 2]>), meshes: &mut Assets<Mesh>) {
-    if matches!(lit.shading, Shading::Vertices { .. }) {
+    if let Shading::Vertices { mesh: shape, .. } = &lit.shading {
         if let Some(mut source) = meshes.get_mut(&mesh.0) {
-            let count = source.count_vertices();
-            source.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
+            let masked = lit.layers.stages.as_ref().is_some_and(|staged| staged.images.vertex_opacity);
+            let colors = if masked { white_with_alpha(shape) } else { vec![[1.0; 4]; source.count_vertices()] };
+            source.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         }
         lit.shading = Shading::Tint;
         (lit.baked, cache.lit) = (None, None);
@@ -915,9 +916,10 @@ fn shared_look(assets: &mut ActorLightAssets, lit: &ActorLit, start: &StartingMa
             base.cloned().unwrap_or_default()
         }
     };
-    let layers = base.base_color_texture.as_ref()
+    let switched = base.base_color_texture.as_ref()
         .and_then(|image| assets.animated.switched.get(&image.id()))
-        .map_or(&lit.layers, |look| &look.now.layers);
+        .map(|look| look.now.under_skin(lit.layers.skin_color));
+    let layers = switched.as_ref().map_or(&lit.layers, |now| &now.layers);
     let base = if previous.is_some() { base } else { layers.lit(base) };
     let material = assets.lit_materials.add(ActorLitMaterial { base, extension: HardwareLighting { overlay, ..HardwareLighting::new(layers) } });
     if let Some(started) = held.map(|look| MaterialId::ActorLit(look.material.id())).or(key.0) {

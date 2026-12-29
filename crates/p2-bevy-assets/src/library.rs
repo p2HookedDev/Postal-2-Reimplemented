@@ -6,7 +6,7 @@ use bevy::image::Image;
 use p2_assets::combiner::StageProgram;
 use p2_assets::{BaseTexture, Blending, CombineOps, MaterialWalk, Mip, RenderState, Texture, TextureAnimation, TextureFormat, UvModifier, base_texture, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
 use p2_render_cpu::{FlipbookClock, WetClock, WetSim};
-use crate::{alpha_on_black_image, cube_image, TextureDecode, texture_combined, texture_glow, texture_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity};
+use crate::{alpha_on_color_image, cube_image, TextureDecode, texture_combined, texture_glow, texture_image, texture_to_ui_image, texture_with_constant_alpha, texture_with_opacity};
 use p2_package::{Loader, Package, PackageId, ResolveError, Resolved};
 use p2_script::{LayoutCache, Objects, Source};
 use rustc_hash::FxHashMap;

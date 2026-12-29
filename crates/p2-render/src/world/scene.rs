@@ -1,5 +1,6 @@
 use crate::world::components::{FollowActor, StaticMeshLod};
 use crate::world::level_collision::StaticCollision;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 
@@ -18,7 +19,7 @@ use p2_math::Bounds;
 
 use crate::lighting::actor_light::{ActorLit, LightEnvironment};
 use crate::world::components::FollowBone;
-use crate::world::shader_layers::{Layers, StageCoords, Staged};
+use crate::world::shader_layers::{Layers, OwnLook, SkinColor, StageCoords, StageImages, Staged, tinted};
 use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
 use p2_handoff::ObjectId;
@@ -116,9 +117,9 @@ pub struct MaterialImages {
     pub glow: Option<Handle<Image>>,
     pub detail: Option<Handle<Image>>,
     pub specular: Option<(Handle<Image>, p2_bevy_assets::library::SpecularParams)>,
-    pub stages: Option<Arc<crate::world::shader_layers::StageImages>>,
+    pub stages: Option<Arc<StageImages>>,
     pub state: RenderState,
-    pub skin_slot: Option<usize>,
+    pub skin: Option<SkinColor>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,8 +190,12 @@ pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
 
 impl MaterialImages {
     pub(crate) fn layers(&self) -> Layers {
+        self.layers_with(self.stages.as_ref().filter(|images| !images.vertex_opacity))
+    }
+
+    pub(crate) fn layers_with(&self, stages: Option<&Arc<StageImages>>) -> Layers {
         let layers = Layers::for_state(self.detail.clone(), self.specular.clone(), &self.state);
-        let Some(images) = self.stages.clone() else { return layers };
+        let Some(images) = stages.cloned() else { return layers };
         let outer_uv = self.state.uv[..self.state.combiner_uv.min(self.state.uv.len())].to_vec();
         layers.with_stages(Staged { images, outer_uv, inherited: StageCoords::above(&self.state), tint: linear_tint(self.state.combiner_color) })
     }
@@ -205,15 +210,23 @@ pub(crate) fn linear_tint(color: Option<[u8; 4]>) -> [f32; 4] {
 
 impl SectionView {
     pub fn textured(mesh: Handle<Mesh>, found: Option<MaterialImages>) -> Self {
-        let state = found.as_ref().map(|found| found.state.clone()).unwrap_or_default();
-        let alpha_mode = alpha_mode(&state);
-        let mut layers = found.as_ref().map_or_else(|| Layers::for_state(None, None, &state), MaterialImages::layers);
-        if let Some(slot) = found.as_ref().and_then(|images| images.skin_slot) {
-            let color = if layers.stages.is_some() { state.combiner_color } else { state.color };
-            layers.skin_color = Some(crate::world::shader_layers::SkinColor { slot, inner: color.unwrap_or([255; 4]), actor: None });
-        }
+        let layers = found.as_ref().map_or_else(|| Layers::for_state(None, None, &RenderState::default()), MaterialImages::layers);
+        Self::layered(mesh, found, layers)
+    }
+
+    pub(crate) fn layered(mesh: Handle<Mesh>, found: Option<MaterialImages>, mut layers: Layers) -> Self {
+        let mut state = found.as_ref().map(|found| found.state.clone()).unwrap_or_default();
+        let blend = |state: &RenderState| {
+            let mode = alpha_mode(state);
+            (mode, blend_cutoff(state, mode))
+        };
+        layers.skin_color = found.as_ref().and_then(|images| images.skin);
         layers.params = with_class(layers.params, state.class);
-        layers.params.blend_cutoff = blend_cutoff(&state, alpha_mode);
+        let (alpha_mode, cutoff) = blend(&state);
+        layers.params.blend_cutoff = cutoff;
+        let color = if layers.stages.is_some() { state.combiner_color } else { state.color };
+        state.color_blend = true;
+        layers.own = OwnLook { color, color_modifier: state.color_modifier, blended: blend(&state) };
         Self {
             mesh,
             glow: found.as_ref().and_then(|found| found.glow.clone()),
@@ -245,6 +258,25 @@ impl SectionView {
         if let Some(skin) = &mut self.layers.skin_color {
             skin.actor = Some((actor, call));
         }
+    }
+
+    /// `self` must be a switch target without a skin, or the skin applies twice.
+    pub(crate) fn under_skin(&self, skin: Option<SkinColor>) -> Cow<'_, Self> {
+        let Some(skin) = skin else { return Cow::Borrowed(self) };
+        let OwnLook { color, color_modifier, blended } = self.layers.own;
+        let mut section = self.clone();
+        section.layers.skin_color = Some(skin);
+        section.two_sided |= skin.two_sided;
+        if skin.alpha_blend {
+            (section.alpha_mode, section.layers.params.blend_cutoff) = blended;
+        }
+        if skin.actor.is_none() && !color_modifier {
+            section.tint = linear_tint(Some(tinted(skin.color, color)));
+            if let Some(fade) = &mut section.layers.fade {
+                fade.outer = Some(tinted(skin.color, fade.outer));
+            }
+        }
+        Cow::Owned(section)
     }
 
     pub(crate) fn material_key(&self) -> String {

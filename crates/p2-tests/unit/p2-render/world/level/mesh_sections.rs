@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bevy::asset::Assets;
 use bevy::mesh::{MeshVertexAttribute, VertexAttributeValues};
-use p2_assets::combiner::{Combine, Stage, StageProgram};
+use p2_assets::combiner::{Combine, Source, Stage, StageProgram};
 use p2_assets::{MeshSection, RenderState};
 use p2_bevy_assets::library::{Library, export_reference};
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
@@ -13,6 +13,7 @@ use crate::world::shader_layers::{StageImages, StageSlot};
 use StageCoords::{CameraEnvMap, Inherited, Stream, WorldEnvMap};
 
 const MOST_STREAMS: usize = 8;
+const FADES: [u8; 4] = [0, 64, 128, 255];
 
 pub(crate) fn stream(index: usize) -> Vec<[f32; 2]> {
     (0..4).map(|vertex| [index as f32, vertex as f32]).collect()
@@ -42,8 +43,32 @@ pub(crate) fn combined(base: Option<u8>, above: Option<u8>, inputs: &[StageCoord
     let program = StageProgram { stages: inputs.iter().map(stage).collect(), factor: None };
     let mut found = plain(base);
     found.state.combiner_uv_stream = above;
-    found.stages = Some(Arc::new(StageImages { program, textures: Vec::new(), cube: None }));
+    found.stages = Some(Arc::new(StageImages { program, textures: Vec::new(), cube: None, vertex_opacity: false }));
     found
+}
+
+pub(crate) fn vertex_masked(combiner: Option<i32>) -> MaterialImages {
+    let mut found = combined(None, None, &[Inherited]);
+    let images = Arc::make_mut(found.stages.as_mut().unwrap());
+    images.program.stages[0].alpha.arg1.source = Source::Diffuse;
+    images.vertex_opacity = combiner.is_none();
+    found.state.combiner = combiner;
+    found
+}
+
+pub(crate) fn faded_mesh() -> StaticMesh {
+    StaticMesh { alphas: FADES.map(|alpha| [9, 9, 9, alpha]).to_vec(), ..mesh_with(1) }
+}
+
+pub(crate) fn with_fades([r, g, b]: [f32; 3]) -> Vec<[f32; 4]> {
+    FADES.map(|alpha| [r, g, b, f32::from(alpha) / 255.0]).to_vec()
+}
+
+pub(crate) fn vertex_colors(mesh: &Mesh) -> Option<Vec<[f32; 4]>> {
+    match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(VertexAttributeValues::Float32x4(colors)) => Some(colors.clone()),
+        _ => None,
+    }
 }
 
 pub(crate) fn uvs(mesh: &Mesh, set: MeshVertexAttribute) -> Option<Vec<[f32; 2]>> {
@@ -179,6 +204,33 @@ fn a_sections_choice_never_reaches_the_shared_stages() {
     assert_eq!(found.stages.as_deref().cloned(), before);
     let simple = combined(Some(1), Some(1), &[Inherited, Inherited]);
     assert!(Arc::ptr_eq(&staged(drawn(2, Some(&simple), SectionChunks::Whole).1), simple.stages.as_ref().unwrap()));
+}
+
+#[test]
+fn only_a_faded_mesh_draws_the_vertex_mask_of_a_shader() {
+    let section = |source: &StaticMesh, found: &MaterialImages| {
+        let mut section = static_mesh_to_meshes(source).remove(0);
+        let layers = static_section(&mut section, source, Some(found.clone())).layers;
+        assert_eq!(layers.stages.is_some(), layers.params.stage_count == 1);
+        (layers.stages, vertex_colors(&section))
+    };
+    let faded = faded_mesh();
+    let read = StaticMesh { colors: faded.alphas.clone(), use_vertex_color: true, ..mesh_with(1) };
+    let unread = StaticMesh { use_vertex_color: false, ..read.clone() };
+    let (shader, combiner, picture) = (vertex_masked(None), vertex_masked(Some(1)), combined(None, None, &[Inherited]));
+    for (source, fades) in [(&faded, true), (&read, true), (&unread, false), (&mesh_with(1), false), (&faded, true)] {
+        let (stages, colors) = section(source, &shader);
+        assert_eq!(colors, fades.then(|| with_fades([1.0; 3])));
+        assert_eq!(stages.is_some(), fades);
+        assert!(stages.is_none_or(|staged| Arc::ptr_eq(&staged.images, shader.stages.as_ref().unwrap())));
+        for other in [&combiner, &picture] {
+            let (stages, colors) = section(source, other);
+            assert!(stages.is_some() && colors.is_none());
+        }
+        for (found, drawn) in [(&shader, false), (&combiner, true), (&picture, true)] {
+            assert_eq!(SectionView::textured(Handle::default(), Some(found.clone())).layers.stages.is_some(), drawn);
+        }
+    }
 }
 
 #[test]

@@ -188,13 +188,22 @@ fn decoration_models(
     let models = by_color
         .into_iter()
         .map(|((color, _), (instances, min, max))| {
-            let tint = |s: &SectionView| std::array::from_fn(|i| s.tint[i] * color.get(i).copied().map_or(1.0, modulate_2x));
-            let sections = sections.iter().map(|s| SectionView { no_scene_lights: true, tint: tint(s), ..s.clone() }).collect();
+            let sections = sections.iter().map(|section| decoration_section(section, color)).collect();
             let zone = (!in_sky).then(|| ZoneCulled { zones: vec![zone], min, max, only_from: None });
             ModelView { sections, instances, zone, casts: false }
         })
         .collect();
     Some(models)
+}
+
+fn decoration_section(section: &SectionView, color: [u8; 3]) -> SectionView {
+    let tint = std::array::from_fn(|i| section.tint[i] * color.get(i).copied().map_or(1.0, modulate_2x));
+    let mut section = SectionView { no_scene_lights: true, tint, ..section.clone() };
+    if let Some(staged) = section.layers.stages.as_mut().filter(|s| s.images.vertex_opacity) {
+        section.fullbright = true;
+        staged.tint = tint;
+    }
+    section
 }
 
 fn decoration_material(materials: &[i32], section: usize) -> Option<i32> {

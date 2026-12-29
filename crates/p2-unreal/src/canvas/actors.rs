@@ -253,6 +253,7 @@ impl<L: LoaderRef> Vm<L> {
                     relative_location: self.store.vector(child, classes::Actor::RelativeLocation),
                     relative_rotation: self.store.rotator_of(child, classes::Actor::RelativeRotation),
                 };
+                self.place_on_bone(child);
                 let sample = self.canvas_actor(child, Some(parent), scene)?;
                 self.media.canvas.actors.push(sample);
             }
