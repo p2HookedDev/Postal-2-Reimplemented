@@ -31,6 +31,8 @@ pub(crate) struct World {
     terrain_alphas: FxHashMap<ObjectId, Option<Arc<(u32, u32, Vec<u8>)>>>,
     pub(crate) primitives: crate::collision::Primitives,
     pub(crate) frame: u64,
+    pub(crate) time_seconds: f64,
+    pub(crate) time_seconds_always: f64,
     pub(crate) scene_managers: crate::matinee::SceneManagers,
 }
 

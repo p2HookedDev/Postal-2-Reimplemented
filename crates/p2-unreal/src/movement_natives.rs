@@ -65,7 +65,7 @@ impl<L: LoaderRef> Vm<L> {
         rotation.pitch = signed_pitch(rotation.pitch);
         self.store.set(controller, classes::Actor::Rotation, Value::Rotator(rotation));
         let stair = self.stair_pitch(controller, pawn, rotation);
-        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        let now = self.level_seconds();
         let since = now - self.store.read_or(controller, classes::Controller::GroundPitchTime, 0.0);
         let (pitch, restart) = stair_step(rotation.pitch, stair, delta, since);
         if restart {
@@ -116,22 +116,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn end_climb_ladder(&mut self, controller: ObjectId, pawn: Option<ObjectId>) {
-        let moving = self.script.states.of(controller).and_then(|s| s.latent_move) == Some(LatentMove::MoveToward);
+        let moving = self.script.states.latent(controller) == crate::states::Latent::Move(LatentMove::MoveToward);
         let target = self.store.read_or(controller, classes::Controller::MoveTarget, None).filter(|&target| self.store.is_a(target, Kind::Ladder));
         let (true, Some(pawn), Some(target)) = (moving, pawn, target) else { return };
         if self.may_overlap(pawn, target) && self.shapes_overlap(pawn, target) {
             self.store.set(pawn, classes::Pawn::Anchor, Value::Object(Some(target)));
         }
-        if let Some(entry) = self.script.states.of_mut(controller) {
-            entry.latent_move = None;
-        }
+        self.script.states.set_latent(controller, crate::states::Latent::Idle);
     }
 
     pub(crate) fn stop_waiting(&mut self, controller: ObjectId) {
-        let Some(entry) = self.script.states.of_mut(controller) else { return };
-        if let Some(sleep) = &mut entry.sleep {
-            *sleep = 0.0;
-            self.store.set(controller, classes::Actor::LatentFloat, Value::Float(-1.0));
+        if matches!(self.script.states.latent(controller), crate::states::Latent::Sleep(_)) {
+            self.start_sleep(controller, -1.0);
         }
     }
 }

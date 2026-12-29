@@ -226,7 +226,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(out);
             }
             if let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None)
-                && self.is_probing(controller, EProbe::MayFall as u32)?
+                && self.is_probing(controller, EProbe::MayFall as u32)
             {
                 if ledge.checked_fall {
                     return Ok(out);

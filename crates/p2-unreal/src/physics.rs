@@ -159,7 +159,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn event_bool(&mut self, object: ObjectId, name: impl crate::states::EventKey, args: impl IntoIterator<Item = Value>) -> Result<bool, Error> {
         let (name, probe) = name.resolve(self);
         if let Some(bit) = probe
-            && !self.is_probing(object, bit)?
+            && !self.is_probing(object, bit)
         {
             return Ok(false);
         }

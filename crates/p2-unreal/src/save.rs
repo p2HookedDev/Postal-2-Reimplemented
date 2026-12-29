@@ -2,16 +2,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::object::Stamp;
-use crate::ai_move::LatentMove;
+use crate::states::Latent;
 use crate::memory::{self, Mem, Shape};
 use crate::objects::TRANSIENT;
-use crate::states::ObjectState;
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use p2_script::flags::CPF_TRANSIENT;
 use crate::classes;
 
 const MAGIC: &[u8; 8] = b"P2RSAVE\0";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
+mod version3;
 
 pub fn save_file_name(slot: i32) -> String {
     format!("Save{slot}.p2save")
@@ -21,7 +21,7 @@ pub fn save_file_name(slot: i32) -> String {
 pub enum SaveError {
     #[error("not a save game")]
     BadMagic,
-    #[error("save game version {0} (this build reads {VERSION})")]
+    #[error("save game version {0} (this build reads 3 and {VERSION})")]
     Version(u32),
     #[error("save game data is not valid: {0}")]
     Data(#[from] postcard::Error),
@@ -29,45 +29,47 @@ pub enum SaveError {
 
 /// `map` stays the first field: [`save_map`] reads only it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SaveGame {
+pub struct SaveGame<Frame = SavedState> {
     pub map: String,
     pub options: Vec<String>,
     names: Vec<String>,
     externals: Vec<(String, String)>,
-    objects: Vec<SavedObject>,
+    objects: Vec<SavedObject<Frame>>,
 }
 
 /// Object words in `mem` hold 0 for `None`, saved objects from 1, then externals; name words index the names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SavedObject {
+struct SavedObject<Frame> {
     path: String,
     class: String,
     mem: Mem,
-    state: Option<SavedState>,
+    state: Option<Frame>,
     probes_disabled: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SavedState {
+pub struct SavedState {
+    position: Position,
+    latent: Latent<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Position {
     state: (String, u32),
     name: u32,
     code_state: (String, u32),
     code: Option<u32>,
-    sleep: f32,
-    finish_anim: Option<(u32, i32)>,
-    finish_interpolation: u32,
-    latent_move: Option<LatentMove>,
 }
 
 pub fn save_map(data: &[u8]) -> Result<String, SaveError> {
-    Ok(postcard::take_from_bytes::<String>(body(data)?)?.0)
+    Ok(postcard::take_from_bytes::<String>(body(data)?.1)?.0)
 }
 
-fn body(data: &[u8]) -> Result<&[u8], SaveError> {
+fn body(data: &[u8]) -> Result<(u32, &[u8]), SaveError> {
     let rest = data.strip_prefix(MAGIC).ok_or(SaveError::BadMagic)?;
     let (version, body) = rest.split_first_chunk::<4>().ok_or(SaveError::BadMagic)?;
     match u32::from_le_bytes(*version) {
-        VERSION => Ok(body),
+        version @ (3 | VERSION) => Ok((version, body)),
         other => Err(SaveError::Version(other)),
     }
 }
@@ -80,7 +82,11 @@ impl SaveGame {
     }
 
     pub fn decode(data: &[u8]) -> Result<Self, SaveError> {
-        Ok(postcard::from_bytes(body(data)?)?)
+        let (version, bytes) = body(data)?;
+        if version == 3 {
+            return version3::decode(bytes);
+        }
+        Ok(postcard::from_bytes(bytes)?)
     }
 }
 
@@ -262,15 +268,24 @@ impl<L: LoaderRef> Vm<L> {
                 };
             });
             let package = |vm: &Self, (id, export): (p2_package::PackageId, usize)| (vm.loader.package(id).name.clone(), export as u32);
-            object.state = self.script.states.of(o).map(|s| SavedState {
-                state: package(self, s.state),
-                name: name_of(self, s.name),
-                code_state: package(self, s.code_state),
-                code: s.code.map(|code| code as u32),
-                sleep: s.sleep.unwrap_or(0.0),
-                finish_anim: s.finish_anim.map(|(actor, channel)| (reference(self, Some(actor)), channel)),
-                finish_interpolation: reference(self, s.finish_interpolation),
-                latent_move: s.latent_move,
+            let action = self.script.states.latent(o);
+            let (state, name, code_state, code) = match self.script.states.of(o) {
+                Some(s) => (s.state, s.name, s.code_state, s.code),
+                None if action == Latent::Idle => continue,
+                None => {
+                    let owner = self.store.class(class);
+                    let node = (owner.package, owner.export);
+                    (node, NameId::NONE, node, None)
+                }
+            };
+            object.state = Some(SavedState {
+                position: Position {
+                    state: package(self, state),
+                    name: name_of(self, name),
+                    code_state: package(self, code_state),
+                    code: code.map(|code| code as u32),
+                },
+                latent: self.live_latent(o, action).map_actor(|actor| Some(reference(self, Some(actor)))),
             });
         }
         SaveGame { map: self.level_url.map.clone(), options: self.level_url.options.clone(), names, externals, objects }
@@ -346,7 +361,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.script.states.fresh.remove(&id);
             }
             if let Some(state) = &saved.state {
-                self.restore_state(id, state, &reference, &name);
+                self.restore_state(id, class, state, &reference, &name);
             }
             if saved.probes_disabled != 0 {
                 self.script.states.set_probes_disabled(id, saved.probes_disabled);
@@ -366,6 +381,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.store.dynamic_ids.removed(actor);
             }
         }
+        self.restore_level_time(level);
         self.store.dynamic_ids.forget_linked_statics();
         self.level_url.options.clone_from(&save.options);
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
@@ -383,29 +399,42 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    fn restore_state(&mut self, object: ObjectId, saved: &SavedState, reference: &impl Fn(u32) -> u32, name: &impl Fn(u32) -> NameId) {
+    fn restore_state(&mut self, object: ObjectId, class: ClassId, saved: &SavedState, reference: &impl Fn(u32) -> u32, name: &impl Fn(u32) -> NameId) {
         let export = |vm: &Self, (package, export): &(String, u32)| {
             let (id, export) = (vm.loader.loaded_id(package)?, *export as usize);
             (export < vm.loader.package(id).package.exports.len()).then_some((id, export))
         };
-        let (Some(state), Some(code_state)) = (export(self, &saved.state), export(self, &saved.code_state)) else {
+        let (Some(state), Some(code_state)) = (export(self, &saved.position.state), export(self, &saved.position.code_state)) else {
             self.diagnostics.log.push(format!("Load: state of {} not found", self.store.object(object).path));
             return;
         };
-        let key = self.state_key(state);
-        let entry = ObjectState {
-            state,
-            name: name(saved.name),
-            code_state,
-            code: saved.code.map(|code| code as usize),
-            sleep: (saved.sleep > 0.0).then_some(saved.sleep),
-            finish_anim: saved.finish_anim.and_then(|(actor, channel)| Some((memory::object(reference(actor))?, channel))),
-            finish_interpolation: memory::object(reference(saved.finish_interpolation)),
-            latent_move: saved.latent_move,
-            generation: 0,
-            key,
+        let owner = self.store.class(class);
+        let state_name = name(saved.position.name);
+        let entry = if state == (owner.package, owner.export) && code_state == state && saved.position.code.is_none() && state_name == NameId::NONE {
+            None
+        } else {
+            let mut entry = match self.state_entry(class, state, state_name) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    self.diagnostics.log.push(format!("Load: state of {} skipped: {error}", self.store.object(object).path));
+                    return;
+                }
+            };
+            entry.code_state = code_state;
+            entry.code = saved.position.code.map(|code| code as usize);
+            Some(entry)
         };
-        self.script.states.enter(object, entry);
+        let action = saved.latent.map_actor(|actor| memory::object(reference(actor)));
+        // Older snapshots stored the wait without mirroring its value to the actor.
+        let timer = match action {
+            Latent::Sleep(seconds) => Some((object, seconds)),
+            Latent::Animation(waiter, channel) => Some((waiter, channel as f32)),
+            _ => None,
+        };
+        if let Some((actor, value)) = timer {
+            self.store.set_undrawn(actor, classes::Actor::LatentFloat, Value::Float(value));
+        }
+        self.script.states.select(object, entry, action);
     }
 }
 
@@ -428,7 +457,7 @@ fn push_refs(layouts: &memory::MemLayouts, layout: memory::LayoutId, mem: &mut M
 }
 
 #[cfg(test)]
-mod callbacks;
+pub(crate) mod callbacks;
 
 #[cfg(test)]
 mod graph;
@@ -436,6 +465,7 @@ mod graph;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_move::LatentMove;
     use crate::memory::{Array, Heap};
 
     fn sample() -> SaveGame {
@@ -447,14 +477,13 @@ mod tests {
             ],
         };
         let state = SavedState {
-            state: ("Postal2Game".to_owned(), 12),
-            name: 1,
-            code_state: ("Engine".to_owned(), 7),
-            code: Some(4),
-            sleep: 0.5,
-            finish_anim: Some((1, 0)),
-            finish_interpolation: 0,
-            latent_move: Some(LatentMove::MoveToward),
+            position: Position {
+                state: ("Postal2Game".to_owned(), 12),
+                name: 1,
+                code_state: ("Engine".to_owned(), 7),
+                code: Some(4),
+            },
+            latent: Latent::Sleep(0.5),
         };
         SaveGame {
             map: "Suburbs-3".to_owned(),
@@ -470,10 +499,19 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let save = sample();
-        let bytes = save.encode().unwrap();
-        assert_eq!(SaveGame::decode(&bytes).unwrap(), save);
-        assert_eq!(save_map(&bytes).unwrap(), "Suburbs-3");
+        let mut save = sample();
+        let actions = [
+            Latent::Idle, Latent::Sleep(0.0), Latent::Animation(1, -2),
+            Latent::Interpolation(2), Latent::Move(LatentMove::FinishRotation),
+        ];
+        for (index, action) in actions.into_iter().enumerate() {
+            assert_eq!(postcard::to_extend(&action, Vec::new()).unwrap()[0], index as u8);
+            save.objects[0].state.as_mut().unwrap().latent = action;
+            let bytes = save.encode().unwrap();
+            assert_eq!(body(&bytes).unwrap().0, 4);
+            assert_eq!(SaveGame::decode(&bytes).unwrap(), save);
+            assert_eq!(save_map(&bytes).unwrap(), "Suburbs-3");
+        }
     }
 
     #[test]

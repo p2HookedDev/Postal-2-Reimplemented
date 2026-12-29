@@ -350,6 +350,68 @@ fn trace_iterator_overwrites_aliases_only_for_matching_hits_and_clears_the_actor
 }
 
 #[test]
+fn timer_expires_before_dispatch_and_preserves_a_callback_rearm() {
+    const SET_TIMER: u16 = 280;
+    const CALLS: &str = "Calls";
+    const REARM: &str = "Rearm";
+    const ARM: &str = "Arm";
+    const CANCEL: &str = "Cancel";
+    const SEEN: [&str; 2] = ["SeenRate", "SeenCounter"];
+    let mut p = PackageBuilder::new(PACKAGE);
+    let actor = p.class(ACTOR, None);
+    let fields = ["TimerRate", "TimerCounter"].map(|name| p.property(actor, name, PropertyType::Float, 0));
+    p.property(actor, "bTimerLoop", PropertyType::Bool, 0);
+    p.property(actor, "Physics", PropertyType::Byte, 0);
+    let set = p.native_function(actor, "SetTimer", SET_TIMER);
+    p.property(set, "NewTimerRate", PropertyType::Float, CPF_PARM);
+    p.property(set, "bLoop", PropertyType::Bool, CPF_PARM);
+    let class = p.class(CLASS, Some(actor));
+    p.probe(class, 8);
+    p.post_increment(class);
+    let calls = p.int_property(class, CALLS, 0);
+    let rearm = p.property(class, REARM, PropertyType::Bool, 0);
+    let schedule = |code: Script, rate: f32, looping| code.native(SET_TIMER).token(Token::FloatConst).int(rate.to_bits() as i32)
+        .token(looping).token(Token::EndFunctionParms);
+    for (name, rate) in [(ARM, 0.125), (CANCEL, -1.0)] {
+        let f = p.function(class, name, 0);
+        p.script(f, schedule(Script::new(), rate, Token::False).return_void());
+    }
+    let mut callback = Script::new().native(165).token(Token::InstanceVariable).object(calls).token(Token::EndFunctionParms);
+    for (name, field) in SEEN.into_iter().zip(fields) {
+        let seen = p.property(class, name, PropertyType::Float, 0);
+        callback = callback.token(Token::Let).token(Token::InstanceVariable).object(seen).token(Token::InstanceVariable).object(field);
+    }
+    let timer = p.function(class, "Timer", 0);
+    p.script(timer, run_once(callback, rearm, |code| schedule(code, 0.0625, Token::True)).return_void());
+
+    let (mut vm, class, _) = fixture(p, "timer-rearm");
+    let [arm, cancel] = [ARM, CANCEL].map(|name| vm.find_function(class, name).unwrap().unwrap());
+    for mode in [Off, On] {
+        vm.profile_functions(mode);
+        let this = vm.new_object(class, None);
+        let snapshot = |vm: &Vm<Arc<Loader>>| (
+            vm.store.read_or(this, Actor::TimerRate, f32::NAN),
+            vm.store.read_or(this, Actor::TimerCounter, f32::NAN),
+            vm.store.read_or(this, Actor::bTimerLoop, false),
+            vm.store.get(this, CALLS),
+        );
+        assert!(vm.store.set(this, REARM, Bool(true)));
+        vm.tick_actor(this, 0.25).unwrap();
+        vm.call(&arm, Some(this), class, []).unwrap();
+        vm.tick_actor(this, 0.0625).unwrap();
+        assert_eq!(snapshot(&vm), (0.125, 0.0625, false, Some(Int(0))));
+        vm.tick_actor(this, 0.21875).unwrap();
+        assert_eq!(SEEN.map(|name| vm.store.get(this, name)), [Some(Float(0.0)), Some(Float(0.03125))]);
+        assert_eq!(snapshot(&vm), (0.0625, 0.0, true, Some(Int(1))));
+        vm.tick_actor(this, 0.21875).unwrap();
+        assert_eq!(snapshot(&vm), (0.0625, 0.03125, true, Some(Int(2))));
+        vm.call(&cancel, Some(this), class, []).unwrap();
+        vm.tick_actor(this, 0.25).unwrap();
+        assert_eq!(snapshot(&vm), (-1.0, 0.0, false, Some(Int(2))));
+    }
+}
+
+#[test]
 fn viewport_cast_and_isa_distinguish_instances_across_warm_calls() {
     const VIEW: &str = "Viewport";
     const MOD: &str = "ModViewport";
@@ -369,13 +431,14 @@ fn viewport_cast_and_isa_distinguish_instances_across_warm_calls() {
         vm.new_object(class, None)
     });
     let function = vm.find_function(class, CAST).unwrap().unwrap();
+    let lazy = vm.stub("Fixture.Lazy", MOD);
     let name = vm.intern(VIEW);
     for mode in [Off, On] {
         vm.profile_functions(mode);
         for host in [Some(first), Some(second), None] {
             vm.host.client.viewport = host;
-            for candidate in [first, second, second, child, first] {
-                let matches = Some(candidate) == host || candidate == child;
+            for candidate in [first, second, second, child, lazy, first] {
+                let matches = Some(candidate) == host || candidate == child || candidate == lazy;
                 let result = vm.call(&function, Some(this), class, [Object(Some(candidate))]).unwrap();
                 assert_eq!(result, Some(Object(matches.then_some(candidate))));
                 assert_eq!(vm.call_native("IsA", Some(candidate), &mut [Name(name)]).unwrap(), Some(Bool(matches)));

@@ -173,6 +173,55 @@ mod tests {
     }
 
     #[test]
+    fn level_clocks_keep_fractional_ticks_across_entry_swaps_and_resume_from_saved_values() {
+        use crate::classes::LevelInfo;
+        use crate::save::callbacks::{save_fixture, saved_copy};
+        use crate::Value::{Float, Object};
+        use p2_test_package::{PackageBuilder, PropertyType as Ty};
+
+        let mut p = PackageBuilder::new("Fixture");
+        let actor = p.class("Actor", None);
+        let class = p.class("LevelInfo", Some(actor));
+        p.object(class, "MapLevel");
+        for timer in [LevelInfo::TimeSeconds, LevelInfo::TimeSecondsAlways, LevelInfo::TimeDilation] {
+            p.property(class, timer.declared().name, Ty::Float, 0);
+        }
+        p.property(class, LevelInfo::Pauser.declared().name, Ty::Object, 0);
+        let mut vm = save_fixture(p, "level-clocks");
+        let level = vm.level().unwrap();
+        let class = vm.store.object(level).class.unwrap();
+        let entry = vm.new_object(class, None);
+        assert!(vm.store.set(level, LevelInfo::TimeDilation, Float(0.5)));
+        assert!(vm.store.set(entry, LevelInfo::TimeDilation, Float(1.0)));
+        assert_eq!(vm.advance_level_time(32768.0), (0.4, false));
+        let base = 16384.0_f32;
+        let half_step = (base.next_up() - base) * 0.5;
+        vm.advance_level_time(half_step * 2.0);
+        assert_eq!(vm.store.get(level, LevelInfo::TimeSeconds), Some(Float(base)));
+
+        vm.swap_entry();
+        assert!(vm.store.set(entry, LevelInfo::TimeSeconds, Float(2.0)));
+        vm.set_level(entry);
+        vm.advance_level_time(0.25);
+        assert_eq!(vm.store.get(entry, LevelInfo::TimeSeconds), Some(Float(2.25)));
+        vm.swap_entry();
+        vm.set_level(level);
+        vm.advance_level_time(half_step * 2.0);
+        assert_eq!(vm.store.get(level, LevelInfo::TimeSeconds), Some(Float(base.next_up())));
+        assert!(vm.store.set(level, LevelInfo::Pauser, Object(Some(level))));
+        assert_eq!(vm.advance_level_time(0.5), (0.25, true));
+        assert_eq!(vm.store.get(level, LevelInfo::TimeSeconds), Some(Float(base.next_up())));
+        assert_eq!(vm.store.get(level, LevelInfo::TimeSecondsAlways), Some(Float(base.next_up() + 0.25)));
+
+        let mut restored = saved_copy(&mut vm, |_| {});
+        let id = restored.level().unwrap();
+        assert!(restored.store.set(id, LevelInfo::Pauser, Object(None)));
+        restored.advance_level_time(0.5);
+        assert_eq!(restored.store.get(id, LevelInfo::TimeSeconds), Some(Float(base.next_up() + 0.25)));
+        assert_eq!(restored.store.get(id, LevelInfo::TimeSecondsAlways), Some(Float(base.next_up() + 0.5)));
+    }
+
+    #[test]
     fn entry_actors_stay_out_of_the_map_walks_while_the_map_runs() {
         let loader = p2_package::Loader::default();
         let mut vm = Vm::new(&loader);

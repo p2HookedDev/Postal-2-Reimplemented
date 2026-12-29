@@ -898,9 +898,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn enum_name(&mut self, enumeration: ObjectId, index: i32) -> NameId {
+        let Ok(index) = usize::try_from(index) else { return NameId::NONE };
+        if !ObjectFilter::Named("Enum").matches(self, enumeration) {
+            return NameId::NONE;
+        }
         let path = self.store.object(enumeration).path.clone();
-        let name = self.enum_names(&path).and_then(|names| names.get(usize::try_from(index).ok()?).cloned());
-        name.map_or(NameId::NONE, |name| self.intern(&name))
+        let Some(names) = self.enum_names(&path) else { return NameId::NONE };
+        names.get(index).map_or(NameId::NONE, |name| self.intern(name))
     }
 
     pub(crate) fn enum_names(&mut self, path: &str) -> Option<Arc<[String]>> {

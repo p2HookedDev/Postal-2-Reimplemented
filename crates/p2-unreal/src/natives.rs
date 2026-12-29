@@ -78,7 +78,7 @@ pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, source: Source<'_>, this: Optio
         NativeGroup::Text(native) => Ok(Some(text_native(native, args))),
         NativeGroup::Random(native) => Ok(Some(random_native(vm, native, args))),
         NativeGroup::Reflect(native) => reflect_native(vm, native, this, args),
-        NativeGroup::State(native) => state_native(vm, native, this, args),
+        NativeGroup::State(native) => state_native(vm, native, this, args, source.outputs().initial_state),
         NativeGroup::Lifetime(native) => lifetime_native(vm, native, this, args),
         NativeGroup::Placement(native) => placement_native(vm, native, this, args, source.outputs().pair()),
         NativeGroup::Sound(native) => sound_native(vm, native, this, args),

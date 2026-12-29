@@ -1,15 +1,19 @@
 use p2_script::flags::{CPF_OPTIONAL_PARM, CPF_PARM};
 use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
 
-use super::{Event, fixture_tests::load, probe_bit};
+use super::{Event, Latent, fixture_tests::load, probe_bit};
 use crate::{FunctionProfiling, NameId, Value};
 
 mod first_step;
+mod probes;
+mod roles;
 mod sight;
+mod waiting;
 
 const PACKAGE: &str = "Fixture";
 const CONTINUE: &str = "Continue";
 const CONTROLLER: &str = "Controller";
+const IN_LATENT: &str = "InLatentExecution";
 const PAWN: &str = "Pawn";
 const JUMP: &str = "Jump";
 const TOUCH: &str = "Touch";
@@ -24,8 +28,12 @@ const REDIRECT: &str = "Redirect";
 const DELETED: &str = "bDeleteMe";
 
 fn package() -> (PackageBuilder, i32, i32) {
+    transition_package(DOOR)
+}
+
+fn transition_package(base: &str) -> (PackageBuilder, i32, i32) {
     let mut p = PackageBuilder::new(PACKAGE);
-    let class = p.class(DOOR, None);
+    let class = p.class(base, None);
     let history = p.int_property(class, TRACE, 0);
     for (name, index) in [("Multiply_IntInt", 144), ("Add_IntInt", 146)] {
         let op = p.native_function(class, name, index);
@@ -39,6 +47,21 @@ fn package() -> (PackageBuilder, i32, i32) {
     let sleep = p.native_function(class, "Sleep", 256);
     p.property(sleep, "Seconds", PropertyType::Float, CPF_PARM);
     (p, class, history)
+}
+
+fn declare_latent_check(p: &mut PackageBuilder, controller: i32) -> i32 {
+    use p2_script::flags::{CPF_RETURN_PARM, FUNC_NATIVE};
+
+    let check = p.function(controller, IN_LATENT, FUNC_NATIVE);
+    p.int_property(check, "Number", CPF_PARM);
+    p.property(check, "ReturnValue", PropertyType::Bool, CPF_PARM | CPF_RETURN_PARM);
+    check
+}
+
+fn if_field(code: Script, field: i32, body: impl Fn(Script) -> Script) -> Script {
+    let branch = |s: Script, end| body(s.token(Token::JumpIfNot).word(end).token(Token::InstanceVariable).object(field));
+    let end = code.offset() + branch(Script::new(), 0).offset();
+    branch(code, u16::try_from(end).unwrap())
 }
 
 fn record(code: Script, history: i32, digit: i32) -> Script {
@@ -107,7 +130,7 @@ fn inherited_labels_keep_child_dispatch_and_same_state_jumps_cancel_sleep() {
     handler(&mut p, child, "Timer", record(Script::new(), history, 2));
     let ignored = p.function(class, TOUCH, 0);
     p.script(ignored, record(Script::new(), history, 9).token(Token::Return).token(Token::Nothing));
-    let code = Script::new().byte(0x61).byte(0).token(Token::FloatConst).int(1.0_f32.to_bits() as i32).token(Token::EndFunctionParms);
+    let code = Script::new().sleep(1.0);
     let code = record(code, history, 8).token(Token::Stop);
     let resume = code.offset();
     p.script(base, record(code, history, 3).token(Token::Stop).label_table(&[(begin, 0), (label, resume)]));
@@ -122,14 +145,14 @@ fn inherited_labels_keep_child_dispatch_and_same_state_jumps_cancel_sleep() {
     vm.goto_state(door, open, NameId::NONE).unwrap();
     vm.tick(door, 0.125).unwrap();
     let state = vm.script.states.of(door).unwrap();
-    assert_eq!((state.code, state.sleep), (Some(1), Some(1.0)));
+    assert_eq!((state.code, state.latent), (Some(1), Latent::Sleep(1.0)));
     assert_ne!(state.state, state.code_state);
     vm.event(door, Event::Touch, []).unwrap();
     vm.event(door, Event::Timer, []).unwrap();
     vm.event(door, JUMP, []).unwrap();
     assert_eq!(vm.state_name(door), open);
     let state = vm.script.states.of(door).unwrap();
-    assert_eq!((state.code, state.sleep), (Some(3), None));
+    assert_eq!((state.code, state.latent), (Some(3), Latent::Idle));
     vm.tick(door, 0.125).unwrap();
     vm.tick(door, 2.0).unwrap();
     assert_eq!(vm.store.get(door, TRACE), Some(Value::Int(123)));
@@ -143,7 +166,7 @@ fn sleep_wakes_strictly_below_half_a_tick_and_only_once() {
     let cases = [("Zero", 0.0_f32, 1), ("Negative", -1.0, 1), ("Below", 0.15625, 1), ("Tie", 0.1875, 2)];
     for (name, seconds, _) in cases {
         let state = p.state(class, name);
-        let code = Script::new().byte(0x61).byte(0).token(Token::FloatConst).int(seconds.to_bits() as i32).token(Token::EndFunctionParms);
+        let code = Script::new().sleep(seconds);
         p.script(state, record(code, history, 1).token(Token::Stop).label_table(&[(begin, 0)]));
     }
     let mut vm = load(&p, "sleep-threshold");
@@ -166,7 +189,7 @@ fn a_skipped_state_keeps_its_sleep_and_ignores_masked_class_events() {
     handler(&mut p, class, TOUCH, record(Script::new(), history, 9));
     let state = p.state(class, CLOSED);
     let begin = p.name(BEGIN);
-    let code = Script::new().byte(0x61).byte(0).token(Token::FloatConst).int(0.25_f32.to_bits() as i32).token(Token::EndFunctionParms);
+    let code = Script::new().sleep(0.25);
     p.script(state, record(code, history, 1).token(Token::Stop).label_table(&[(begin, 0)]));
     let mut vm = load(&p, "skipped-state");
     let class = vm.find_class(PACKAGE, DOOR).unwrap();
@@ -181,13 +204,42 @@ fn a_skipped_state_keeps_its_sleep_and_ignores_masked_class_events() {
     vm.tick(first, 0.125).unwrap();
     vm.tick(first, 0.125).unwrap();
     assert_eq!(vm.store.get(first, TRACE), Some(Value::Int(1)));
-    assert_eq!(vm.script.states.of(skipped).unwrap().sleep, Some(0.25));
+    assert_eq!(vm.script.states.of(skipped).unwrap().latent, Latent::Sleep(0.25));
     vm.tick(skipped, 0.125).unwrap();
     assert_eq!(vm.store.get(skipped, TRACE), Some(Value::Int(0)));
     vm.goto_state(skipped, NameId::NONE, NameId::NONE).unwrap();
     vm.event(skipped, Event::Touch, []).unwrap();
     vm.tick(skipped, 1.0).unwrap();
     assert_eq!(vm.store.get(skipped, TRACE), Some(Value::Int(9)));
+}
+
+#[test]
+fn finish_interpolation_and_zero_sleep_each_yield_until_their_own_poll() {
+    use crate::classes::Actor;
+
+    let (mut p, base, history) = package();
+    let controller = p.class(CONTROLLER, Some(base));
+    p.property(controller, Actor::bInterpolating.declared().name, PropertyType::Bool, 0);
+    p.native_function(base, "FinishInterpolation", 301);
+    let state = p.state(controller, OPEN);
+    let begin = p.name(BEGIN);
+    let wait = Script::new().native(301).token(Token::EndFunctionParms);
+    let body = record(wait, history, 1).sleep(0.0);
+    p.script(state, record(body, history, 2).token(Token::Stop).label_table(&[(begin, 0)]));
+    let mut vm = load(&p, "interpolation-sleep");
+    let class = vm.find_class(PACKAGE, CONTROLLER).unwrap();
+    let open = vm.intern(OPEN);
+    for moving_ticks in [0, 2] {
+        let actor = vm.new_object(class, None);
+        vm.goto_state(actor, open, NameId::NONE).unwrap();
+        let waits = std::iter::repeat_n((302, 0), moving_ticks.max(1));
+        for (tick, (action, trace)) in waits.chain([(384, 1), (0, 12), (0, 12)]).enumerate() {
+            assert!(vm.store.set(actor, Actor::bInterpolating, Value::Bool(tick < moving_ticks)));
+            vm.tick(actor, 0.125).unwrap();
+            assert_eq!(vm.call_native(IN_LATENT, Some(actor), &mut [Value::Int(action)]).unwrap(), Some(Value::Bool(true)));
+            assert_eq!(vm.store.get(actor, TRACE), Some(Value::Int(trace)));
+        }
+    }
 }
 
 #[test]
@@ -215,8 +267,8 @@ fn animation_and_movement_resume_only_the_current_state() {
     let active = p.state(controller, OPEN);
     let cancel = p.state(controller, CLOSED);
     let begin = p.name(BEGIN);
-    let body = Script::new().byte(0x61).byte(5).token(Token::IntConst).int(1).token(Token::EndFunctionParms);
-    let body = record(body, history, 1).byte(0x61).byte(244).token(Token::VectorConst)
+    let body = Script::new().native(261).token(Token::IntConst).int(1).token(Token::EndFunctionParms);
+    let body = record(body, history, 1).native(500).token(Token::VectorConst)
         .int(100.0_f32.to_bits() as i32).int(0).int(0).token(Token::EndFunctionParms);
     p.script(active, record(body, history, 2).token(Token::Stop).label_table(&[(begin, 0)]));
     p.script(cancel, record(Script::new(), history, 3).token(Token::Stop).label_table(&[(begin, 0)]));
@@ -242,7 +294,7 @@ fn animation_and_movement_resume_only_the_current_state() {
         for _ in 0..2 {
             vm.tick(owner, 0.125).unwrap();
             let state = vm.script.states.of(owner).unwrap();
-            assert_eq!((state.code, state.finish_anim), (Some(1), Some((owner, 1))));
+            assert_eq!((state.code, state.latent), (Some(1), Latent::Animation(owner, 1)));
             assert!(!vm.channel(actor, 1).unwrap().looping);
         }
         if cancel_at == Some(1) {
@@ -254,7 +306,7 @@ fn animation_and_movement_resume_only_the_current_state() {
                 vm.tick(owner, 0.125).unwrap();
                 let state = vm.script.states.of(owner).unwrap();
                 assert_eq!(state.code, Some(3));
-                assert!(state.finish_anim.is_none() && state.latent_move.is_some());
+                assert!(matches!(state.latent, Latent::Move(_)));
                 assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(1)));
             }
             if cancel_at == Some(3) {
@@ -265,7 +317,7 @@ fn animation_and_movement_resume_only_the_current_state() {
         for _ in 0..2 {
             vm.tick(owner, 0.125).unwrap();
             let state = vm.script.states.of(owner).unwrap();
-            assert!(state.code.is_none() && state.finish_anim.is_none() && state.latent_move.is_none());
+            assert!(state.code.is_none() && state.latent == Latent::Idle);
             let expected = match cancel_at { None => 12, Some(1) => 3, _ => 13 };
             assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(expected)));
         }
@@ -275,7 +327,6 @@ fn animation_and_movement_resume_only_the_current_state() {
 #[test]
 fn move_preparation_observes_the_active_wait_and_can_redirect_the_controller() {
     use crate::classes::{Controller, NavigationPoint, Pawn};
-    use p2_script::flags::{CPF_RETURN_PARM, FUNC_NATIVE};
 
     const POINT: &str = "NavigationPoint";
     const SEEN: &str = "Seen";
@@ -297,19 +348,15 @@ fn move_preparation_observes_the_active_wait_and_can_redirect_the_controller() {
     let seen = p.property(controller, SEEN, PropertyType::Bool, 0);
     let redirect = p.property(controller, REDIRECT, PropertyType::Bool, 0);
     let number = p.int_property(controller, EXPECTED, 0);
-    let check = p.function(controller, "InLatentExecution", FUNC_NATIVE);
-    p.int_property(check, "Number", CPF_PARM);
-    p.property(check, "ReturnValue", PropertyType::Bool, CPF_PARM | CPF_RETURN_PARM);
+    let check = declare_latent_check(&mut p, controller);
     let closed = p.name(CLOSED);
     let inspect = p.function(controller, "InspectMove", 0);
     let code = Script::new().token(Token::LetBool).token(Token::InstanceVariable).object(seen)
         .token(Token::FinalFunction).object(check).token(Token::InstanceVariable).object(number).token(Token::EndFunctionParms);
     let code = record(code, history, 1).token(Token::Let).token(Token::InstanceVariable).object(controlled)
         .token(Token::InstanceVariable).object(replacement);
-    let branch = |s: Script, skip| s.token(Token::JumpIfNot).word(skip).token(Token::InstanceVariable).object(redirect)
-        .byte(113).token(Token::NameConst).object(closed as i32).token(Token::EndFunctionParms);
-    let skip = code.offset() + branch(Script::new(), 0).offset();
-    p.script(inspect, branch(code, skip as u16).token(Token::Return).token(Token::Nothing));
+    let code = if_field(code, redirect, |s| s.byte(113).token(Token::NameConst).object(closed as i32).token(Token::EndFunctionParms));
+    p.script(inspect, code.return_void());
     let prepare = p.function(point, "SuggestMovePreparation", 0);
     p.property(prepare, "Other", PropertyType::Object, CPF_PARM);
     p.script(prepare, Script::new().token(Token::Context).token(Token::InstanceVariable).object(receiver)
@@ -352,7 +399,7 @@ fn move_preparation_observes_the_active_wait_and_can_redirect_the_controller() {
                 vm.tick(owner, 0.125).unwrap();
                 assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(if redirect { 13 } else { 1 })));
                 assert_eq!(vm.store.get(owner, SEEN), Some(Value::Bool(true)), "{name}");
-                assert_eq!(vm.script.states.of(owner).unwrap().latent_move.is_some(), !redirect);
+                assert_eq!(matches!(vm.script.states.of(owner).unwrap().latent, Latent::Move(_)), !redirect);
                 assert_eq!(vm.store.get(owner, Controller::Pawn), Some(Value::Object(Some(replacement))));
                 assert_eq!(vm.store.get(replacement, Pawn::NextPathRadius), Some(Value::Float(0.0)));
                 if actor != replacement {
@@ -361,7 +408,7 @@ fn move_preparation_observes_the_active_wait_and_can_redirect_the_controller() {
                 assert!(vm.store.set(owner, Controller::MoveTimer, Value::Float(-1.0)));
                 vm.tick(owner, 0.125).unwrap();
                 assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(if redirect { 13 } else { 12 })));
-                assert!(vm.script.states.of(owner).unwrap().latent_move.is_none());
+                assert_eq!(vm.script.states.of(owner).unwrap().latent, Latent::Idle);
             }
         }
     }
@@ -374,7 +421,7 @@ fn deleted_objects_never_step_the_next_statement_or_resume_a_wait() {
     let deleted = p.property(class, DELETED, PropertyType::Bool, 0);
     let begin = p.name(BEGIN);
     let remove = Script::new().token(Token::LetBool).token(Token::BoolVariable).token(Token::InstanceVariable).object(deleted).token(Token::True);
-    let wait = Script::new().byte(0x61).byte(0).token(Token::FloatConst).int(0).token(Token::EndFunctionParms);
+    let wait = Script::new().sleep(0.0);
     for (name, body) in [(OPEN, remove), (CLOSED, wait)] {
         let state = p.state(class, name);
         p.script(state, record(body, history, 9).token(Token::Stop).label_table(&[(begin, 0)]));

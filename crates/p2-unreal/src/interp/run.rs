@@ -257,8 +257,8 @@ impl<L: LoaderRef> Vm<L> {
                 Ok(value) => value,
                 Err(Error::UnknownNative(name)) => {
                     self.report_missing_native(function, &name);
-                    if function.flags & FUNC_LATENT != 0 {
-                        self.script.latent.sleep = Some(0.0);
+                    if function.flags & FUNC_LATENT != 0 && let Some(receiver) = this {
+                        self.start_sleep(receiver, 0.0);
                     }
                     function.zero_return()
                 }

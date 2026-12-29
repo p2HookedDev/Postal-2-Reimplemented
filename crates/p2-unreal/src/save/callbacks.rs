@@ -14,7 +14,7 @@ const BEFORE: &str = "PreSaveGame";
 const AFTER: &str = "PostSaveGame";
 const LOADED: &str = "PostLoadGame";
 
-pub(super) fn save_fixture(p: PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
+pub(crate) fn save_fixture(p: PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
     let dir = p.write_to_temp(tag).unwrap();
     let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
     loader.load_scripts().unwrap();
@@ -25,7 +25,7 @@ pub(super) fn save_fixture(p: PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
     vm
 }
 
-fn saved_copy(vm: &mut Vm<Arc<Loader>>, setup: impl FnOnce(&mut Vm<Arc<Loader>>)) -> Vm<Arc<Loader>> {
+pub(crate) fn saved_copy(vm: &mut Vm<Arc<Loader>>, setup: impl FnOnce(&mut Vm<Arc<Loader>>)) -> Vm<Arc<Loader>> {
     assert!(vm.save_game(3).unwrap());
     let Some(HostCommand::SaveGame { slot: 3, save }) = vm.host.commands.pop() else { panic!() };
     let decoded = SaveGame::decode(&save.encode().unwrap()).unwrap();
@@ -130,7 +130,7 @@ fn restore_resumes_an_inherited_sleep_and_dispatches_to_the_child_state() {
     assert_eq!(restored.store.name(restored.state_name(id)), WAITING);
     let frame = restored.script.states.of(id).unwrap();
     assert_ne!(frame.state, frame.code_state);
-    assert_eq!(frame.sleep, Some(0.75));
+    assert_eq!(frame.latent, Latent::Sleep(0.75));
     assert_eq!(restored.store.get(id, PHASE), Some(Int(0)));
     assert!(restored.finish_load().is_empty());
     assert_eq!(restored.store.get(id, PHASE), Some(Int(2)));
@@ -141,3 +141,5 @@ fn restore_resumes_an_inherited_sleep_and_dispatches_to_the_child_state() {
     assert_eq!(restored.store.get(id, PHASE), Some(Int(3)));
     assert_eq!(restored.script.states.of(id).unwrap().code, None);
 }
+
+mod waits;

@@ -92,7 +92,7 @@ impl<L: LoaderRef> Vm<L> {
                 self.place_far_moved(weapon, location, Encroachment::Ignored)?;
             }
         }
-        if self.store.read_or(pawn, classes::Pawn::bUpdateEyeheight, false) && self.is_probing(pawn, EProbe::UpdateEyeHeight as u32)? {
+        if self.store.read_or(pawn, classes::Pawn::bUpdateEyeheight, false) && self.is_probing(pawn, EProbe::UpdateEyeHeight as u32) {
             self.event(pawn, crate::states::Event::UpdateEyeHeight, [Value::Float(delta)])?;
         }
         let breath = self.store.read_or(pawn, classes::Pawn::BreathTime, 0.0);
@@ -190,7 +190,7 @@ impl<L: LoaderRef> Vm<L> {
         let physics = EPhysics::from_byte(physics);
         self.store.set(pawn, classes::Pawn::bWasOnGround, Value::Bool(physics == Some(EPhysics::Walking)));
 
-        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        let now = self.level_seconds();
         let acceleration = self.store.vector(pawn, classes::Actor::Acceleration);
         if physics == Some(EPhysics::Falling) || now < self.store.read_or(pawn, classes::Pawn::MovementBlendStartTime, 0.0) {
             self.zero_movement_alpha(pawn, RIGHT_TURN_CHANNEL, END_CHANNEL, step);
@@ -212,7 +212,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn update_twist_look(&mut self, pawn: ObjectId, delta: f32) {
         let yaw = self.store.rotator_of(pawn, classes::Actor::Rotation).yaw;
-        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        let now = self.level_seconds();
         if now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) > TWIST_DRAWN_SECONDS {
             self.store.set(pawn, classes::Pawn::FootTurning, Value::Bool(false));
             self.store.set(pawn, classes::Pawn::FootStill, Value::Bool(false));

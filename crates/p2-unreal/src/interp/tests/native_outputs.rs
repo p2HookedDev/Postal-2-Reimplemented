@@ -64,7 +64,7 @@ fn probes(p: &mut PackageBuilder, owner: i32, name: &str, index: u16, args: &[Ar
         code = if index == 0 {
             code.token(Token::FinalFunction).object(native)
         } else {
-            code.byte(0x60 + (index >> 8) as u8).byte(index as u8)
+            code.native(index)
         };
         for (i, arg) in args.iter().enumerate() {
             code = match *arg {

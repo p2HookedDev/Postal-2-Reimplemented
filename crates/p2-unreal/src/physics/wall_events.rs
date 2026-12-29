@@ -80,7 +80,7 @@ fn wall_adjustment_follows_the_pawn_after_the_notification_transfers_control() {
                 assert!(vm.store.set(controller, AIController::bAdjustFromWalls, Value::Bool(true)));
                 assert!(vm.store.set(controller, Controller::MoveTimer, Value::Float(5.0)));
                 vm.goto_state(controller, moving, NameId::NONE).unwrap();
-                vm.script.states.of_mut(controller).unwrap().latent_move = Some(LatentMove::MoveToward);
+                vm.script.states.of_mut(controller).unwrap().latent = crate::states::Latent::Move(LatentMove::MoveToward);
             }
             assert!(vm.store.set(old, NEXT, Value::Object(Some(new))));
             assert!(vm.store.set(old, HANDLED, Value::Bool(handled)));

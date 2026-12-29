@@ -96,8 +96,7 @@ fn iterator_clears_the_actor_before_testing_initial_and_remaining_candidates() {
 fn a_later_tag_argument_cannot_redirect_an_indexed_iterator_output() {
     let (mut p, actor, class, seen) = walk_fixture();
     declare_walk(&mut p, actor, "AllActors", ALL);
-    let step = p.native_function(actor, "AddAdd_Int", 165);
-    p.int_property(step, "A", OUT);
+    p.post_increment(actor);
     let (receiver, original, slots) = ("Receiver", "Original", "Slots");
     let (cursor, at_tag, wanted) = ("Cursor", "AtTag", "Wanted");
     let dest = p.property(class, receiver, Ty::Object, 0);

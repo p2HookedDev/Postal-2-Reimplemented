@@ -38,7 +38,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn set_level(&mut self, level: ObjectId) {
-        self.level = Some(level);
+        if self.level != Some(level) {
+            self.level = Some(level);
+            self.restore_level_time(level);
+        }
     }
 
     pub fn level(&self) -> Option<ObjectId> {

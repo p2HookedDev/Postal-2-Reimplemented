@@ -32,7 +32,7 @@ fn radius_walks() -> PackageBuilder {
         let f = p.function(class, entry, 0);
         let radius = p.property(f, "Reach", Ty::Float, CPF_PARM);
         let hide = p.property(f, "Hide", Ty::Object, CPF_PARM);
-        let mut code = Script::new().token(Token::Iterator).byte(0x60 + (index >> 8) as u8).byte(index as u8)
+        let mut code = Script::new().token(Token::Iterator).native(index)
             .token(Token::ObjectConst).object(class).token(Token::InstanceVariable).object(current)
             .token(Token::LocalVariable).object(radius).token(Token::Nothing);
         if index == VISIBLE {

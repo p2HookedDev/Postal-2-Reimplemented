@@ -19,7 +19,7 @@ const SIGHT_FAR_SQUARED: f32 = 64_000_000.0;
 const SIGHT_NEAR_SQUARED: f32 = 4_000_000.0;
 const SIGHT_SIDE_RATIO: f32 = 0.0001;
 const SIGHT_HEAD: f32 = 0.8;
-const SEEN_SECONDS: f32 = 1.0;
+const SEEN_SECONDS: f64 = 1.0;
 const MUFFLED_DISTANCE: f32 = 4.0;
 const CORNER_REACH: f32 = 0.125;
 const MAX_SOUND_CORNERS: usize = 32;
@@ -35,6 +35,9 @@ pub(crate) enum SightCheck {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn make_noise(&mut self, actor: ObjectId, mut loudness: f32) -> Result<(), Error> {
+        if self.net_mode() == Some(crate::enums::ENetMode::Client) {
+            return Ok(());
+        }
         let Some(instigator) = self.store.read_or(actor, classes::Actor::Instigator, None) else { return Ok(()) };
         if self.store.read_or(actor, classes::Actor::Owner, None) == Some(instigator) || instigator == actor {
             loudness *= self.store.read_or(instigator, classes::Pawn::SoundDampening, 0.0);
@@ -44,7 +47,7 @@ impl<L: LoaderRef> Vm<L> {
 
     fn check_noise_hearing(&mut self, actor: ObjectId, instigator: ObjectId, loudness: f32) -> Result<(), Error> {
         let Some(controller) = self.store.read_or(instigator, classes::Pawn::Controller, None) else { return Ok(()) };
-        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        let now = self.world.time_seconds as f32;
         let location = self.store.vector(actor, classes::Actor::Location);
         let slot = |vm: &Self, (spot, time, loud): (Field<Vector>, Field<f32>, Field<f32>)| {
             let offset = vm.store.vector(instigator, spot) - location;
@@ -70,19 +73,18 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(instigator, loud, Value::Float(loudness));
         }
         let everyone = self.is_player(instigator) || self.store.read_or(controller, classes::Controller::Enemy, None).is_some_and(|enemy| self.is_player(enemy));
-        let tag = self.store.read_or(actor, classes::Actor::Tag, NameId::NONE);
-        for listener in self.controllers() {
-            if self.store.read_or(listener, classes::Controller::Pawn, None) == Some(instigator) || (!everyone && self.store.read_or(listener, classes::Actor::Tag, NameId::NONE) != tag) {
-                continue;
+        self.visit_controllers(|vm, listener| {
+            if vm.store.read_or(listener, classes::Controller::Pawn, None) == vm.store.read_or(actor, classes::Actor::Instigator, None)
+                || !vm.is_probing(listener, EProbe::HearNoise as u32)
+                || (!everyone && vm.store.read_or(listener, classes::Actor::Tag, NameId::NONE) != vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE))
+            {
+                return Ok(());
             }
-            if !self.is_probing(listener, EProbe::HearNoise as u32)? {
-                continue;
+            if vm.can_hear(listener, vm.store.vector(actor, classes::Actor::Location), loudness, actor) {
+                vm.event(listener, crate::states::Event::HearNoise, [Value::Float(loudness), Value::Object(Some(actor))])?;
             }
-            if self.can_hear(listener, location, loudness, actor) {
-                self.event(listener, crate::states::Event::HearNoise, [Value::Float(loudness), Value::Object(Some(actor))])?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn can_hear(&mut self, listener: ObjectId, noise: Vector, loudness: f32, other: ObjectId) -> bool {
@@ -172,7 +174,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.read_or(controller, classes::Controller::Enemy, None) == Some(other) {
             let eyes = [location[0], location[1], location[2] + self.store.read_or(other, classes::Pawn::BaseEyeHeight, 0.0)];
             if clear(self, location) || clear(self, eyes.into()) {
-                let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+                let now = self.level_seconds();
                 self.store.set(controller, classes::Controller::LastSeenTime, Value::Float(now));
                 self.store.set_vector(controller, classes::Controller::LastSeeingPos, self.store.vector(target, classes::Actor::Location));
                 self.store.set_vector(controller, classes::Controller::LastSeenPos, location);
@@ -218,8 +220,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn player_can_see_me(&mut self, actor: ObjectId) -> bool {
         if matches!(self.net_mode(), Some(crate::enums::ENetMode::Standalone | crate::enums::ENetMode::Client)) {
-            let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
-            return now - self.store.read_or(actor, classes::Actor::LastRenderTime, 0.0) < SEEN_SECONDS;
+            return self.render_age(actor) < SEEN_SECONDS;
         }
         let mut next = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::ControllerList, None));
         for _ in 0..MAX_CONTROLLERS {
@@ -247,7 +248,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(player) = self.player_seeing(trigger) {
             self.event(trigger, crate::states::Event::PlayerSeesMe, [Value::Object(Some(player))])?;
         }
-        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        let now = self.level_seconds();
         self.store.set(trigger, classes::LineOfSightTrigger::OldTickTime, Value::Float(now));
         Ok(())
     }
@@ -280,7 +281,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(());
         }
         if self.store.read_or(controller, classes::Controller::SightCounter, 0.0) < 0.0 {
-            let gain = if self.is_probing(controller, EProbe::EnemyNotVisible as u32)? {
+            let gain = if self.is_probing(controller, EProbe::EnemyNotVisible as u32) {
                 self.check_enemy_visible(controller)?;
                 SIGHT_CHECK_SECONDS
             } else {
@@ -354,7 +355,7 @@ impl<L: LoaderRef> Vm<L> {
             let player = self.store.read_or(controller, classes::Controller::bIsPlayer, false);
             if other != controller && (player || self.store.read_or(other, classes::Controller::bIsPlayer, false)) && self.store.read_or(other, classes::Controller::SightCounter, 0.0) < 0.0 {
                 let (probe, event) = if player { (EProbe::SeePlayer, crate::states::Event::SeePlayer) } else { (EProbe::SeeMonster, crate::states::Event::SeeMonster) };
-                if self.is_probing(other, probe as u32)?
+                if self.is_probing(other, probe as u32)
                     && let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None)
                     && self.see_pawn(other, pawn, SightCheck::Periodic)
                 {
@@ -370,17 +371,17 @@ impl<L: LoaderRef> Vm<L> {
         self.store.read_or(pawn, classes::Pawn::Controller, None).is_some_and(|controller| self.store.read_or(controller, classes::Controller::bIsPlayer, false))
     }
 
-    pub(crate) fn controllers(&self) -> Vec<ObjectId> {
-        let (mut list, mut seen) = (Vec::new(), FxHashSet::default());
+    pub(crate) fn visit_controllers(&mut self, mut visit: impl FnMut(&mut Self, ObjectId) -> Result<(), Error>) -> Result<(), Error> {
+        let mut seen = FxHashSet::default();
         let mut next = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::ControllerList, None));
         while let Some(controller) = next {
             if !seen.insert(controller) {
                 break;
             }
-            list.push(controller);
+            visit(self, controller)?;
             next = self.store.read_or(controller, classes::Controller::nextController, None);
         }
-        list
+        Ok(())
     }
 
     pub(crate) fn any_controller(&self, test: impl FnMut(ObjectId) -> bool) -> bool {
@@ -402,6 +403,9 @@ fn within_player_view(offset: Vector, radius: f32, facing: Option<Vector>) -> bo
 fn watched(trigger: Vector, reach: f32, eye: Vector, look: Vector, seen: Vector, cone: f32) -> bool {
     (eye - trigger).size_squared() < reach * reach && (seen - eye).safe_normal().dot(look) > cone
 }
+
+#[cfg(test)]
+mod observers;
 
 #[cfg(test)]
 mod tests {

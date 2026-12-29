@@ -26,8 +26,7 @@ fn empty_context_skips_arguments_and_a_live_receiver_keeps_the_callers_scope() {
     let class = p.class("Thing", None);
     let other = p.property(class, "Other", PropertyType::Object, 0);
     let count = p.int_property(class, "Count", 0);
-    let step = p.native_function(class, "AddAdd_Int", 165);
-    p.int_property(step, "A", CPF_PARM | CPF_OUT_PARM);
+    p.post_increment(class);
     let save = p.function(class, "Save", 0);
     let arg = p.int_property(save, "Input", CPF_PARM);
     p.script(save, Script::new().token(Token::Let).token(Token::InstanceVariable).object(count)

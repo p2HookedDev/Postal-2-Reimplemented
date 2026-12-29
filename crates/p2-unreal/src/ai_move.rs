@@ -1,4 +1,5 @@
 use p2_math::Vector;
+use crate::states::Latent;
 use crate::enums::EPhysics;
 use crate::native_id::group;
 use crate::interp::{float, int};
@@ -37,7 +38,7 @@ pub(crate) enum LatentMove {
 }
 
 impl LatentMove {
-    fn number(self) -> i32 {
+    pub(crate) fn number(self) -> i32 {
         match self {
             Self::MoveTo => 501,
             Self::MoveToward => 503,
@@ -47,20 +48,6 @@ impl LatentMove {
             Self::MoveToWithRadius => 1276,
             Self::MoveTowardWithRadius => 1278,
         }
-    }
-}
-
-const SLEEP_LATENT: i32 = 384;
-const FINISH_ANIM_LATENT: i32 = 385;
-const FINISH_INTERPOLATION_LATENT: i32 = 302;
-
-fn latent_action(movement: Option<LatentMove>, finish_anim: bool, finish_interpolation: bool, sleep: Option<f32>) -> i32 {
-    match movement {
-        Some(movement) => movement.number(),
-        None if finish_anim => FINISH_ANIM_LATENT,
-        None if finish_interpolation => FINISH_INTERPOLATION_LATENT,
-        None if sleep.is_some() => SLEEP_LATENT,
-        None => 0,
     }
 }
 
@@ -80,7 +67,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Move::InLatentExecution => {
                 let number = args.first().map_or(0, int);
-                let current = self.script.states.of(this).map_or(0, |s| latent_action(s.latent_move, s.finish_anim.is_some(), s.finish_interpolation.is_some(), s.sleep));
+                let current = self.script.states.latent(this).number();
                 return Ok(Some(Value::Bool(current == number)));
             }
             group::Move::MoveTo | group::Move::MoveToWithRadius => {
@@ -184,7 +171,7 @@ impl<L: LoaderRef> Vm<L> {
                     self.move_toward(if radius_version { original } else { moving }, destination, goal, radius)?;
                 }
             }
-            group::Move::FinishRotation => self.latent_wait(LatentMove::FinishRotation),
+            group::Move::FinishRotation => self.script.states.set_latent(this, Latent::Move(LatentMove::FinishRotation)),
             group::Move::EndClimbLadder => self.end_climb_ladder(this, pawn),
             group::Move::StopWaiting => self.stop_waiting(this),
             group::Move::FindStairRotation => {
@@ -194,7 +181,7 @@ impl<L: LoaderRef> Vm<L> {
             group::Move::WaitToSeeEnemy => {
                 if let (Some(_), Some(enemy)) = (pawn, self.store.read_or(this, classes::Controller::Enemy, None)) {
                     self.store.set(this, classes::Controller::Focus, Value::Object(Some(enemy)));
-                    self.latent_wait(LatentMove::WaitToSeeEnemy);
+                    self.script.states.set_latent(this, Latent::Move(LatentMove::WaitToSeeEnemy));
                 }
             }
             group::Move::EAdjustJump => {
@@ -208,23 +195,15 @@ impl<L: LoaderRef> Vm<L> {
             group::Move::WaitForLanding => {
                 self.store.set(this, classes::Actor::LatentFloat, Value::Float(LANDING_WAIT_SECONDS));
                 if pawn.is_some_and(|p| self.store.physics_of(p) == Some(EPhysics::Falling)) {
-                    self.latent_wait(LatentMove::WaitForLanding);
+                    self.script.states.set_latent(this, Latent::Move(LatentMove::WaitForLanding));
                 }
             }
         }
         Ok(None)
     }
 
-    fn latent_wait(&mut self, action: LatentMove) {
-        self.script.latent.sleep = Some(0.0);
-        self.script.latent.movement = Some(action);
-    }
-
     fn start_move(&mut self, controller: ObjectId, pawn: ObjectId, destination: Vector, action: LatentMove) {
-        if let Some(state) = self.script.states.of_mut(controller) {
-            state.latent_move = Some(action);
-        }
-        self.latent_wait(action);
+        self.script.states.set_latent(controller, Latent::Move(action));
         self.store.set(controller, classes::Controller::bAdjusting, Value::Bool(false));
         self.store.set(controller, classes::Controller::CurrentPath, Value::Object(None));
         self.store.set_vector(controller, classes::Controller::AdjustLoc, destination);
@@ -376,52 +355,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn poll_latent_move(&mut self, controller: ObjectId, action: LatentMove, delta: f32) -> Result<bool, Error> {
         let pawn = self.store.read_or(controller, classes::Controller::Pawn, None);
-        let timed_out = self.store.read_or(controller, classes::Controller::MoveTimer, 0.0) < 0.0;
         match action {
-            LatentMove::MoveTo | LatentMove::MoveToWithRadius => {
-                let Some(pawn) = pawn.filter(|_| !timed_out) else { return Ok(true) };
-                let radius = (action == LatentMove::MoveToWithRadius).then(|| self.store.read_or(controller, classes::FPSController::TargetRadius, 0.0));
-                let step = |vm: &mut Self, to: Vector| vm.move_toward(pawn, to, None, radius);
-                if self.poll_adjust(controller, step)? {
-                    return Ok(false);
-                }
-                step(self, self.store.vector(controller, classes::Controller::Destination))
-            }
-            LatentMove::MoveToward | LatentMove::MoveTowardWithRadius => {
-                let target = self.store.read_or(controller, classes::Controller::MoveTarget, None);
-                let (Some(target), Some(pawn)) = (target, pawn) else { return Ok(true) };
-                if timed_out {
-                    return Ok(true);
-                }
-                if self.store.read_or(controller, classes::Controller::bPreparingMove, false) {
-                    return Ok(false);
-                }
-                let radius = (action == LatentMove::MoveTowardWithRadius).then(|| self.store.read_or(controller, classes::FPSController::TargetRadius, 0.0));
-                if self.poll_adjust(controller, |vm: &mut Self, to: Vector| vm.move_toward(pawn, to, Some(target), radius))? {
-                    return Ok(false);
-                }
-                let Some(target) = self.store.read_or(controller, classes::Controller::MoveTarget, None) else { return Ok(false) };
-                let mut destination = self.store.vector(target, classes::Actor::Location);
-                match self.store.physics_of(pawn) {
-                    Some(EPhysics::Flying) if self.store.is_a(target, Kind::Pawn) => destination[2] += 0.7 * self.store.read_or(target, classes::Actor::CollisionHeight, 0.0),
-                    Some(EPhysics::Spider) => destination -= self.store.vector(pawn, classes::Pawn::Floor) * self.store.read_or(target, classes::Actor::CollisionRadius, 0.0),
-                    _ => {}
-                }
-                self.store.set_vector(controller, classes::Controller::Destination, destination);
-                let desired = self.store.read_or(pawn, classes::Pawn::DesiredSpeed, 0.0);
-                let done = self.move_toward(pawn, destination, Some(target), radius)?;
-                if let Some(target) = self.store.read_or(controller, classes::Controller::MoveTarget, None) {
-                    let location = self.store.vector(target, classes::Actor::Location);
-                    self.store.set_vector(controller, classes::Controller::Destination, location);
-                    if self.store.is_a(target, Kind::Pawn) {
-                        self.store.set(pawn, classes::Pawn::DesiredSpeed, Value::Float(desired));
-                        let in_water = self.store.read_or(target, classes::Actor::PhysicsVolume, None).is_some_and(|v| self.store.read_or(v, classes::PhysicsVolume::bWaterVolume, false));
-                        if in_water && !self.store.read_or(pawn, classes::Pawn::bCanSwim, false) {
-                            self.store.set(controller, classes::Controller::MoveTimer, Value::Float(-1.0));
-                        }
-                    }
-                }
-                Ok(done)
+            LatentMove::MoveTo | LatentMove::MoveToWithRadius | LatentMove::MoveToward | LatentMove::MoveTowardWithRadius => {
+                let Some(pawn) = pawn else { return Ok(true) };
+                self.poll_destination(controller, pawn, action)
             }
             LatentMove::FinishRotation => {
                 let Some(pawn) = pawn else { return Ok(true) };
@@ -429,7 +366,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             LatentMove::WaitToSeeEnemy => {
                 let (Some(pawn), Some(_)) = (pawn, self.store.read_or(controller, classes::Controller::Enemy, None)) else { return Ok(true) };
-                let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+                let now = self.level_seconds();
                 if now - self.store.read_or(controller, classes::Controller::LastSeenTime, 0.0) > 0.1 {
                     return Ok(false);
                 }
@@ -576,7 +513,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn adjust_from_wall(&mut self, controller: ObjectId, hit_normal: Vector, wall: ObjectId) -> Result<(), Error> {
-        let moving = self.script.states.of(controller).and_then(|s| s.latent_move).is_some_and(|m| matches!(m, LatentMove::MoveTo | LatentMove::MoveToward));
+        let moving = matches!(self.script.states.latent(controller), Latent::Move(LatentMove::MoveTo | LatentMove::MoveToward));
         if !moving || !self.store.is_a(controller, Kind::AIController) || !self.store.read_or(controller, classes::AIController::bAdjustFromWalls, false) {
             return Ok(());
         }
@@ -675,19 +612,75 @@ impl<L: LoaderRef> Vm<L> {
         slope_reaches(rise, floor_z, radius, self.default_height(pawn), goal_radius)
     }
 
-    fn poll_adjust(&mut self, controller: ObjectId, step: impl Fn(&mut Self, Vector) -> Result<bool, Error>) -> Result<bool, Error> {
-        if !self.store.read_or(controller, classes::Controller::bAdjusting, false) {
-            return Ok(false);
+    fn poll_destination(&mut self, controller: ObjectId, entry: ObjectId, action: LatentMove) -> Result<bool, Error> {
+        if self.store.read_or(controller, classes::Controller::MoveTimer, 0.0) < 0.0 {
+            return Ok(true);
         }
-        let target = self.store.vector(controller, classes::Controller::AdjustLoc);
-        let adjusting = !step(self, target)?;
-        self.store.set(controller, classes::Controller::bAdjusting, Value::Bool(adjusting));
-        Ok(adjusting)
+        let targeted = matches!(action, LatentMove::MoveToward | LatentMove::MoveTowardWithRadius);
+        let with_radius = matches!(action, LatentMove::MoveToWithRadius | LatentMove::MoveTowardWithRadius);
+        let mut target = None;
+        if targeted {
+            target = self.store.read_or(controller, classes::Controller::MoveTarget, None);
+            if target.is_none() {
+                return Ok(true);
+            }
+            if self.store.read_or(controller, classes::Controller::bPreparingMove, false) {
+                return Ok(false);
+            }
+        }
+        let radius = |vm: &Self| with_radius.then(|| vm.store.read_or(controller, classes::FPSController::TargetRadius, 0.0));
+        let mut current = entry;
+        if self.store.read_or(controller, classes::Controller::bAdjusting, false) {
+            let adjust = self.store.vector(controller, classes::Controller::AdjustLoc);
+            let arrived = self.move_toward(entry, adjust, target, radius(self))?;
+            self.store.set(controller, classes::Controller::bAdjusting, Value::Bool(!arrived));
+            if !arrived {
+                return Ok(false);
+            }
+            let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None) else { return Ok(true) };
+            current = pawn;
+            if targeted {
+                target = self.store.read_or(controller, classes::Controller::MoveTarget, None);
+                if target.is_none() {
+                    return Ok(false);
+                }
+            }
+        }
+
+        // HitPathGoal may replace the pawn. FPSGame keeps its entry pawn for the step.
+        let moving = if with_radius { entry } else { current };
+        let Some(target) = target else {
+            return self.move_toward(moving, self.store.vector(controller, classes::Controller::Destination), None, radius(self));
+        };
+        let mut destination = self.store.vector(target, classes::Actor::Location);
+        match self.store.physics_of(current) {
+            Some(EPhysics::Flying) if self.store.is_a(target, Kind::Pawn) => destination[2] += 0.7 * self.store.read_or(target, classes::Actor::CollisionHeight, 0.0),
+            Some(EPhysics::Spider) => destination -= self.store.vector(current, classes::Pawn::Floor) * self.store.read_or(target, classes::Actor::CollisionRadius, 0.0),
+            _ => {}
+        }
+        self.store.set_vector(controller, classes::Controller::Destination, destination);
+        let desired = self.store.read_or(current, classes::Pawn::DesiredSpeed, 0.0);
+        let done = self.move_toward(moving, destination, Some(target), radius(self))?;
+        if let Some(target) = self.store.read_or(controller, classes::Controller::MoveTarget, None) {
+            let location = self.store.vector(target, classes::Actor::Location);
+            self.store.set_vector(controller, classes::Controller::Destination, location);
+            if self.store.is_a(target, Kind::Pawn)
+                && let Some(pawn) = self.store.read_or(controller, classes::Controller::Pawn, None)
+            {
+                self.store.set(pawn, classes::Pawn::DesiredSpeed, Value::Float(desired));
+                let in_water = self.store.read_or(target, classes::Actor::PhysicsVolume, None).is_some_and(|v| self.store.read_or(v, classes::PhysicsVolume::bWaterVolume, false));
+                if in_water && !self.store.read_or(pawn, classes::Pawn::bCanSwim, false) {
+                    self.store.set(controller, classes::Controller::MoveTimer, Value::Float(-1.0));
+                }
+            }
+        }
+        Ok(done)
     }
 
     fn turned_to_desired(&self, pawn: ObjectId) -> bool {
-        let yaw = (self.store.rotator_of(pawn, classes::Actor::DesiredRotation).yaw - (self.store.rotator_of(pawn, classes::Actor::Rotation).yaw & 0xffff)).abs();
-        !(2000..=63535).contains(&yaw)
+        let desired = self.store.rotator_of(pawn, classes::Actor::DesiredRotation).yaw;
+        let current = self.store.rotator_of(pawn, classes::Actor::Rotation).yaw & 0xffff;
+        !(2000..=63535).contains(&desired.wrapping_sub(current).wrapping_abs())
     }
 
     fn default_height(&self, pawn: ObjectId) -> f32 {
@@ -799,14 +792,21 @@ fn slope_reaches(rise: f32, floor_z: f32, radius: f32, default_height: f32, goal
 mod tests {
     use super::*;
 
+    mod jump;
+
     #[test]
     fn every_pending_latent_answers_with_its_number() {
-        assert_eq!(latent_action(Some(LatentMove::MoveToward), false, false, None), 503);
-        assert_eq!(latent_action(None, true, false, None), 385);
-        assert_eq!(latent_action(None, false, true, None), 302);
-        assert_eq!(latent_action(None, false, false, Some(1.5)), 384);
-        assert_eq!(latent_action(None, false, false, Some(0.0)), 384);
-        assert_eq!(latent_action(None, false, false, None), 0);
+        let actions = [
+            (Latent::Move(LatentMove::MoveToward), 503),
+            (Latent::Animation((), 0), 385),
+            (Latent::Interpolation(()), 302),
+            (Latent::Sleep(1.5), 384),
+            (Latent::Sleep(0.0), 384),
+            (Latent::Idle, 0),
+        ];
+        for (action, number) in actions {
+            assert_eq!(action.number(), number);
+        }
     }
 
     fn fixture(name: &str, build: impl FnOnce(&mut p2_test_package::PackageBuilder, i32)) -> Vm<std::sync::Arc<p2_package::Loader>> {

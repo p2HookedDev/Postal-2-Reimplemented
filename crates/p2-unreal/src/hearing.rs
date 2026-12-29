@@ -19,25 +19,25 @@ pub(crate) struct HeardSound {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn hear_sound(&mut self, maker: ObjectId, heard: &HeardSound) -> Result<(), Error> {
-        let at = self.store.vector(maker, classes::Actor::Location);
-        for controller in self.controllers() {
-            if self.store.is_deleted(controller) || !self.store.read_or(controller, classes::Controller::bIsPlayer, false) {
-                continue;
+        self.visit_controllers(|vm, controller| {
+            if vm.store.is_deleted(controller) || !vm.store.read_or(controller, classes::Controller::bIsPlayer, false) {
+                return Ok(());
             }
-            let player = self.store.is_a(controller, Kind::PlayerController);
-            let listener = if player { Some(self.view_target(controller)) } else { self.store.read_or(controller, classes::Controller::Pawn, None) };
-            let Some(listener) = listener else { continue };
-            let listener_at = self.store.vector(listener, classes::Actor::Location);
+            let player = vm.store.is_a(controller, Kind::PlayerController);
+            let listener = if player { Some(vm.view_target(controller)) } else { vm.store.read_or(controller, classes::Controller::Pawn, None) };
+            let Some(listener) = listener else { return Ok(()) };
+            let at = vm.store.vector(maker, classes::Actor::Location);
+            let listener_at = vm.store.vector(listener, classes::Actor::Location);
             let args = |location| [Value::Object(Some(maker)), Value::Int(heard.id), Value::Object(Some(heard.sound)), Value::Vector(location), Value::Vector(heard.parameters), Value::Bool(heard.attenuate)];
             if player {
-                if !heard.attenuate || self.can_hear_sound(listener_at, maker, at, heard.radius) {
-                    self.event(controller, Event::ClientHearSound, args(at).into_iter().chain([Value::Bool(heard.allow_pause), Value::Bool(heard.max_priority)]))?;
+                if !heard.attenuate || vm.can_hear_sound(listener_at, maker, at, heard.radius) {
+                    vm.event(controller, Event::ClientHearSound, args(at).into_iter().chain([Value::Bool(heard.allow_pause), Value::Bool(heard.max_priority)]))?;
                 }
-            } else if self.can_hear_sound(listener_at, maker, at, heard.radius) {
-                self.event(controller, Event::AIHearSound, args(listener_at))?;
+            } else if vm.can_hear_sound(listener_at, maker, at, heard.radius) {
+                vm.event(controller, Event::AIHearSound, args(listener_at))?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn can_hear_sound(&mut self, listener: Vector, maker: ObjectId, sound: Vector, radius: f32) -> bool {

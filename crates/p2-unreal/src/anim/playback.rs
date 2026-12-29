@@ -106,13 +106,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn finish_anim(&mut self, this: ObjectId, channel: i32) {
+        self.store.set_undrawn(this, classes::Actor::LatentFloat, Value::Float(channel as f32));
         let Some(target) = self.anim_poll_target(this) else { return };
         if let Some(state) = self.channel_mut(target, channel) {
             state.looping = false;
         }
         if !self.anim_finished(this, channel) {
-            self.script.latent.sleep = Some(0.0);
-            self.script.latent.finish_anim = Some((this, channel));
+            self.script.states.set_latent(this, crate::states::Latent::Animation(this, channel));
         }
     }
 
@@ -232,12 +232,12 @@ impl<L: LoaderRef> Vm<L> {
                 self.store.set(actor, classes::Pawn::AnimAction, Value::Name(NameId::NONE));
             }
             if let Some(controller) = self.store.read_or(actor, classes::Pawn::Controller, None)
-                && self.is_probing(controller, EProbe::AnimEnd as u32)?
+                && self.is_probing(controller, EProbe::AnimEnd as u32)
             {
                 target = controller;
             }
         }
-        if self.is_probing(target, EProbe::AnimEnd as u32)? {
+        if self.is_probing(target, EProbe::AnimEnd as u32) {
             self.event(target, crate::states::Event::AnimEnd, [Value::Int(channel as i32)])?;
         }
         Ok(())

@@ -7,8 +7,12 @@ use p2_script::flags::{CPF_OUT_PARM, CPF_PARM};
 use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
 use p2_unreal::{NameId, Value, Vm, classes::Actor, native::Field};
 
+#[path = "vm_baseline/movement.rs"]
+mod movement;
 #[path = "vm_baseline/radius.rs"]
 mod radius;
+#[path = "vm_baseline/roles.rs"]
+mod roles;
 #[path = "vm_baseline/targets.rs"]
 mod targets;
 
@@ -61,10 +65,13 @@ enum Work {
     CollidingActors,
 }
 
-fn loaders() -> (Arc<Loader>, Arc<Loader>) {
+fn loaders(with_latent_float: bool) -> (Arc<Loader>, Arc<Loader>) {
     let mut p = PackageBuilder::new(PACKAGE);
     let class = p.class(CLASS, None);
     let field = p.int_property(class, FIELD, 0);
+    if with_latent_float {
+        p.property(class, Actor::LatentFloat.declared().name, PropertyType::Float, 0);
+    }
     let read = p.function(class, "Read", 0);
     p.script(read, Script::new().token(Token::Return).token(Token::InstanceVariable).object(field));
     let leaf = p.function(class, LEAF, 0);
@@ -73,8 +80,7 @@ fn loaders() -> (Arc<Loader>, Arc<Loader>) {
     let dispatch = p.function(class, DISPATCH, 0);
     p.script(dispatch, Script::new().token(Token::Return).token(Token::VirtualFunction).object(name as i32)
         .token(Token::EndFunctionParms));
-    let step = p.native_function(class, "AddAdd_Int", 165);
-    p.int_property(step, "A", CPF_PARM | CPF_OUT_PARM);
+    p.post_increment(class);
     let add = p.native_function(class, "AddEqual_IntInt", 161);
     p.int_property(add, "A", CPF_PARM | CPF_OUT_PARM);
     p.int_property(add, "B", CPF_PARM);
@@ -250,12 +256,14 @@ fn prepare(loader: Arc<Loader>, work: Work) -> impl FnMut(usize) -> i64 {
     }
 }
 
-fn report(work: impl std::fmt::Debug, phase: &str, n: usize, mut samples: Vec<(u128, u64)>, checksum: i64) {
+fn report(work: impl std::fmt::Debug, phase: &str, n: usize, mut samples: Vec<(u128, u64)>, checksum: i64) -> u64 {
     samples.sort_unstable();
     let time = |rank: usize| samples[rank].0 as f64 / n as f64;
     let counts = samples.iter().map(|s| s.1);
-    println!("{work:?} {phase}: {:.1}/{:.1} ns, {}..{} allocs/batch, checksum {checksum}",
-        time(SAMPLES / 2), time((95 * SAMPLES).div_ceil(100) - 1), counts.clone().min().unwrap(), counts.max().unwrap());
+    let max = counts.clone().max().unwrap();
+    println!("{work:?} {phase}: {:.1}/{:.1} ns, {}..{max} allocs/batch, checksum {checksum}",
+        time(SAMPLES / 2), time((95 * SAMPLES).div_ceil(100) - 1), counts.min().unwrap());
+    max
 }
 
 fn sample(run: &mut impl FnMut(usize) -> i64, n: usize, checksum: &mut i64) -> (u128, u64) {
@@ -269,7 +277,7 @@ fn sample(run: &mut impl FnMut(usize) -> i64, n: usize, checksum: &mut i64) -> (
     (elapsed, allocations.count_total)
 }
 
-fn measure<F: FnMut(usize) -> i64>(work: impl Copy + std::fmt::Debug, prepare: impl Fn() -> F, initial: i64, expected: i64) {
+fn measure<F: FnMut(usize) -> i64>(work: impl Copy + std::fmt::Debug, prepare: impl Fn() -> F, initial: i64, expected: i64) -> u64 {
     let mut cold = 0;
     let samples = (0..SAMPLES).map(|_| sample(&mut prepare(), 1, &mut cold)).collect();
     assert_eq!(cold, initial * SAMPLES as i64);
@@ -280,13 +288,14 @@ fn measure<F: FnMut(usize) -> i64>(work: impl Copy + std::fmt::Debug, prepare: i
     let mut warm = 0;
     let samples = (0..SAMPLES).map(|_| sample(&mut run, BATCH, &mut warm)).collect();
     assert_eq!(warm, expected);
-    report(work, "warm", BATCH, samples, warm);
+    report(work, "warm", BATCH, samples, warm)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Suite {
     All,
     Radius,
+    States,
     Dispatch,
 }
 
@@ -294,6 +303,7 @@ impl Suite {
     fn includes(self, work: Work) -> bool {
         match self {
             Self::All => true,
+            Self::States => matches!(work, Work::Property | Work::State),
             Self::Radius => matches!(work, Work::CollidingActors),
             Self::Dispatch => matches!(work, Work::Property | Work::Virtual | Work::Output | Work::Alternating
                 | Work::Overflow | Work::StringWide | Work::PickTarget),
@@ -301,14 +311,56 @@ impl Suite {
     }
 }
 
+fn measure_probes() {
+    const ACTOR: &str = "Actor";
+    const TICK: &str = "Tick";
+    let mut p = PackageBuilder::new(PACKAGE);
+    let actor = p.class(ACTOR, None);
+    let field = p.int_property(actor, FIELD, 0);
+    p.post_increment(actor);
+    let state = p.state(actor, STATE);
+    p.probe(state, 36);
+    let tick = p.function(actor, TICK, 0);
+    p.script(tick, Script::new().native(165).token(Token::InstanceVariable).object(field).token(Token::EndFunctionParms).return_void());
+    let loader = load(&p, "vm-probes");
+    for active in [false, true] {
+        let prepare = || {
+            let mut vm = Vm::new(loader.clone());
+            let class = vm.find_class(PACKAGE, ACTOR).unwrap();
+            let object = vm.new_object(class, None);
+            if active {
+                let state = vm.intern(STATE);
+                vm.goto_state(object, state, NameId::NONE).unwrap();
+            }
+            move |n| {
+                for _ in 0..n {
+                    vm.event(object, TICK, []).unwrap();
+                }
+                let Some(Value::Int(value)) = vm.store.get(object, FIELD) else { panic!("missing counter") };
+                i64::from(value)
+            }
+        };
+        let total = SAMPLES * WARMUP + BATCH * SAMPLES * (SAMPLES + 1) / 2;
+        if active {
+            measure("StateTick", prepare, 1, total as i64);
+        } else {
+            measure("MaskedTick", prepare, 0, 0);
+        }
+    }
+}
+
 fn main() {
     let suite = match std::env::args().nth(1).as_deref() {
+        Some("--movement") => return movement::measure_polls(),
+        Some("--roles") => return roles::measure_roles(),
+        Some("--probes") => return measure_probes(),
+        Some("--states") => Suite::States,
         Some("--radius") => Suite::Radius,
         Some("--dispatch") => Suite::Dispatch,
         None => Suite::All,
-        Some(other) => panic!("unknown suite {other}, expected --radius or --dispatch"),
+        Some(other) => panic!("unknown suite {other}, expected --movement, --roles, --radius, --states, --dispatch or --probes"),
     };
-    let (standard, dispatch) = loaders();
+    let (standard, dispatch) = loaders(suite == Suite::States);
     let lookups = lookup_loader();
     let controllers = targets::loader();
     let (nearby, moving) = radius::loaders();
@@ -354,10 +406,10 @@ fn main() {
         };
         measure(work, || prepare(loader.clone(), work), initial, expected);
     }
-    if suite != Suite::Dispatch {
+    if matches!(suite, Suite::All | Suite::Radius) {
         radius::measure_movement(moving);
     }
-    if suite != Suite::Radius {
+    if matches!(suite, Suite::All | Suite::Dispatch) {
         targets::verify(controllers);
     }
 }

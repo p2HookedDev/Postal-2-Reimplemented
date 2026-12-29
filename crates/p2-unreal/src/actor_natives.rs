@@ -285,10 +285,6 @@ impl<L: LoaderRef> Vm<L> {
         self.actor_fx.abandoned.retain(|&(_, end)| now < end);
     }
 
-    fn level_seconds(&self) -> f32 {
-        self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0))
-    }
-
     fn copied_path(&self, path: &str) -> Option<PathBuf> {
         p2_package::mirrored_path(self.loader.system_dir(), self.config_files().copies_dir.as_ref()?, path)
     }

@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use p2_package::PackageId;
-use p2_script::flags::STATE_AUTO;
+use p2_script::flags::{STATE_AUTO, STATE_SIMULATED};
 use p2_script::{ScriptObject, read_export};
 
 use rustc_hash::FxHashSet;
 
+use crate::enums::ENetRole;
 use crate::interp::Function;
 use crate::{ClassId, Error, Kind, NameId, ObjectId, LoaderRef, Value, Vm, classes};
 
@@ -89,17 +90,48 @@ impl EventKey for Event {
 const MAX_STATEMENTS: usize = 10_000;
 const MAX_STATE_CHANGES: usize = 5;
 
-#[derive(Debug, Default)]
-pub(crate) struct Latent {
-    pub sleep: Option<f32>,
-    pub finish_anim: Option<(ObjectId, i32)>,
-    pub interpolation: Option<ObjectId>,
-    pub movement: Option<crate::ai_move::LatentMove>,
+// Save files store the variant index. Append new actions without reordering these.
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Latent<T = ObjectId> {
+    #[default]
+    Idle,
+    Sleep(f32),
+    Animation(T, i32),
+    Interpolation(T),
+    Move(crate::ai_move::LatentMove),
+}
+
+impl<T> Latent<T> {
+    pub(crate) fn number(&self) -> i32 {
+        match self {
+            Self::Idle => 0,
+            Self::Sleep(_) => 384,
+            Self::Animation(..) => 385,
+            Self::Interpolation(_) => 302,
+            Self::Move(action) => action.number(),
+        }
+    }
+
+    pub(crate) fn map_actor<U>(self, map: impl FnOnce(T) -> Option<U>) -> Latent<U> {
+        match self {
+            Self::Idle => Latent::Idle,
+            Self::Sleep(seconds) => Latent::Sleep(seconds),
+            Self::Animation(actor, channel) => map(actor).map_or(Latent::Idle, |id| Latent::Animation(id, channel)),
+            Self::Interpolation(actor) => map(actor).map_or(Latent::Idle, Latent::Interpolation),
+            Self::Move(action) => Latent::Move(action),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum StateFrame {
+    Inactive(Latent),
+    Active(ObjectState),
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct States {
-    objects: Vec<Option<ObjectState>>,
+    objects: Vec<StateFrame>,
     keys: Vec<u32>,
     probes_disabled: Vec<u64>,
     pub in_end_state: FxHashSet<ObjectId>,
@@ -112,12 +144,45 @@ pub(crate) struct States {
 
 impl States {
     pub(crate) fn of(&self, object: ObjectId) -> Option<&ObjectState> {
-        self.objects.get(object.0 as usize)?.as_ref()
+        match self.objects.get(object.0 as usize)? {
+            StateFrame::Active(state) => Some(state),
+            StateFrame::Inactive(_) => None,
+        }
     }
 
     pub(crate) fn of_mut(&mut self, object: ObjectId) -> Option<&mut ObjectState> {
         self.stir(object);
-        self.objects.get_mut(object.0 as usize)?.as_mut()
+        match self.objects.get_mut(object.0 as usize)? {
+            StateFrame::Active(state) => Some(state),
+            StateFrame::Inactive(_) => None,
+        }
+    }
+
+    fn frame_mut(&mut self, object: ObjectId) -> &mut StateFrame {
+        self.stir(object);
+        let index = object.0 as usize;
+        if self.objects.len() <= index {
+            self.objects.resize_with(index + 1, || StateFrame::Inactive(Latent::Idle));
+        }
+        &mut self.objects[index]
+    }
+
+    pub(crate) fn latent(&self, object: ObjectId) -> Latent {
+        match self.objects.get(object.0 as usize) {
+            Some(StateFrame::Active(state)) => state.latent,
+            Some(StateFrame::Inactive(action)) => *action,
+            None => Latent::Idle,
+        }
+    }
+
+    pub(crate) fn set_latent(&mut self, object: ObjectId, action: Latent) {
+        if action == Latent::Idle && object.0 as usize >= self.objects.len() {
+            return;
+        }
+        match self.frame_mut(object) {
+            StateFrame::Active(state) => state.latent = action,
+            StateFrame::Inactive(pending) => *pending = action,
+        }
     }
 
     pub(crate) fn stir(&mut self, object: ObjectId) {
@@ -156,17 +221,21 @@ impl States {
         self.probes_disabled[index] = mask;
     }
 
-    pub(crate) fn enter(&mut self, object: ObjectId, entry: ObjectState) {
-        self.stir(object);
+    pub(crate) fn select(&mut self, object: ObjectId, entry: Option<ObjectState>, action: Latent) {
+        let Some(mut entry) = entry else {
+            self.leave(object);
+            if action != Latent::Idle {
+                self.set_latent(object, action);
+            }
+            return;
+        };
+        entry.latent = action;
         let index = object.0 as usize;
         if self.keys.len() <= index {
             self.keys.resize(index + 1, 0);
         }
-        if self.objects.len() <= index {
-            self.objects.resize_with(index + 1, || None);
-        }
         self.keys[index] = entry.key;
-        self.objects[index] = Some(entry);
+        *self.frame_mut(object) = StateFrame::Active(entry);
     }
 
     pub(crate) fn leave(&mut self, object: ObjectId) {
@@ -175,7 +244,7 @@ impl States {
             *key = 0;
         }
         if let Some(entry) = self.objects.get_mut(object.0 as usize) {
-            *entry = None;
+            *entry = StateFrame::Inactive(Latent::Idle);
         }
     }
 
@@ -196,16 +265,35 @@ impl States {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProbeMasks {
+    declared: u64,
+    allowed: u64,
+}
+
+impl From<&p2_script::State> for ProbeMasks {
+    fn from(state: &p2_script::State) -> Self {
+        Self { declared: state.probe_mask, allowed: state.ignore_mask }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StateInfo {
+    key: u32,
+    parent: Option<(PackageId, usize)>,
+    flags: u32,
+    probes: ProbeMasks,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ObjectState {
+    probes: u64,
     pub state: (PackageId, usize),
     pub name: NameId,
     pub code_state: (PackageId, usize),
     pub code: Option<usize>,
-    pub sleep: Option<f32>,
-    pub finish_anim: Option<(ObjectId, i32)>,
-    pub finish_interpolation: Option<ObjectId>,
-    pub latent_move: Option<crate::ai_move::LatentMove>,
+    pub latent: Latent,
+    authority_only: bool,
     pub generation: u32,
     pub key: u32,
 }
@@ -222,14 +310,75 @@ impl<L: LoaderRef> Vm<L> {
             if state_name.is_some_and(|state_name| self.package_name(package, state_name) == name) {
                 return Ok(true);
             }
-            state = self.super_state((package, export))?;
+            state = self.state_info((package, export))?.parent;
         }
         Ok(false)
     }
 
-    pub(crate) fn state_key(&mut self, state: (PackageId, usize)) -> u32 {
-        let next = u32::try_from(self.script.lookups.state_keys.len() + 1).unwrap_or(u32::MAX);
-        *self.script.lookups.state_keys.entry(state).or_insert(next)
+    pub(crate) fn state_entry(&mut self, class: ClassId, state: (PackageId, usize), name: NameId) -> Result<ObjectState, Error> {
+        let info = self.state_info(state)?;
+        let probes = (self.store.class(class).probes.declared | info.probes.declared) & info.probes.allowed;
+        Ok(ObjectState {
+            state, name, probes, key: info.key, code_state: state, code: None, generation: self.script.states.next_generation(),
+            latent: Latent::Idle,
+            authority_only: self.store.class(class).is_actor() && info.flags & STATE_SIMULATED == 0,
+        })
+    }
+
+    fn state_info(&mut self, (package, export): (PackageId, usize)) -> Result<StateInfo, Error> {
+        if let Some(&info) = self.script.lookups.states.get(&(package, export)) {
+            return Ok(info);
+        }
+        let loaded = self.loader.package(package);
+        let Some(ScriptObject::State(state)) = read_export(&loaded.package, &loaded.data, export)? else {
+            return Err(Error::BadExport(export));
+        };
+        let info = StateInfo {
+            key: u32::try_from(self.script.lookups.states.len() + 1).unwrap_or(u32::MAX),
+            parent: self.loader.loaded_export(package, state.base.field.super_field),
+            flags: state.flags,
+            probes: (&state).into(),
+        };
+        self.script.lookups.states.insert((package, export), info);
+        Ok(info)
+    }
+
+    pub(crate) fn is_probing(&self, object: ObjectId, bit: u32) -> bool {
+        let Some(class) = self.store.object(object).class else { return false };
+        if !self.has_state_frame(object) {
+            return true;
+        }
+        let states = &self.script.states;
+        let probes = if let Some(active) = states.of(object) {
+            active.probes
+        } else if states.fresh.contains(&object) {
+            u64::MAX
+        } else {
+            let masks = self.store.class(class).probes;
+            masks.declared & masks.allowed
+        };
+        probes & !states.probes_disabled(object) & (1 << bit) != 0
+    }
+
+    pub(crate) fn change_probe(&mut self, object: ObjectId, bit: u32, enable: bool) {
+        let mask = 1_u64 << bit;
+        let states = &mut self.script.states;
+        let disabled = states.probes_disabled(object);
+        let updated = if enable {
+            if states.fresh.contains(&object) && let Some(class) = self.store.object(object).class {
+                let masks = self.store.class(class).probes;
+                if masks.declared & masks.allowed & mask == 0 {
+                    return;
+                }
+            }
+            disabled & !mask
+        } else {
+            disabled | mask
+        };
+        if updated != disabled {
+            states.stir(object);
+            states.set_probes_disabled(object, updated);
+        }
     }
 
     pub(crate) fn object_state_key(&self, object: ObjectId) -> u32 {
@@ -256,7 +405,7 @@ impl<L: LoaderRef> Vm<L> {
                 found = Some(self.load_function(package, export)?);
                 break;
             }
-            state = self.super_state((package, export))?;
+            state = self.state_info((package, export))?.parent;
         }
         if found.is_none() {
             found = self.find_function_id(class, name)?;
@@ -282,15 +431,24 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn goto_state(&mut self, object: ObjectId, state: NameId, label: NameId) -> Result<(), Error> {
-        if state != self.state_name(object) && !self.switch_state(object, state)? {
+        self.goto_state_from(object, self.state_name(object), state, label)
+    }
+
+    pub(crate) fn goto_state_from(&mut self, object: ObjectId, start: NameId, state: NameId, label: NameId) -> Result<(), Error> {
+        if state != start && !self.switch_state(object, state)? {
             return Ok(());
         }
-        let label = if label == NameId::NONE { self.script.lookups.class_names.begin } else { label };
-        self.goto_label(object, label, None).map(drop)
+        let target = if label == NameId::NONE { self.script.lookups.class_names.begin } else { label };
+        self.goto_label(object, target, None)?;
+        if label != NameId::NONE && self.script.states.of(object).is_none_or(|entry| entry.code.is_none()) {
+            self.diagnostics.log.push(format!("Attempt to go to non-existent label {}", self.store.name(label)));
+        }
+        Ok(())
     }
 
     fn switch_state(&mut self, object: ObjectId, state: NameId) -> Result<bool, Error> {
         let Some(class) = self.store.object(object).class else { return Ok(false) };
+        self.script.states.set_latent(object, Latent::Idle);
         let auto = state == self.script.lookups.class_names.auto;
         let (target, state) = if auto {
             match self.auto_state(class)? {
@@ -318,26 +476,10 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(false);
             }
         }
-        let generation = self.script.states.next_generation();
-        match target {
-            Some(target) => {
-                let key = self.state_key(target);
-                let entry = ObjectState {
-                    state: target,
-                    name: state,
-                    code_state: target,
-                    code: None,
-                    sleep: None,
-                    finish_anim: None,
-                    finish_interpolation: None,
-                    latent_move: None,
-                    generation,
-                    key,
-                };
-                self.script.states.enter(object, entry);
-            }
-            None => self.script.states.leave(object),
-        }
+        // EndState may start another wait. Only the subsequent label lookup cancels it.
+        let action = self.script.states.latent(object);
+        let entry = target.map(|target| self.state_entry(class, target, state)).transpose()?;
+        self.script.states.select(object, entry, action);
         self.script.states.set_probes_disabled(object, 0);
         self.script.states.fresh.remove(&object);
         self.script.states.stir(object);
@@ -355,6 +497,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn goto_label(&mut self, object: ObjectId, label: NameId, running: Option<(PackageId, usize)>) -> Result<Option<usize>, Error> {
+        self.script.states.set_latent(object, Latent::Idle);
         let Some(state) = self.script.states.of(object).map(|s| s.state) else { return Ok(None) };
         let (code_state, code) = self.find_label(state, label)?;
         if code.is_some() && running == Some(code_state) {
@@ -364,13 +507,25 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(entry) = self.script.states.of_mut(object) {
             entry.code_state = code_state;
             entry.code = code;
-            entry.sleep = None;
-            entry.finish_anim = None;
-            entry.finish_interpolation = None;
-            entry.latent_move = None;
             entry.generation = generation;
         }
         Ok(None)
+    }
+
+    pub(crate) fn start_sleep(&mut self, actor: ObjectId, seconds: f32) {
+        self.store.set_undrawn(actor, classes::Actor::LatentFloat, Value::Float(seconds));
+        self.script.states.set_latent(actor, Latent::Sleep(seconds));
+    }
+
+    pub(crate) fn live_latent(&self, object: ObjectId, action: Latent) -> Latent {
+        match action {
+            Latent::Sleep(seconds) => Latent::Sleep(self.store.read_or(object, classes::Actor::LatentFloat, seconds)),
+            Latent::Animation(waiter, channel) => {
+                let current = self.store.read_or(waiter, classes::Actor::LatentFloat, channel as f32);
+                Latent::Animation(waiter, current as i32)
+            }
+            other => other,
+        }
     }
 
     pub fn tick(&mut self, object: ObjectId, delta: f32) -> Result<(), Error> {
@@ -379,18 +534,11 @@ impl<L: LoaderRef> Vm<L> {
         if state.code.is_none() || self.store.is_deleted(object) {
             return Ok(());
         }
-        let waiting = state.finish_anim.is_some() || state.finish_interpolation.is_some() || state.latent_move.is_some();
-        if waiting && !self.poll_latents(object, delta)? {
+        if state.authority_only && self.store.read_or(object, classes::Actor::Role, ENetRole::Authority as u8) < ENetRole::Authority as u8 {
             return Ok(());
         }
-        let Some(entry) = self.script.states.of_mut(object) else { return Ok(()) };
-        if let Some(sleep) = entry.sleep {
-            let left = sleep - delta;
-            if left >= delta * 0.5 {
-                entry.sleep = Some(left);
-                return Ok(());
-            }
-            entry.sleep = None;
+        if state.latent != Latent::Idle && !self.poll_latent(object, state.latent, state.generation, delta)? {
+            return Ok(());
         }
         let mut changes = 0;
         loop {
@@ -410,24 +558,15 @@ impl<L: LoaderRef> Vm<L> {
                     return Err(Error::Unsupported("state code never sleeps".to_owned()));
                 };
                 budget = left;
-                self.script.latent = Latent::default();
                 let flow = self.exec_statement(&mut frame, &compiled, pc)?;
-                if self.script.states.of(object).map(|s| s.generation) != Some(generation) {
-                    break true;
-                }
+                let Some(entry) = self.script.states.of_mut(object).filter(|s| s.generation == generation) else { break true };
                 match flow {
                     crate::interp::StepResult::Next => pc += 1,
                     crate::interp::StepResult::Goto(index) => pc = index,
                     crate::interp::StepResult::End => break false,
                 }
-                if let Some(seconds) = self.script.latent.sleep.take() {
-                    if let Some(entry) = self.script.states.of_mut(object) {
-                        entry.code = Some(pc);
-                        let latent = std::mem::take(&mut self.script.latent);
-                        let slept = latent.finish_anim.is_none() && latent.interpolation.is_none() && latent.movement.is_none();
-                        entry.sleep = slept.then_some(seconds);
-                        (entry.finish_anim, entry.finish_interpolation, entry.latent_move) = (latent.finish_anim, latent.interpolation, latent.movement);
-                    }
+                if entry.latent != Latent::Idle {
+                    entry.code = Some(pc);
                     self.give_locals(frame.locals);
                     return Ok(());
                 }
@@ -448,37 +587,29 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn poll_latents(&mut self, object: ObjectId, delta: f32) -> Result<bool, Error> {
-        if let Some((actor, channel)) = self.script.states.of(object).and_then(|s| s.finish_anim) {
-            if !self.anim_finished(actor, channel) {
-                return Ok(false);
+    fn poll_latent(&mut self, object: ObjectId, action: Latent, generation: u32, delta: f32) -> Result<bool, Error> {
+        let done = match self.live_latent(object, action) {
+            Latent::Idle => return Ok(true),
+            Latent::Sleep(seconds) => {
+                let left = seconds - delta;
+                self.store.set_undrawn(object, classes::Actor::LatentFloat, Value::Float(left));
+                let awake = f64::from(left) < f64::from(delta) * 0.5;
+                if !awake {
+                    self.script.states.set_latent(object, Latent::Sleep(left));
+                    return Ok(false);
+                }
+                true
             }
-            if let Some(entry) = self.script.states.of_mut(object) {
-                entry.finish_anim = None;
-            }
+            Latent::Animation(actor, channel) => self.anim_finished(actor, channel),
+            Latent::Interpolation(actor) => self.interpolation_finished(actor),
+            Latent::Move(movement) => self.poll_latent_move(object, movement, delta)?,
+        };
+        // A movement callback can replace the frame. Only clear our own wait, then step the current frame.
+        let Some(entry) = self.script.states.of_mut(object) else { return Ok(false) };
+        if done && entry.generation == generation {
+            entry.latent = Latent::Idle;
         }
-        if let Some(actor) = self.script.states.of(object).and_then(|s| s.finish_interpolation) {
-            if !self.interpolation_finished(actor) {
-                return Ok(false);
-            }
-            if let Some(entry) = self.script.states.of_mut(object) {
-                entry.finish_interpolation = None;
-            }
-        }
-        if let Some(action) = self.script.states.of(object).and_then(|s| s.latent_move) {
-            let generation = self.script.states.of(object).map(|s| s.generation);
-            let done = self.poll_latent_move(object, action, delta)?;
-            if self.script.states.of(object).map(|s| s.generation) != generation {
-                return Ok(false);
-            }
-            if !done {
-                return Ok(false);
-            }
-            if let Some(entry) = self.script.states.of_mut(object) {
-                entry.latent_move = None;
-            }
-        }
-        Ok(true)
+        Ok(entry.latent == Latent::Idle)
     }
 
     fn class_state(&mut self, class: ClassId, name: NameId) -> Result<Option<(PackageId, usize)>, Error> {
@@ -515,10 +646,7 @@ impl<L: LoaderRef> Vm<L> {
                 .map(|((name, _), &at)| (name.clone(), at))
                 .collect();
             for (name, (state_package, state_export)) in states {
-                let loaded = self.loader.package(state_package);
-                if let Some(ScriptObject::State(state)) = read_export(&loaded.package, &loaded.data, state_export)?
-                    && state.flags & STATE_AUTO != 0
-                {
+                if self.state_info((state_package, state_export))?.flags & STATE_AUTO != 0 {
                     found = Some(((state_package, state_export), self.intern(&name)));
                     break 'chain;
                 }
@@ -548,7 +676,7 @@ impl<L: LoaderRef> Vm<L> {
         self.count(crate::profiling::Work::Event);
         let (name, probe) = name.resolve(self);
         if let Some(bit) = probe
-            && !self.is_probing(object, bit)?
+            && !self.is_probing(object, bit)
         {
             self.count(crate::profiling::Work::EventNotProbed);
             return Ok(None);
@@ -577,23 +705,9 @@ impl<L: LoaderRef> Vm<L> {
             if index.is_some() {
                 return Ok((current, index));
             }
-            node = self.super_state(current)?;
+            node = self.state_info(current)?.parent;
         }
         Ok((state, None))
-    }
-
-    fn super_state(&mut self, (package, export): (PackageId, usize)) -> Result<Option<(PackageId, usize)>, Error> {
-        if let Some(&found) = self.script.lookups.super_states.get(&(package, export)) {
-            return Ok(found);
-        }
-        let loaded = self.loader.package(package);
-        let parent = match read_export(&loaded.package, &loaded.data, export)? {
-            Some(ScriptObject::State(s)) => s.base.field.super_field,
-            _ => 0,
-        };
-        let found = self.loader.loaded_export(package, parent);
-        self.script.lookups.super_states.insert((package, export), found);
-        Ok(found)
     }
 }
 
@@ -707,7 +821,7 @@ mod fixture_tests {
         let class = vm.find_class("Fixture", "Door").unwrap();
         let doors = [(); 2].map(|()| vm.new_object(class, None));
         let (open, shut) = (vm.intern("Open"), vm.intern("Shut"));
-        let probing = |vm: &mut Vm<Arc<Loader>>, door| [13, 15, 36].map(|bit| vm.is_probing(door, bit).unwrap());
+        let probing = |vm: &mut Vm<Arc<Loader>>, door| [13, 15, 36].map(|bit| vm.is_probing(door, bit));
         for door in doors {
             vm.init_execution(door);
             assert_eq!(probing(&mut vm, door), [true; 3]);

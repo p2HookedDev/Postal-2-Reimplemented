@@ -222,12 +222,20 @@ impl Default for ForeignSlots {
 
 fn foreign_slot(class: &Class, (native, own): (u16, u16)) -> Option<usize> {
     let entries = &class.foreign_slots.0;
-    let entry = &entries[usize::from(native ^ own) % entries.len()];
+    let first = usize::from(native ^ own) % entries.len();
+    let mut entry = &entries[first];
     let key = (u32::from(native) << 16) | u32::from(own);
-    let cached = entry.load(Ordering::Relaxed);
-    if (cached >> 32) as u32 == key {
-        let slot = cached as u32;
-        return (slot != u32::MAX).then_some(slot as usize);
+    for offset in 0..entries.len() {
+        let candidate = &entries[(first + offset) % entries.len()];
+        let cached = candidate.load(Ordering::Relaxed);
+        if (cached >> 32) as u32 == key {
+            let slot = cached as u32;
+            return (slot != u32::MAX).then_some(slot as usize);
+        }
+        if cached == u64::MAX {
+            entry = candidate;
+            break;
+        }
     }
     let field = CLASSES.get(usize::from(native))?.fields.get(usize::from(own))?;
     let slot = class.slot_named(field.name);
@@ -534,6 +542,15 @@ mod tests {
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(Arc::new(loader));
         let class = vm.find_class("Fixture", "Thing").unwrap();
+        let deleted = classes::Actor::bDeleteMe;
+        let timer = classes::Actor::LatentFloat;
+        let cached = || vm.store.class(class).foreign_slots.0.each_ref().map(|slot| slot.load(super::Ordering::Relaxed));
+        assert!(deleted.slot_in(&vm.store, class).is_some());
+        assert_eq!(timer.slot_in(&vm.store, class), None);
+        let warm = cached();
+        assert!(deleted.slot_in(&vm.store, class).is_some());
+        assert_eq!(cached(), warm);
+
         for (native, header) in super::CLASSES.iter().enumerate() {
             for (own, declared) in header.fields.iter().enumerate() {
                 let field = super::Field::<super::Untyped>::new(native as u16, own as u16, declared.word);

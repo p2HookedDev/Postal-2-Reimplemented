@@ -625,7 +625,7 @@ impl<L: LoaderRef> Vm<L> {
     fn inventory_weight(&mut self, spot: ObjectId, pawn: ObjectId, visited: i32, best: f32) -> Result<f32, Error> {
         let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None).filter(|_| self.store.is_a(spot, Kind::InventorySpot)) else { return Ok(0.0) };
         let Some(item) = self.store.read_or(spot, classes::InventorySpot::markedItem, None).filter(|&item| !self.store.is_deleted(item)) else { return Ok(0.0) };
-        let ready = self.is_probing(item, EProbe::Touch as u32)? || self.store.read_or(item, classes::Actor::LatentFloat, 0.0) < PICKUP_RESPAWN_WAIT;
+        let ready = self.is_probing(item, EProbe::Touch as u32) || self.store.read_or(item, classes::Actor::LatentFloat, 0.0) < PICKUP_RESPAWN_WAIT;
         let visited = visited as f32;
         if ready && best < self.store.read_or(item, classes::Pickup::MaxDesireability, 0.0) / visited {
             let desire = self.event_value(controller, "Desireability", [Value::Object(Some(item))])?;

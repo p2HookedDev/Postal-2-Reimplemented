@@ -518,10 +518,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.read_or(self.player()?, classes::PlayerController::SubtitleManager, None)
     }
 
-    fn subtitle_time(&self) -> f32 {
-        self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0))
-    }
-
     fn subtitle_array(&self, manager: ObjectId, array: impl PropertyName) -> Vec<Value> {
         match self.store.get(manager, array) {
             Some(Value::Array(items)) => items,
@@ -557,7 +553,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn subtitle_insert_sound(&mut self, actor: Option<ObjectId>, sound: &str) {
         let Some(manager) = self.subtitle_manager() else { return };
-        let now = self.subtitle_time();
+        let now = self.level_seconds();
         let subtitled = self.subtitle_sound(manager, sound);
         let mut invalid = self.subtitle_array(manager, classes::SubtitleManager::InvalidSounds);
         let before = invalid.len();
@@ -581,7 +577,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn show_subtitle(&mut self, manager: ObjectId, tag: &str) -> Result<(), Error> {
         let mut invalid = self.subtitle_array(manager, classes::SubtitleManager::InvalidSounds);
         let before = invalid.len();
-        let valid = valid_sound(&mut invalid, None, self.subtitle_time());
+        let valid = valid_sound(&mut invalid, None, self.level_seconds());
         if invalid.len() != before {
             self.store.set(manager, classes::SubtitleManager::InvalidSounds, Value::Array(invalid));
         }
@@ -614,7 +610,7 @@ impl<L: LoaderRef> Vm<L> {
         let (crate::memory::Shape::Array(elem), 1) = (field.shape, field.dim) else { return Ok(()) };
         for index in 0.. {
             let Some(entry) = self.store.element_of(manager, classes::SubtitleManager::PendingSounds, index) else { break };
-            if !has_expired(&entry, TIME, self.subtitle_time()) {
+            if !has_expired(&entry, TIME, self.level_seconds()) {
                 continue;
             }
             let member = |member| subtitle_member(&entry, member).cloned().unwrap_or(Value::Object(None));

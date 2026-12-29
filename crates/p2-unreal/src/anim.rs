@@ -5,12 +5,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use p2_assets::pose::LocalBone;
 use p2_assets::{SKELETAL_MESH_CLASS, VERT_MESH_CLASS};
 use p2_package::PackageId;
-use p2_script::{ScriptObject, read_export};
 
 use p2_math::{Rotator, Vector};
 
 use crate::object_table::ObjectTable;
-use crate::{ClassId, Error, LoaderRef, NameId, ObjectId, Vm};
+use crate::{LoaderRef, NameId, ObjectId, Vm};
 use crate::classes;
 
 mod natives;
@@ -168,8 +167,6 @@ pub(crate) struct Anims {
     instances: ObjectTable<Box<Instance>>,
     sequences: FxHashMap<ObjectId, Option<Arc<[Sequence]>>>,
     default_anims: FxHashMap<ObjectId, Option<ObjectId>>,
-    class_probes: Vec<Option<(u64, u64)>>,
-    state_probes: Vec<Option<(u64, u64)>>,
     notify_objects: FxHashMap<(PackageId, usize), Option<ObjectId>>,
     mesh_kinds: FxHashMap<ObjectId, Option<MeshKind>>,
 }
@@ -184,23 +181,6 @@ impl Anims {
     pub(crate) fn forget_skeletal_meshes(&mut self) {
         self.mesh_kinds.clear();
     }
-
-    fn probe_slot(&mut self, slot: ProbeSlot) -> &mut Option<(u64, u64)> {
-        let (list, at) = match slot {
-            ProbeSlot::Class(class) => (&mut self.class_probes, class.0 as usize),
-            ProbeSlot::State(key) => (&mut self.state_probes, key as usize),
-        };
-        if list.len() <= at {
-            list.resize(at + 1, None);
-        }
-        &mut list[at]
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ProbeSlot {
-    Class(ClassId),
-    State(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -260,41 +240,6 @@ impl<L: LoaderRef> Vm<L> {
         for (bone, share) in bones.into_iter().zip([-0.45, -0.35, -0.2]) {
             self.set_bone_rotation(pawn, bone, [0, (f64::from(look) * share) as i32, 0].into(), 0, 1.0);
         }
-    }
-
-    pub(crate) fn is_probing(&mut self, object: ObjectId, bit: u32) -> Result<bool, Error> {
-        if self.store.object(object).class.is_none() {
-            return Ok(false);
-        }
-        if !self.has_state_frame(object) {
-            return Ok(true);
-        }
-        let probes = if self.script.states.fresh.contains(&object) { u64::MAX } else { self.state_probes(object)? };
-        Ok(probes & !self.script.states.probes_disabled(object) & (1 << bit) != 0)
-    }
-
-    pub(crate) fn state_probes(&mut self, object: ObjectId) -> Result<u64, Error> {
-        let Some(class) = self.store.object(object).class else { return Ok(0) };
-        let class_masks = self.probe_masks(ProbeSlot::Class(class), (self.store.class(class).package, self.store.class(class).export))?;
-        let (probe, ignore) = match self.script.states.of(object).map(|s| (s.key, s.state)) {
-            Some((key, state)) => self.probe_masks(ProbeSlot::State(key), state)?,
-            None => class_masks,
-        };
-        Ok((class_masks.0 | probe) & ignore)
-    }
-
-    fn probe_masks(&mut self, slot: ProbeSlot, node: (PackageId, usize)) -> Result<(u64, u64), Error> {
-        if let Some(masks) = *self.media.anims.probe_slot(slot) {
-            return Ok(masks);
-        }
-        let loaded = self.loader.package(node.0);
-        let masks = match read_export(&loaded.package, &loaded.data, node.1)? {
-            Some(ScriptObject::State(state)) => (state.probe_mask, state.ignore_mask),
-            Some(ScriptObject::Class(class)) => (class.base.probe_mask, class.base.ignore_mask),
-            _ => (0, u64::MAX),
-        };
-        *self.media.anims.probe_slot(slot) = Some(masks);
-        Ok(masks)
     }
 
     pub(crate) fn ensure_instance(&mut self, actor: ObjectId) -> bool {

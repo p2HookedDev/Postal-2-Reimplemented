@@ -21,8 +21,7 @@ const RESULT: &str = "ReturnValue";
 fn counted_class(p: &mut PackageBuilder, parent: Option<i32>) -> (i32, i32) {
     let class = p.class(CLASS, parent);
     let cursor = p.int_property(class, CURSOR, 0);
-    let step = p.native_function(class, "AddAdd_Int", 165);
-    p.int_property(step, "A", CPF_PARM | CPF_OUT_PARM);
+    p.post_increment(class);
     (class, cursor)
 }
 

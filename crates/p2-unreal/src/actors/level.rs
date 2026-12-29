@@ -169,6 +169,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         self.store.set(level, classes::LevelInfo::Game, Value::Object(game));
         if self.store.read_or(level, classes::LevelInfo::bBegunPlay, false) {
+            self.restore_level_time(level);
             self.pending_load = Some(PendingLoad::Begun);
             return Ok(errors);
         }
@@ -303,21 +304,32 @@ impl<L: LoaderRef> Vm<L> {
         errors
     }
 
+    pub(crate) fn render_age(&self, actor: ObjectId) -> f64 {
+        self.world.time_seconds - f64::from(self.store.read_or(actor, classes::Actor::LastRenderTime, 0.0_f32))
+    }
+
+    pub(crate) fn level_seconds(&self) -> f32 {
+        self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0))
+    }
+
+    pub(crate) fn restore_level_time(&mut self, level: ObjectId) {
+        self.world.time_seconds = f64::from(self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0_f32));
+        self.world.time_seconds_always = f64::from(self.store.read_or(level, classes::LevelInfo::TimeSecondsAlways, 0.0_f32));
+    }
+
     pub(crate) fn advance_level_time(&mut self, real: f32) -> (f32, bool) {
         let mut delta = real;
         let mut paused = false;
         if let Some(level) = self.level {
             crate::natives::update_time(self, level);
-            let dilation = match self.store.get(level, classes::LevelInfo::TimeDilation) {
-                Some(Value::Float(dilation)) => dilation,
-                _ => 1.0,
-            };
-            delta = real * dilation;
+            delta = real * self.store.read_or(level, classes::LevelInfo::TimeDilation, 1.0);
             paused = self.store.read_or(level, classes::LevelInfo::Pauser, None).is_some();
             if !paused {
-                self.store.set(level, classes::LevelInfo::TimeSeconds, Value::Float(self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0) + delta));
+                self.world.time_seconds += f64::from(delta);
             }
-            self.store.set(level, classes::LevelInfo::TimeSecondsAlways, Value::Float(self.store.read_or(level, classes::LevelInfo::TimeSecondsAlways, 0.0) + delta));
+            self.world.time_seconds_always += f64::from(delta);
+            self.store.set(level, classes::LevelInfo::TimeSeconds, Value::Float(self.world.time_seconds as f32));
+            self.store.set(level, classes::LevelInfo::TimeSecondsAlways, Value::Float(self.world.time_seconds_always as f32));
             if let Some(Value::Str(url)) = self.store.get(level, classes::LevelInfo::NextURL)
                 && !url.is_empty()
             {

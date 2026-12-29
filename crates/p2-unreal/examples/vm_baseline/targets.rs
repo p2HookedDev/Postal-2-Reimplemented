@@ -51,7 +51,7 @@ pub(super) fn loader() -> Arc<Loader> {
         p.script(f, Script::new()
             .token(Token::Let).token(Token::InstanceVariable).object(aim).token(Token::FloatConst).int(0.95f32.to_bits() as i32)
             .token(Token::Let).token(Token::InstanceVariable).object(distance).token(Token::FloatConst).int((-1.0f32).to_bits() as i32)
-            .token(Token::Return).token(Token::Context).byte(0x60 + (PICK >> 8) as u8).byte(PICK as u8)
+            .token(Token::Return).token(Token::Context).native(PICK)
             .token(Token::InstanceVariable).object(aim).token(Token::InstanceVariable).object(second)
             .token(Token::VectorConst).int(1.0f32.to_bits() as i32).int(0).int(0)
             .token(Token::VectorConst).int(0).int(0).int(0).token(Token::EndFunctionParms)

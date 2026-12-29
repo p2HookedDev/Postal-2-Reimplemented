@@ -16,11 +16,6 @@ const ROWS: &str = "Rows";
 const AXES: &str = "Axes";
 const OUTPUT: u32 = CPF_PARM | CPF_OUT_PARM;
 
-fn post_increment(p: &mut PackageBuilder, class: i32) {
-    let step = p.native_function(class, "AddAdd_Int", 165);
-    p.int_property(step, "A", OUTPUT);
-}
-
 #[test]
 fn nested_script_destinations_capture_indices_once_in_argument_order() {
     let mut p = PackageBuilder::new(PACKAGE);
@@ -30,7 +25,7 @@ fn nested_script_destinations_capture_indices_once_in_argument_order() {
     let class = p.class(CLASS, None);
     let rows = p.array_property(class, ROWS, PropertyType::Struct(row), 0);
     let cursor = p.int_property(class, CURSOR, 0);
-    post_increment(&mut p, class);
+    p.post_increment(class);
     let pair = p.function(class, "Pair", 0);
     let a = p.int_property(pair, "A", OUTPUT | CPF_OPTIONAL_PARM);
     let b = p.int_property(pair, "B", OUTPUT | CPF_OPTIONAL_PARM);
@@ -135,7 +130,7 @@ fn compound_assignment_reads_the_destination_after_the_rhs() {
     let mut p = PackageBuilder::new(PACKAGE);
     let class = p.class(CLASS, None);
     let cursor = p.int_property(class, CURSOR, 0);
-    post_increment(&mut p, class);
+    p.post_increment(class);
     let add = p.native_function(class, "AddEqual_IntInt", 161);
     p.int_property(add, "A", OUTPUT);
     p.int_property(add, "B", CPF_PARM);
@@ -209,7 +204,7 @@ fn vector_natives_write_shared_static_elements_in_xyz_order() {
     let axes = p.property(class, AXES, PropertyType::Struct(vec), 0);
     p.array_dim(axes, 3);
     let cursor = p.int_property(class, CURSOR, 0);
-    post_increment(&mut p, class);
+    p.post_increment(class);
     let ordered = p.function(class, ORDERED, 0);
     let mut code = Script::new().byte(229).token(Token::RotationConst).int(0).int(0).int(0);
     for _ in 0..3 {

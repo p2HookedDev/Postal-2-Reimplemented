@@ -189,6 +189,7 @@ pub struct Class {
     pub package: PackageId,
     pub export: usize,
     pub super_class: Option<ClassId>,
+    probes: states::ProbeMasks,
     pub layout: Arc<StructLayout>,
     pub(crate) mem: memory::LayoutId,
     pub(crate) defaults: memory::Mem,
@@ -320,7 +321,6 @@ pub(crate) struct ScriptRuntime {
     pub(crate) in_singular: FxHashSet<ObjectId>,
     pub(crate) slot_lists: std::sync::Mutex<FxHashMap<(ClassId, &'static str), props::SlotList>>,
     pub(crate) states: states::States,
-    pub(crate) latent: states::Latent,
 }
 
 pub struct Vm<L> {
@@ -453,8 +453,7 @@ pub(crate) struct Lookups {
     pub(crate) class_tests: FxHashMap<ClassId, Vec<u8>>,
     pub(crate) functions: FxHashMap<(ClassId, u32, NameId), Option<Arc<interp::Function>>>,
     pub(crate) function_table: Vec<Arc<interp::Function>>,
-    pub(crate) state_keys: FxHashMap<(PackageId, usize), u32>,
-    pub(crate) super_states: FxHashMap<(PackageId, usize), Option<(PackageId, usize)>>,
+    pub(crate) states: FxHashMap<(PackageId, usize), states::StateInfo>,
     pub(crate) class_states: FxHashMap<(ClassId, NameId), Option<(PackageId, usize)>>,
     pub(crate) auto_states: FxHashMap<ClassId, Option<((PackageId, usize), NameId)>>,
     pub(crate) event_names: FxHashMap<String, (NameId, Option<u32>)>,

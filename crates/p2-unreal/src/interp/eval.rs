@@ -84,19 +84,12 @@ impl<L: LoaderRef> Vm<L> {
         let package = frame.function.package;
         let Value::Object(Some(object)) = value else { return Value::Object(None) };
         // The host viewport shares its script class with remote players, so its exception cannot enter the class cache.
-        if self.viewport() == Some(object) {
-            let target = self.cast_target(package, class);
-            if self.store.name(target).eq_ignore_ascii_case(crate::client::VIEWPORT) {
-                return Value::Object(Some(object));
-            }
-        }
-        let key = self.store.object(object).class.map(|of| (of, package, class, false));
+        let key = self.store.object(object).class.filter(|_| self.viewport() != Some(object)).map(|of| (of, package, class, false));
         if let Some(keeps) = key.and_then(|key| self.known_cast(frame, link, key)) {
             return Value::Object(keeps.then_some(object));
         }
         let target = self.cast_target(package, class);
-        let class_name = self.store.name(target);
-        let keeps = self.store.is_a(object, target) || self.stub_is_a(object, class_name);
+        let keeps = self.script_is_a(object, target);
         if let Some(key) = key {
             self.script.lookups.casts.insert(key, keeps);
         }

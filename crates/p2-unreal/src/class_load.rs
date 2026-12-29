@@ -113,6 +113,7 @@ impl<L: LoaderRef> Vm<L> {
             package,
             export,
             super_class,
+            probes: (&class.base).into(),
             layout,
             mem,
             defaults,

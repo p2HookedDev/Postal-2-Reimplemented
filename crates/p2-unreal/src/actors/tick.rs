@@ -29,7 +29,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             return if self.store.is_a(actor, Kind::SceneManager) { self.scene_tick(actor, delta) } else { self.emitter_tick(actor) };
         }
-        if self.still_rests(actor)? {
+        if self.still_rests(actor) {
             if self.store.read_or(actor, classes::Actor::LifeSpan, 0.0) != 0.0 {
                 let delta = self.owner_time(actor, delta);
                 self.age(actor, delta)?;
@@ -166,10 +166,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn pawn_sleeps_unseen(&self, pawn: ObjectId) -> bool {
-        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
         self.store.read_or(pawn, classes::Actor::bStasis, false)
             && matches!(self.store.physics_of(pawn), Some(EPhysics::None | EPhysics::Rotating))
-            && now - self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0) > STASIS_UNSEEN_SECONDS
+            && self.render_age(pawn) > STASIS_UNSEEN_SECONDS
+            && self.net_mode() == Some(crate::enums::ENetMode::Standalone)
     }
 
     fn owner_time(&self, actor: ObjectId, delta: f32) -> f32 {
@@ -189,56 +189,52 @@ impl<L: LoaderRef> Vm<L> {
         if real_time { delta / dilation } else { delta }
     }
 
-    fn still_rests(&mut self, actor: ObjectId) -> Result<bool, Error> {
+    fn still_rests(&mut self, actor: ObjectId) -> bool {
         let written = self.store.object(actor).written();
         if self.script.states.rested_at(actor).is_some_and(|at| written < at) {
-            return Ok(true);
+            return true;
         }
-        let rests = self.rests(actor)?;
+        let rests = self.rests(actor);
         self.script.states.set_rested(actor, rests.then_some(self.store.stamp));
-        Ok(rests)
+        rests
     }
 
-    fn rests(&mut self, actor: ObjectId) -> Result<bool, Error> {
+    fn rests(&self, actor: ObjectId) -> bool {
         if [Kind::Pawn, Kind::Controller, Kind::Mover, Kind::SceneManager, Kind::LineOfSightTrigger, Kind::SunCorona, Kind::InternetLink].into_iter().any(|kind| self.store.is_a(actor, kind))
             || self.has_animation(actor)
             || self.store.physics_of(actor) != Some(EPhysics::None)
             || self.store.read_or(actor, classes::Actor::TimerRate, 0.0) > 0.0
         {
-            return Ok(false);
+            return false;
         }
         if let Some(state) = self.script.states.of(actor)
-            && (state.code.is_some()
-                || state.sleep.is_some()
-                || state.finish_anim.is_some()
-                || state.finish_interpolation.is_some()
-                || state.latent_move.is_some())
+            && (state.code.is_some() || state.latent != crate::states::Latent::Idle)
         {
-            return Ok(false);
+            return false;
         }
         if self.store.rotator_of(actor, classes::Actor::RotationRate) != [0; 3].into()
             && !self.store.read_or(actor, classes::Actor::bInterpolating, false)
             && (self.store.read_or(actor, classes::Actor::bRotateToDesired, false) || self.store.read_or(actor, classes::Actor::bFixedRotationDir, false))
         {
-            return Ok(false);
+            return false;
         }
-        Ok(!self.is_probing(actor, EProbe::Tick as u32)?)
+        !self.is_probing(actor, EProbe::Tick as u32)
     }
 
     fn fps_pawn_tick(&mut self, pawn: ObjectId, delta: f32) -> Result<bool, Error> {
         if !self.store.is_a(pawn, Kind::FPSPawn) {
             return Ok(true);
         }
-        let now = self.level.map_or(0.0, |level| self.store.read_or(level, classes::LevelInfo::TimeSeconds, 0.0));
+        let now = self.world.time_seconds;
         let rendered = self.store.read_or(pawn, classes::Actor::LastRenderTime, 0.0);
         if let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None) {
             if self.store.read_or(controller, classes::Actor::bStasis, false) {
-                if !self.store.read_or(pawn, classes::FPSPawn::bSliderStasis, false) && rendered + delta >= now {
+                if !self.store.read_or(pawn, classes::FPSPawn::bSliderStasis, false) && f64::from(rendered + delta) >= now {
                     self.event(controller, crate::states::Event::ComeOutOfStasis, [Value::Bool(false)])?;
                 }
             } else {
                 let wait = self.store.read_or(pawn, classes::FPSPawn::TimeTillStasis, 0.0);
-                if self.store.read_or(pawn, classes::FPSPawn::bAllowStasis, false) && wait > 0.0 && now - rendered > wait && !self.store.read_or(controller, classes::FPSController::bPendingStasis, false) {
+                if self.store.read_or(pawn, classes::FPSPawn::bAllowStasis, false) && wait > 0.0 && f64::from(rendered + wait) < now && !self.store.read_or(controller, classes::FPSController::bPendingStasis, false) {
                     self.store.set(controller, classes::FPSController::bPendingStasis, Value::Bool(true));
                 }
             }
@@ -261,7 +257,7 @@ impl<L: LoaderRef> Vm<L> {
 
 const ACCELERATION_STEPS: f32 = 10.0;
 const ACCELERATION_STEP: f32 = 0.1;
-const STASIS_UNSEEN_SECONDS: f32 = 5.0;
+const STASIS_UNSEEN_SECONDS: f64 = 5.0;
 
 impl<L: LoaderRef> Vm<L> {
     fn mover_modes(&mut self, mover: ObjectId, delta: f32) -> Result<(), Error> {
@@ -313,6 +309,9 @@ fn quantized_acceleration(acceleration: Vector) -> Vector {
 fn timer_left(counter: f32, rate: f32) -> f32 {
     counter - (counter / rate).trunc() * rate
 }
+
+#[cfg(test)]
+mod stasis;
 
 #[cfg(test)]
 mod tests {

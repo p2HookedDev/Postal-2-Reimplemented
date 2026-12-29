@@ -218,11 +218,6 @@ impl<L: LoaderRef> Vm<L> {
         self.relocate(mover);
     }
 
-    pub(crate) fn finish_interpolation(&mut self, actor: ObjectId) {
-        self.script.latent.sleep = Some(0.0);
-        self.script.latent.interpolation = Some(actor);
-    }
-
     pub(crate) fn interpolation_finished(&self, actor: ObjectId) -> bool {
         !self.store.read_or(actor, classes::Actor::bInterpolating, false)
     }

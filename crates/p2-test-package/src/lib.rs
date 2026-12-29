@@ -32,6 +32,12 @@ impl Script {
         self.byte(token as u8)
     }
 
+    pub fn native(self, index: u16) -> Self {
+        let [high, low] = index.to_be_bytes();
+        assert!(high < token::FIRST_NATIVE - token::EXTENDED_NATIVE);
+        if high == 0 && low >= token::FIRST_NATIVE { self.byte(low) } else { self.byte(token::EXTENDED_NATIVE + high).byte(low) }
+    }
+
     pub fn ascii(self, text: &str) -> Self {
         assert!(text.is_ascii() && !text.contains('\0'));
         text.bytes().fold(self.token(Token::StringConst), Self::byte).byte(0)
@@ -39,6 +45,10 @@ impl Script {
 
     pub fn set_instance_int(self, field: i32, value: i32) -> Self {
         self.token(Token::Let).token(Token::InstanceVariable).object(field).token(Token::IntConst).int(value)
+    }
+
+    pub fn sleep(self, seconds: f32) -> Self {
+        self.native(256).token(Token::FloatConst).int(seconds.to_bits() as i32).token(Token::EndFunctionParms)
     }
 
     pub fn return_void(self) -> Self {
@@ -103,6 +113,7 @@ pub enum PropertyType {
     Name,
     Str,
     Object,
+    Class,
     ObjectOf(i32),
     Enum(i32),
     Struct(i32),
@@ -122,9 +133,9 @@ pub enum DefaultValue {
 enum Kind {
     Class { flags: u32, config: i32 },
     Function { flags: u32, native: u16 },
-    State,
+    State { flags: u32 },
     Struct,
-    Property { flags: u32, reference: Option<i32>, dim: i32 },
+    Property { flags: u32, references: [Option<i32>; 2], dim: i32 },
     Enum { names: Vec<usize> },
     Object,
 }
@@ -138,6 +149,7 @@ struct Declared {
     script: Script,
     defaults: Vec<(usize, Vec<u8>)>,
     probe_mask: u64,
+    ignored: u64,
     object_flags: u32,
     kind: Kind,
 }
@@ -204,7 +216,7 @@ impl PackageBuilder {
 
     pub fn delegate_property(&mut self, owner: i32, name: &str, signature: i32) -> i32 {
         let class = self.core_class(property_class_name(None));
-        self.declare(class, 0, owner, name, Kind::Property { flags: 0, reference: Some(signature), dim: 1 })
+        self.declare(class, 0, owner, name, Kind::Property { flags: 0, references: [Some(signature), None], dim: 1 })
     }
 
     pub fn property(&mut self, owner: i32, name: &str, ty: PropertyType, flags: u32) -> i32 {
@@ -216,12 +228,14 @@ impl PackageBuilder {
             PropertyType::Name => (TagKind::Name, None),
             PropertyType::Str => (TagKind::Str, None),
             PropertyType::Object => (TagKind::Object, Some(NONE)),
+            PropertyType::Class => (TagKind::Class, Some(NONE)),
             PropertyType::ObjectOf(class) => (TagKind::Object, Some(class)),
             PropertyType::Enum(enumeration) => (TagKind::Byte, Some(enumeration)),
             PropertyType::Struct(reference) => (TagKind::Struct, Some(reference)),
         };
         let class = self.core_class(property_class_name(Some(kind)));
-        self.declare(class, 0, owner, name, Kind::Property { flags, reference, dim: 1 })
+        let meta_class = (kind == TagKind::Class).then_some(NONE);
+        self.declare(class, 0, owner, name, Kind::Property { flags, references: [reference, meta_class], dim: 1 })
     }
 
     pub fn property_flags(&mut self, property: i32, flags: u32) {
@@ -259,6 +273,10 @@ impl PackageBuilder {
     pub fn struct_type(&mut self, name: &str) -> i32 {
         let class = self.core_class("Struct");
         self.declare(class, 0, 0, name, Kind::Struct)
+    }
+
+    pub fn ignore(&mut self, state: i32, bit: u32) {
+        self.exports[state as usize - 1].ignored |= 1 << bit;
     }
 
     pub fn probe(&mut self, class: i32, bit: u32) {
@@ -308,6 +326,12 @@ impl PackageBuilder {
         self.declare(class, parent, owner, name, Kind::Function { flags, native: 0 })
     }
 
+    pub fn post_increment(&mut self, owner: i32) {
+        use p2_script::flags::{CPF_OUT_PARM, CPF_PARM};
+        let step = self.native_function(owner, "AddAdd_Int", 165);
+        self.int_property(step, "A", CPF_PARM | CPF_OUT_PARM);
+    }
+
     pub fn native_function(&mut self, owner: i32, name: &str, index: u16) -> i32 {
         let class = self.core_class("Function");
         self.declare(class, NONE, owner, name, Kind::Function { flags: p2_script::flags::FUNC_NATIVE, native: index })
@@ -319,7 +343,12 @@ impl PackageBuilder {
 
     pub fn derived_state(&mut self, owner: i32, name: &str, parent: i32) -> i32 {
         let class = self.core_class("State");
-        self.declare(class, parent, owner, name, Kind::State)
+        self.declare(class, parent, owner, name, Kind::State { flags: 0 })
+    }
+
+    pub fn state_flags(&mut self, state: i32, flags: u32) {
+        let Kind::State { flags: own } = &mut self.exports[state as usize - 1].kind else { panic!("expected state") };
+        *own = flags;
     }
 
     pub fn script(&mut self, owner: i32, script: Script) {
@@ -377,7 +406,7 @@ impl PackageBuilder {
 
     fn declare(&mut self, class: i32, super_field: i32, outer: i32, name: &str, kind: Kind) -> i32 {
         let name = self.name(name);
-        self.exports.push(Declared { class, super_field, outer, name, children: Vec::new(), script: Script::new(), defaults: Vec::new(), probe_mask: 0, object_flags: RF_PUBLIC, kind });
+        self.exports.push(Declared { class, super_field, outer, name, children: Vec::new(), script: Script::new(), defaults: Vec::new(), probe_mask: 0, ignored: 0, object_flags: RF_PUBLIC, kind });
         let reference = self.exports.len() as i32;
         if outer != 0 {
             self.exports[outer as usize - 1].children.push(reference);
@@ -415,9 +444,9 @@ impl PackageBuilder {
 
     pub fn array_property(&mut self, owner: i32, name: &str, element: PropertyType, flags: u32) -> i32 {
         let class = self.core_class(property_class_name(Some(TagKind::Array)));
-        let array = self.declare(class, 0, owner, name, Kind::Property { flags, reference: Some(NONE), dim: 1 });
+        let array = self.declare(class, 0, owner, name, Kind::Property { flags, references: [None; 2], dim: 1 });
         let inner = self.property(array, name, element, 0);
-        self.exports[array as usize - 1].kind = Kind::Property { flags, reference: Some(inner), dim: 1 };
+        self.exports[array as usize - 1].kind = Kind::Property { flags, references: [Some(inner), None], dim: 1 };
         array
     }
 }
@@ -433,11 +462,11 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
     compact(out, export.super_field);
     compact(out, next);
     match export.kind {
-        Kind::Property { flags, reference, dim } => {
+        Kind::Property { flags, references, dim } => {
             out.extend(dim.to_le_bytes());
             out.extend(flags.to_le_bytes());
             compact(out, NONE);
-            if let Some(reference) = reference {
+            for reference in references.into_iter().flatten() {
                 compact(out, reference);
             }
         }
@@ -455,13 +484,13 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
             out.push(0);
             out.extend(flags.to_le_bytes());
         }
-        Kind::State => {
+        Kind::State { flags } => {
             write_struct(export, out);
-            write_state(export, out);
+            write_state(export, flags, out);
         }
         Kind::Class { flags, config } => {
             write_struct(export, out);
-            write_state(export, out);
+            write_state(export, 0, out);
             write_class(export, flags, config, out);
         }
     }
@@ -477,12 +506,12 @@ fn write_struct(export: &Declared, out: &mut Vec<u8>) {
     out.extend_from_slice(&export.script.bytes);
 }
 
-fn write_state(export: &Declared, out: &mut Vec<u8>) {
-    let ignore_mask = if export.probe_mask == 0 { 0 } else { u64::MAX };
+fn write_state(export: &Declared, flags: u32, out: &mut Vec<u8>) {
+    let ignore_mask = if export.probe_mask == 0 && export.ignored == 0 { 0 } else { !export.ignored };
     out.extend(export.probe_mask.to_le_bytes());
     out.extend(ignore_mask.to_le_bytes());
     out.extend(export.script.label_table.to_le_bytes());
-    out.extend(0_u32.to_le_bytes());
+    out.extend(flags.to_le_bytes());
 }
 
 fn write_class(export: &Declared, flags: u32, config: i32, out: &mut Vec<u8>) {

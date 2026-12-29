@@ -236,8 +236,7 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
         }
         group::Reflect::IsA => {
             let class = name_arg(args, 0);
-            Value::Bool(this.is_some_and(|this| vm.store.is_a(this, class)
-                || (vm.viewport() == Some(this) && vm.store.name(class).eq_ignore_ascii_case(crate::client::VIEWPORT))))
+            Value::Bool(this.is_some_and(|this| vm.script_is_a(this, class)))
         }
         group::Reflect::ClassIsChildOf => {
             let class = |vm: &mut Vm<L>, n: usize| match args.get(n) {
@@ -263,13 +262,15 @@ fn public_property_flags<L: LoaderRef>(vm: &Vm<L>, object: ObjectId, name: &str)
     public.then(|| vm.store.class(class).layout.properties[index].flags)
 }
 
-pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, this: Option<ObjectId>, args: &[Value]) -> Result<Option<Value>, Error> {
+pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, this: Option<ObjectId>, args: &[Value], initial_state: Option<NameId>) -> Result<Option<Value>, Error> {
     let value = match native {
         group::State::GotoState => {
             if let Some(this) = this {
-                let state = if matches!(args.first(), Some(Value::Map)) { vm.state_name(this) } else { name_arg(args, 0) };
-                if vm.has_state_frame(this) {
-                    vm.goto_state(this, state, name_arg(args, 1))?;
+                let start = initial_state.unwrap_or_else(|| vm.state_name(this));
+                let state = if matches!(args.first(), None | Some(Value::Map)) { start } else { name_arg(args, 0) };
+                let label = name_arg(args, 1);
+                if vm.has_state_frame(this) || state == start {
+                    vm.goto_state_from(this, start, state, label)?;
                 } else if state != NameId::NONE && state != vm.script.lookups.class_names.auto {
                     vm.log_missing_state(state);
                 }
@@ -287,12 +288,15 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
             None => false,
         }),
         group::State::Sleep => {
-            vm.script.latent.sleep = Some(float_arg(args, 0));
+            let seconds = float_arg(args, 0);
+            if let Some(this) = this {
+                vm.start_sleep(this, seconds);
+            }
             return Ok(None);
         }
         group::State::FinishInterpolation => {
             if let Some(this) = this {
-                vm.finish_interpolation(this);
+                vm.script.states.set_latent(this, crate::states::Latent::Interpolation(this));
             }
             return Ok(None);
         }
@@ -305,16 +309,13 @@ pub(super) fn state_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::State, t
             return Ok(None);
         }
         group::State::Disable | group::State::Enable => {
-            let (Some(this), Some(&Value::Name(probe))) = (this.filter(|&this| vm.has_state_frame(this)), args.first()) else { return Ok(None) };
-            let Some(bit) = crate::states::probe_bit(vm.store.name(probe)) else { return Ok(None) };
-            vm.script.states.stir(this);
-            let (disabled, mask) = (vm.script.states.probes_disabled(this), 1_u64 << bit);
-            let disabled = match native {
-                group::State::Disable => disabled | mask,
-                _ if vm.script.states.fresh.contains(&this) && vm.state_probes(this)? & mask == 0 => disabled,
-                _ => disabled & !mask,
+            let Some(this) = this else { return Ok(None) };
+            let probe = vm.store.name(name_arg(args, 0));
+            let Some(bit) = crate::states::probe_bit(probe).filter(|_| vm.has_state_frame(this)) else {
+                vm.diagnostics.log.push(format!("{native:?}: cannot change probe {probe}"));
+                return Ok(None);
             };
-            vm.script.states.set_probes_disabled(this, disabled);
+            vm.change_probe(this, bit, native == group::State::Enable);
             return Ok(None);
         }
         group::State::Initialize if this.is_some_and(|this| vm.store.is_a(this, Kind::Interaction)) => {
@@ -494,20 +495,20 @@ mod tests {
         let class = vm.find_class("Fixture", "Interaction").unwrap();
         let object = vm.new_object(class, None);
         let (open, touch, timer) = (vm.intern("Open"), vm.intern("Touch"), vm.intern("Timer"));
-        let call = |vm: &mut Vm<_>, native: group::State, args: &[Value]| state_native(vm, native, Some(object), args).unwrap();
+        let call = |vm: &mut Vm<_>, native: group::State, args: &[Value]| state_native(vm, native, Some(object), args, None).unwrap();
         call(&mut vm, group::State::GotoState, &[Value::Name(open), Value::Name(NameId::NONE)]);
         assert_eq!(vm.state_name(object), NameId::NONE);
         assert_eq!(call(&mut vm, group::State::GetStateName, &[]), Some(Value::Name(NameId::NONE)));
         call(&mut vm, group::State::Disable, &[Value::Name(touch)]);
         assert_eq!(vm.script.states.probes_disabled(object), 0);
-        assert!(vm.is_probing(object, 13).unwrap());
+        assert!(vm.is_probing(object, 13));
 
         call(&mut vm, group::State::Initialize, &[]);
         for name in [touch, timer] {
             call(&mut vm, group::State::Disable, &[Value::Name(name)]);
             call(&mut vm, group::State::Enable, &[Value::Name(name)]);
         }
-        assert_eq!([13, 8, 36].map(|bit| vm.is_probing(object, bit).unwrap()), [false, true, true]);
+        assert_eq!([13, 8, 36].map(|bit| vm.is_probing(object, bit)), [false, true, true]);
         call(&mut vm, group::State::GotoState, &[Value::Name(open), Value::Name(NameId::NONE)]);
         assert_eq!(call(&mut vm, group::State::GetStateName, &[]), Some(Value::Name(open)));
         call(&mut vm, group::State::Disable, &[Value::Name(touch)]);
@@ -619,6 +620,28 @@ mod tests {
     }
 
     #[test]
+    fn get_enum_checks_the_argument_type_before_reading_the_export() {
+        let mut package = PackageBuilder::new("Reflection");
+        for name in ["Mode", "Other"] {
+            package.enumeration(name, &["Idle", "Busy"]);
+        }
+        let mut vm = load(&[package], "enum-query");
+        let mode = vm.stub("Reflection.Mode", "Enum");
+        let other = vm.stub("Reflection.Other", "Object");
+        let busy = vm.intern("Busy");
+        for (object, index, expected) in [
+            (Some(mode), 1, busy),
+            (Some(mode), -1, NameId::NONE),
+            (Some(mode), 2, NameId::NONE),
+            (Some(other), 1, NameId::NONE),
+            (None, 0, NameId::NONE),
+        ] {
+            let result = vm.call_native("GetEnum", None, &mut [Value::Object(object), Value::Int(index)]).unwrap();
+            assert_eq!(result, Some(Value::Name(expected)));
+        }
+    }
+
+    #[test]
     fn class_is_child_of_compares_classes_not_names() {
         let packages = ["Alpha", "Beta"].map(|name| {
             let mut package = PackageBuilder::new(name);
@@ -633,6 +656,10 @@ mod tests {
         });
         let is_child = |vm: &mut Vm<_>, test: &Value, parent: &Value| reflect_native(vm, group::Reflect::ClassIsChildOf, None, &[test.clone(), parent.clone()]).unwrap();
         assert_eq!(is_child(&mut vm, &child, &base), Some(Value::Bool(true)));
-        assert_eq!(is_child(&mut vm, &child, &other), Some(Value::Bool(false)));
+        assert_eq!(is_child(&mut vm, &child, &child), Some(Value::Bool(true)));
+        let none = Value::Object(None);
+        for (test, parent) in [(&child, &other), (&none, &base), (&child, &none)] {
+            assert_eq!(is_child(&mut vm, test, parent), Some(Value::Bool(false)));
+        }
     }
 }

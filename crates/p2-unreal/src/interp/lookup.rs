@@ -141,6 +141,12 @@ impl<L: LoaderRef> Vm<L> {
         Ok(None)
     }
 
+    pub(crate) fn script_is_a(&self, object: ObjectId, target: NameId) -> bool {
+        self.store.is_a(object, target)
+            || self.stub_is_a(object, self.store.name(target))
+            || (self.viewport() == Some(object) && self.store.name(target).eq_ignore_ascii_case(crate::client::VIEWPORT))
+    }
+
     pub fn stub_is_a(&self, object: ObjectId, class_name: &str) -> bool {
         let object = self.store.object(object);
         if object.class.is_some() {

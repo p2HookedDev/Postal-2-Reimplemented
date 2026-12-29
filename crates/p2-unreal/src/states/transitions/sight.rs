@@ -4,7 +4,7 @@ use p2_math::Vector;
 use p2_package::Loader;
 use p2_test_package::{PropertyType as Ty, Script, token::Token};
 
-use super::{BEGIN, CONTROLLER, ENTER, EXIT, PACKAGE, PAWN, TRACE, handler, load, package, record};
+use super::{BEGIN, CONTROLLER, ENTER, EXIT, PACKAGE, PAWN, TRACE, handler, load, record, transition_package};
 use crate::classes::{Actor, Controller, Pawn};
 use crate::enums::ENetRole;
 use crate::{FunctionProfiling, NameId, ObjectId, Value, Vm};
@@ -18,12 +18,11 @@ const FREEZE: &str = "Freeze";
 const STEP: f32 = 0.03125;
 
 fn sight_fixture(tag: &str) -> (Vm<Arc<Loader>>, ObjectId, ObjectId, ObjectId) {
-    let (mut p, base, history) = package();
+    let (mut p, actor, history) = transition_package("Actor");
     let vector = p.struct_type("Vector");
     for axis in ["X", "Y", "Z"] {
         p.property(vector, axis, Ty::Float, 0);
     }
-    let actor = p.class("Actor", None);
     p.property(actor, "Location", Ty::Struct(vector), 0);
     let body = p.class(PAWN, Some(actor));
     p.property(body, "BaseEyeHeight", Ty::Float, 0);
@@ -34,7 +33,7 @@ fn sight_fixture(tag: &str) -> (Vm<Arc<Loader>>, ObjectId, ObjectId, ObjectId) {
     for field in ["CollisionRadius", "CollisionHeight"] {
         p.property(door, field, Ty::Float, 0);
     }
-    let bot = p.class(CONTROLLER, Some(base));
+    let bot = p.class(CONTROLLER, Some(actor));
     for field in [PAWN, "Enemy", "MonitoredPawn"] {
         p.property(bot, field, Ty::Object, 0);
     }
@@ -52,9 +51,8 @@ fn sight_fixture(tag: &str) -> (Vm<Arc<Loader>>, ObjectId, ObjectId, ObjectId) {
     let begin = p.name(BEGIN);
     let start = record(Script::new(), history, 1)
         .token(Token::LetBool).token(Token::InstanceVariable).object(stasis)
-        .token(Token::InstanceVariable).object(freeze).byte(0x61).byte(0)
-        .token(Token::FloatConst).int(1.0_f32.to_bits() as i32).token(Token::EndFunctionParms);
-    p.script(tracking, record(start, history, 9).token(Token::Stop).label_table(&[(begin, 0)]));
+        .token(Token::InstanceVariable).object(freeze);
+    p.script(tracking, record(start.sleep(1.0), history, 9).token(Token::Stop).label_table(&[(begin, 0)]));
     let lost = record(Script::new(), history, 2).token(Token::Let).token(Token::InstanceVariable).object(counter)
         .token(Token::FloatConst).int(0.5_f32.to_bits() as i32)
         .byte(113).token(Token::NameConst).object(search as i32).token(Token::EndFunctionParms);
@@ -100,13 +98,13 @@ fn sight_loss_redirects_before_monitoring_and_replaces_the_wait() {
             vm.tick_actor(owner, STEP).unwrap();
             let counter = |vm: &Vm<Arc<Loader>>| vm.store.get(owner, Controller::SightCounter);
             if role != ENetRole::Authority {
-                assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(17)), "{role:?}");
+                assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(7)), "{role:?}");
                 assert_eq!(counter(&vm), Some(Value::Float(-STEP)));
                 continue;
             }
             assert_eq!(vm.store.get(owner, TRACE), Some(Value::Int(12345)));
             assert_eq!(counter(&vm), Some(Value::Float(0.5 + 0.1 - STEP)));
-            assert!(vm.script.states.of(owner).unwrap().sleep.is_none());
+            assert_eq!(vm.script.states.of(owner).unwrap().latent, crate::states::Latent::Idle);
             assert!(vm.store.set(owner, Controller::MonitoredPawn, Value::Object(None)));
             assert!(vm.store.set(owner, Controller::SightCounter, Value::Float(-STEP)));
             vm.tick_actor(owner, STEP).unwrap();

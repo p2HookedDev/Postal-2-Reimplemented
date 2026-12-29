@@ -282,7 +282,6 @@ impl<L: LoaderRef> Vm<L> {
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
         self.world = crate::world::World::default();
         self.hash = crate::hash::CollisionHash::default();
-        self.script.latent = crate::states::Latent::default();
         self.host.commands.retain(|command| !matches!(command, HostCommand::Projector(_) | HostCommand::Particle(_)));
         self.host.input.forget_player();
         Ok(())

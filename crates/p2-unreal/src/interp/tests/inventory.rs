@@ -1,6 +1,7 @@
 use super::*;
 use crate::FunctionProfiling::{Off, On};
-use crate::classes::{Controller, InventorySpot, LevelInfo, NavigationPoint, Pawn, Pickup, ReachSpec};
+use crate::classes::{Actor, Controller, InventorySpot, LevelInfo, NavigationPoint, Pawn, Pickup, ReachSpec};
+use crate::enums::EProbe;
 use PropertyType as Ty;
 
 const LEVEL: &str = "LevelInfo";
@@ -8,6 +9,8 @@ const PAWN: &str = "Pawn";
 const NAV: &str = "NavigationPoint";
 const SPOT: &str = "InventorySpot";
 const PICKUP: &str = "Pickup";
+const SLEEPING: &str = "Sleeping";
+const TOUCHABLE: &str = "Touchable";
 const SPEC: &str = "ReachSpec";
 const CONTROLLER: &str = "Controller";
 const PACKAGE: &str = "Fixture";
@@ -50,6 +53,17 @@ fn inventory_package() -> PackageBuilder {
     let pickup = p.class(PICKUP, Some(actor));
     let marker = p.property(pickup, MARKER, Ty::Object, 0);
     p.property(pickup, "MaxDesireability", Ty::Float, 0);
+    p.property(pickup, Actor::LatentFloat.declared().name, Ty::Float, 0);
+    let sleep = p.native_function(pickup, "Sleep", 256);
+    p.property(sleep, "Seconds", Ty::Float, CPF_PARM);
+    let sleeping = p.state(pickup, SLEEPING);
+    let touchable = p.state(pickup, TOUCHABLE);
+    p.ignore(sleeping, EProbe::Touch as u32);
+    p.probe(touchable, EProbe::Touch as u32);
+    let begin = p.name("Begin");
+    for state in [sleeping, touchable] {
+        p.script(state, Script::new().sleep(5.125).token(Token::Stop).label_table(&[(begin, 0)]));
+    }
     let pawn = p.class(PAWN, Some(actor));
     p.property(pawn, "Anchor", Ty::Object, 0);
     p.property(pawn, "NextPathRadius", Ty::Float, 0);
@@ -162,6 +176,27 @@ fn setup(tag: &str) -> Search {
 }
 
 #[test]
+fn inventory_search_rates_a_sleeping_pickup_only_below_five_seconds_unless_it_probes_touch() {
+    let Search { mut vm, class, bot, spot, item, .. } = setup("inventory-respawn");
+    let search = vm.find_function(class, ENTRY).unwrap().unwrap();
+    assert!(vm.store.set(bot, COST, Int(100)));
+    for name in [SLEEPING, TOUCHABLE] {
+        let state = vm.intern(name);
+        vm.goto_state(item, state, NameId::NONE).unwrap();
+        for remaining in [5.125, 5.0, 4.875] {
+            vm.tick(item, 0.125).unwrap();
+            assert_eq!(vm.store.get(item, Actor::LatentFloat), Some(Float(remaining)));
+            assert!(vm.store.set(bot, WEIGHT, Float(0.0)));
+            assert!(vm.store.set(bot, ITEM, Object(None)));
+            let ready = name == TOUCHABLE || remaining < 5.0;
+            assert_eq!(vm.call(&search, Some(bot), class, []).unwrap(), Some(Object(ready.then_some(spot))));
+            assert_eq!(vm.store.get(bot, ITEM), Some(Object(ready.then_some(item))));
+            assert_eq!(vm.store.get(bot, WEIGHT), Some(Float(if ready { 0.5 } else { 0.0 })));
+        }
+    }
+}
+
+#[test]
 fn inventory_search_reads_cost_after_desireability_and_publishes_weight_before_special_handling() {
     let Search { mut vm, class, bot: this, pawn, spot, item, .. } = setup("inventory-callbacks");
     let f = vm.find_function(class, ENTRY).unwrap().unwrap();
@@ -195,7 +230,7 @@ fn changing_the_controlled_pawn_changes_the_next_path_callback_and_reach_test() 
     let [rated, handled] = [(); 2].map(|()| vm.new_object(pawn, None));
     let redirect = vm.new_object(nav, None);
     for object in [handled, redirect] {
-        assert!(vm.store.set(object, crate::classes::Actor::Location, vector(20000.0, 0.0, 0.0)));
+        assert!(vm.store.set(object, Actor::Location, vector(20000.0, 0.0, 0.0)));
     }
     assert!(vm.store.set(rated, Pawn::Anchor, Object(Some(start))));
     assert!(vm.store.set(handled, Pawn::Anchor, Object(Some(redirect))));

@@ -11,6 +11,7 @@ pub(crate) struct NativeOutputs<'a> {
     frame: Option<&'a mut Frame>,
     places: &'a [(usize, Place)],
     pub(crate) projection_player: Option<ObjectId>,
+    pub(crate) initial_state: Option<NameId>,
 }
 
 impl NativeOutputs<'_> {
@@ -128,6 +129,11 @@ impl<L: LoaderRef> Vm<L> {
             Some(id) if function.fast.is_some() || matches!(id.group(), NativeGroup::VectorOut(_)) => OutRead::AtInvocation,
             _ => OutRead::AtArgument,
         };
+        // Argument expressions can change the receiver's state before GotoState compares names.
+        let initial_state = match (function.native_id, context) {
+            (Some(Native::GotoState), Some(object)) => Some(self.state_name(object)),
+            _ => None,
+        };
         let mut projection_player = None;
         if count > 1 && matches!(function.native_id, Some(Native::WorldToScreen | Native::ScreenToWorld)) {
             values.push(args.value(self, frame, 0)?.unwrap_or(Value::Map));
@@ -167,7 +173,7 @@ impl<L: LoaderRef> Vm<L> {
                 if Some(id) != context || self.store.is_a(id, crate::Kind::PlayerController))),
             _ => false,
         };
-        let outputs = NativeOutputs { frame: live.then_some(frame), places: &outs, projection_player };
+        let outputs = NativeOutputs { frame: live.then_some(frame), places: &outs, projection_player, initial_state };
         let result = self.run(function, context, class, values, outputs);
         self.script_caller = outer;
         let (value, mut params) = result?;
@@ -210,7 +216,7 @@ impl<L: LoaderRef> Vm<L> {
             self.store.memory.write_field(&field, &mut locals, value);
         }
         let probing = match (function.probe, context) {
-            (Some(bit), Some(object)) => self.is_probing(object, bit)?,
+            (Some(bit), Some(object)) => self.is_probing(object, bit),
             _ => true,
         };
         let (value, locals) = if probing { self.run_locals(function, context, class, locals)? } else { (function.zero_return(), locals) };
