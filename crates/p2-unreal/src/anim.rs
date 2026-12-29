@@ -154,6 +154,13 @@ impl Instance {
         Self { mesh, kind, linked: Vec::new(), channels: Vec::new(), bone_scales: Vec::new(), bone_controls: Vec::new(), bone_directions: Vec::new(), rates: Vec::new(), notify_channel: 0, root_lock: None }
     }
 
+    fn select(&mut self, mesh: ObjectId, kind: MeshKind) -> &mut Self {
+        if self.mesh != mesh {
+            *self = Self::new(mesh, kind);
+        }
+        self
+    }
+
     fn slot(&self, channel: i32) -> Option<usize> {
         let slot = usize::try_from(channel).ok()?;
         (self.kind == MeshKind::Skeletal || slot == 0).then_some(slot)
@@ -272,11 +279,16 @@ impl<L: LoaderRef> Vm<L> {
     fn instance_mut(&mut self, actor: ObjectId) -> Option<&mut Instance> {
         let (mesh, kind) = self.animated_mesh_kept(actor)?;
         self.script.states.stir(actor);
-        let instance: &mut Instance = self.media.anims.instances.get_or_insert_with(actor, || Box::new(Instance::new(mesh, kind)));
-        if instance.mesh != mesh {
-            *instance = Instance::new(mesh, kind);
+        let instance = self.media.anims.instances.get_or_insert_with(actor, || Box::new(Instance::new(mesh, kind)));
+        Some(instance.select(mesh, kind))
+    }
+
+    fn cached_instance(&mut self, actor: ObjectId) -> Option<&mut Instance> {
+        if !self.has_animation(actor) {
+            return None;
         }
-        Some(instance)
+        let (mesh, kind) = self.animated_mesh(actor)?;
+        Some(self.media.anims.instances.get_mut(actor)?.select(mesh, kind))
     }
 
     pub(crate) fn apply_kept_mesh(&mut self, actor: ObjectId) {

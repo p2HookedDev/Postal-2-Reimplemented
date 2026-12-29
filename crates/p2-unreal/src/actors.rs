@@ -93,7 +93,7 @@ impl DynamicActors {
 
 impl<L: LoaderRef> Vm<L> {
     pub fn mark_rendered(&mut self, actor: ObjectId) -> Result<(), Error> {
-        let Some(level) = self.level else { return Ok(()) };
+        let Some(level) = self.store.read_or(actor, classes::Actor::Level, None).or(self.level) else { return Ok(()) };
         let time = self.store.get(level, classes::LevelInfo::TimeSeconds).unwrap_or(Value::Float(0.0));
         // Script, senses and stasis read this directly. It changes neither geometry nor rest eligibility.
         self.store.set_unstamped(actor, classes::Actor::LastRenderTime, time);

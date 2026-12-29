@@ -1,4 +1,4 @@
-use super::{Emitter, ParticleEmitter};
+use super::{Emitter, Owner, ParticleEmitter};
 use crate::Rng;
 use crate::math::Vector;
 use crate::props::{EmitterKind, EmitterProperties};
@@ -56,21 +56,30 @@ impl ParticleEmitter {
         let (Some(p), Some(track)) = (self.particles.get(index), self.sparks.tracks.get_mut(index)) else { return };
         *track = SparkTrack { time_between_segments, start_location: p.location, start_velocity: p.velocity };
     }
-}
 
-impl Emitter {
-    pub fn sparks_into(&self, index: usize, out: &mut Vec<SparkLine>) {
+    pub fn sparks_into(&self, owner: Owner, out: &mut Vec<SparkLine>) {
         out.clear();
-        let Some(e) = self.emitters.get(index).filter(|e| !e.props.disabled && e.props.kind == EmitterKind::Spark) else { return };
-        let world = e.to_world(self.owner);
-        let (segments, acceleration) = (e.sparks.segments, e.props.acceleration);
+        if self.props.disabled || self.props.kind != EmitterKind::Spark {
+            return;
+        }
+        let world = self.to_world(owner);
+        let (segments, acceleration) = (self.sparks.segments, self.props.acceleration);
         let step = 1.0 / segments as f32;
-        for (slot, p) in e.live() {
-            let Some(track) = e.sparks.tracks.get(slot) else { continue };
+        for (slot, p) in self.live() {
+            let Some(track) = self.sparks.tracks.get(slot) else { continue };
             out.extend((0..segments).map(|i| {
                 let [from, to] = track.segment(p.time, i, acceleration);
                 SparkLine { from: world(from), to: world(to), v: i as f32 * step, color: p.color }
             }));
+        }
+    }
+}
+
+impl Emitter {
+    pub fn sparks_into(&self, index: usize, out: &mut Vec<SparkLine>) {
+        match self.emitters.get(index) {
+            Some(e) => e.sparks_into(self.owner, out),
+            None => out.clear(),
         }
     }
 }

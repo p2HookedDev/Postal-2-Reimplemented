@@ -6,11 +6,15 @@ use crate::classes;
 
 pub(crate) const PLAYER_SHOW_FLAGS: u32 = 0x19a6_680c;
 pub(crate) const PLAYER_REND_MAP: i32 = 5;
+pub(crate) const SHOW_STATIC_MESHES: u32 = 0x4000;
+pub(crate) const SHOW_FLUID: u32 = 0x0800_0000;
+/// Either bit lets `CullDistance` and `CullTag` hide an actor.
+pub(crate) const SHOW_CULLED: u32 = 0x2800;
 
 const SHOW_WORDS: [(&str, u32); 14] = [
     ("actors", SHOW_ACTORS),
     ("actorinfo", 0x0200_0000),
-    ("staticmeshes", 0x4000),
+    ("staticmeshes", SHOW_STATIC_MESHES),
     ("terrain", SHOW_TERRAIN),
     ("fog", SHOW_FOG),
     ("sky", SHOW_SKY),
@@ -18,7 +22,7 @@ const SHOW_WORDS: [(&str, u32); 14] = [
     ("particles", SHOW_PARTICLES),
     ("bsp", 0x0100_0000),
     ("radii", 0x2),
-    ("fluid", 0x0800_0000),
+    ("fluid", SHOW_FLUID),
     ("projectors", 0x1000_0000),
     ("fallbackmaterials", 0x2000_0000),
     ("antiportals", 0x8000_0000),

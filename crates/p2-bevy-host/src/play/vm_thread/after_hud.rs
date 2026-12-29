@@ -72,20 +72,45 @@ impl Simulation {
                 self.hud.drawn.push(*actor);
             }
         }
-        self.actors.view_key.hud = std::hash::BuildHasher::hash_one(&rustc_hash::FxBuildHasher, &self.hud.drawn);
         for index in 0..self.hud.drawn.len() {
             self.read_pose(self.hud.drawn[index], frame);
         }
     }
 
     pub(super) fn canvas_draws(&mut self, samples: Vec<p2_unreal::CanvasActorSample>) -> CanvasDraws {
-        let mut counts = FxHashMap::default();
+        let mut roots = FxHashMap::default();
+        let mut children = FxHashMap::default();
+        for sample in samples.iter().filter(|sample| sample.parent.is_none()) {
+            *children.entry(sample.actor).or_insert(0) += 1;
+        }
+        let mut keys = Vec::with_capacity(samples.len());
+        let mut draws = CanvasDraws::default();
         self.hud.models.retain(|_, model| Arc::strong_count(model) > 1);
-        samples.into_iter().map(|sample| {
+        self.hud.sprite_textures.retain(|_, path| Arc::strong_count(path) > 1);
+        for sample in samples {
             let actor = sample.actor;
+            // Direct calls keep their command ordinals even when the actor also appears on a bone.
+            let counts = if sample.parent.is_some() { &mut children } else { &mut roots };
             let count = counts.entry(actor).or_insert(0);
             let key = (actor, *count);
             *count += 1;
+            keys.push(key);
+            let (root, location, rotation) = if let Some(parent) = &sample.parent {
+                let Some(&base) = keys.get(parent.index) else { continue };
+                let Some(draw) = draws.get_mut(&base) else { continue };
+                let attachment = BoneAttachment {
+                    base: base.0,
+                    bone: self.lower_name(parent.bone),
+                    bone_id: parent.bone,
+                    relative_location: parent.relative_location,
+                    relative_rotation: parent.relative_rotation,
+                };
+                draw.children.push(CanvasChild { key, scale: sample.scale, attachment });
+                (Some(draw.root.unwrap_or(base)), draw.place.location, draw.place.rotation)
+            } else {
+                (None, sample.location, sample.rotation)
+            };
+            let place = p2_render::lighting::actor_light::ActorPlace { location, rotation, glow: sample.glow };
             let model = sample.model.map(|look| {
                 let vm = &self.vm;
                 Arc::clone(self.hud.models.entry(look).or_insert_with_key(|look| Arc::new(CanvasMesh {
@@ -95,13 +120,17 @@ impl Simulation {
                     skins: look.skins.iter().map(|skin| skin.map(|skin| crate::actors::skin_material(vm, skin))).collect(),
                 })))
             });
-            if model.is_none() && self.hud.unmeshed.insert(actor) {
-                bevy::log::warn!("HUD actor {} ({actor:?}) had no mesh at draw time", self.vm.store.object(actor).path);
-            }
+            let effect = sample.effect.map(|effect| match effect {
+                p2_unreal::CanvasEffect::Sprite { texture, style } => {
+                    let path = self.hud.sprite_textures.entry(texture).or_insert_with(|| Arc::from(self.vm.store.object(texture).path.as_str()));
+                    CanvasEffect::Sprite { texture: Arc::clone(path), style }
+                }
+                p2_unreal::CanvasEffect::Particle { shown } => CanvasEffect::Particle { shown },
+            });
             let pose = sample.pose.map(|pose| Box::new(self.actor_pose(*pose)));
-            let place = p2_render::lighting::actor_light::ActorPlace { location: sample.location, rotation: sample.rotation, glow: sample.glow };
-            (key, CanvasDraw { place, model, pre_pivot: sample.pre_pivot, pose, ragdoll: sample.ragdoll })
-        }).collect()
+            draws.insert(key, CanvasDraw { root, children: Vec::new(), place, model, effect, pre_pivot: sample.pre_pivot, pose, ragdoll: sample.ragdoll });
+        }
+        draws
     }
 
     fn read_spawned(&mut self, frame: &mut VmFrame, new: &[ObjectId]) {

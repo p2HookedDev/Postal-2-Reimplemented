@@ -87,6 +87,10 @@ impl MeshPool {
         Self { sections, slots: Vec::new(), shown: 0, tints: (props.use_mesh_blend_mode && props.use_particle_color).then(Vec::new) }
     }
 
+    pub(super) fn unplaced(&self) -> Self {
+        Self { sections: self.sections.clone(), slots: Vec::new(), shown: 0, tints: self.tints.as_ref().map(|_| Vec::new()) }
+    }
+
     pub(super) fn slots(&self) -> impl Iterator<Item = Entity> {
         self.slots.iter().flatten().copied()
     }

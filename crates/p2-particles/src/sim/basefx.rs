@@ -1,4 +1,4 @@
-use super::Emitter;
+use super::{Emitter, Owner, ParticleEmitter};
 use crate::Rng;
 use crate::math::{Vector, vrand};
 use p2_math::Bounds;
@@ -86,11 +86,50 @@ pub(super) fn start_location(props: &EmitterProperties, rng: &mut Rng) -> Option
     }
 }
 
-pub(super) fn independent_origin(props: &EmitterProperties, owner: &super::Owner, time: f32) -> Vector {
+pub(super) fn independent_origin(props: &EmitterProperties, owner: &Owner, time: f32) -> Vector {
     match (props.kind, props.location_shape_extend) {
         (EmitterKind::SuperSprite, ShapeExtend::Line) => props.line_start,
         (EmitterKind::Strip, _) => owner.location,
         _ => owner.location + (owner.velocity * time),
+    }
+}
+
+impl ParticleEmitter {
+    pub fn bounds(&self, owner: Owner, reach: f32) -> Option<(Vector, Vector)> {
+        if self.props.disabled {
+            return None;
+        }
+        if reach == 2.0 && let Some(bounds) = self.sprite_bounds {
+            return Some((bounds.min, bounds.max));
+        }
+        let world = self.to_world(owner);
+        let (strip, beam) = (self.props.kind == EmitterKind::Strip, self.props.kind == EmitterKind::Beam);
+        let mut bounds = None;
+        for (slot, p) in self.particles[..self.active_particles].iter().enumerate().filter(|(_, p)| strip || p.active) {
+            let reach = reach * p.size[0].abs().max(p.size[1].abs()).max(p.size[2].abs());
+            if beam {
+                for point in self.beam_points.of_slot(slot) {
+                    grow(&mut bounds, world(point.location), reach);
+                }
+            } else {
+                grow(&mut bounds, world(p.location), reach);
+            }
+        }
+        bounds.map(|Bounds { min, max }| (min, max))
+    }
+
+    pub fn strip_into(&self, owner: Owner, out: &mut Vec<StripPoint>) {
+        out.clear();
+        if self.props.disabled || self.active_particles <= 1 {
+            return;
+        }
+        let to_world = self.to_world(owner);
+        let order = &self.strip_order;
+        out.extend(order.slots[..order.listed].iter().filter_map(|&slot| self.particles.get(slot)).map(|p| StripPoint {
+            location: to_world(p.location),
+            size: p.size[0],
+            color: p.color,
+        }));
     }
 }
 
@@ -118,36 +157,14 @@ impl Emitter {
     }
 
     pub fn strip_into(&self, index: usize, out: &mut Vec<StripPoint>) {
-        out.clear();
-        let Some(e) = self.emitters.get(index).filter(|e| !e.props.disabled && e.active_particles > 1) else { return };
-        let to_world = e.to_world(self.owner);
-        let order = &e.strip_order;
-        out.extend(order.slots[..order.listed].iter().filter_map(|&slot| e.particles.get(slot)).map(|p| StripPoint {
-            location: to_world(p.location),
-            size: p.size[0],
-            color: p.color,
-        }));
+        match self.emitters.get(index) {
+            Some(e) => e.strip_into(self.owner, out),
+            None => out.clear(),
+        }
     }
 
     pub fn bounds(&self, index: usize, reach: f32) -> Option<(Vector, Vector)> {
-        let e = self.emitters.get(index).filter(|e| !e.props.disabled)?;
-        if reach == 2.0 && let Some(bounds) = e.sprite_bounds {
-            return Some((bounds.min, bounds.max));
-        }
-        let world = e.to_world(self.owner);
-        let (strip, beam) = (e.props.kind == EmitterKind::Strip, e.props.kind == EmitterKind::Beam);
-        let mut bounds = None;
-        for (slot, p) in e.particles[..e.active_particles].iter().enumerate().filter(|(_, p)| strip || p.active) {
-            let reach = reach * p.size[0].abs().max(p.size[1].abs()).max(p.size[2].abs());
-            if beam {
-                for point in e.beam_points.of_slot(slot) {
-                    grow(&mut bounds, world(point.location), reach);
-                }
-            } else {
-                grow(&mut bounds, world(p.location), reach);
-            }
-        }
-        bounds.map(|Bounds { min, max }| (min, max))
+        self.emitters.get(index)?.bounds(self.owner, reach)
     }
 }
 

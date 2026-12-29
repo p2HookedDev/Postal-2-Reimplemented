@@ -18,8 +18,9 @@ impl BoneFrame {
         Self { location: frame.w_axis.truncate().to_array().into(), axes: axes.map(Vector::from) }
     }
 
-    pub(crate) fn matrix(self) -> Mat4 {
-        axes_matrix(self.axes, Vec3::from_array(self.location.into()))
+    pub(crate) fn placement(self) -> (Vector, Rotator) {
+        let [x, y, z] = self.axes;
+        (self.location, p2_unreal::orthogonal_rotation(x, y, z))
     }
 }
 
@@ -80,19 +81,14 @@ impl Places {
 
     pub(in crate::play) fn shown(&self, actor: ObjectId, now: &ActorSnapshot, glide: Glide) -> Option<(Vector, Rotator)> {
         if now.attachment.is_some() {
-            return self.on_bone(actor);
+            return self.bone_frame(actor).map(BoneFrame::placement);
         }
         let to = (now.location, now.rotation);
         Some(self.gliding.get(&actor).map_or(to, |&[from, mid]| glide.pick(from, mid, to, glided)))
     }
 
     pub(in crate::play) fn newest(&self, actor: ObjectId, now: &ActorSnapshot) -> Option<(Vector, Rotator)> {
-        if now.attachment.is_some() { self.on_bone(actor) } else { Some((now.location, now.rotation)) }
-    }
-
-    fn on_bone(&self, actor: ObjectId) -> Option<(Vector, Rotator)> {
-        let (_, _, BoneFrame { location, axes: [x, y, z] }) = *self.on_bones.get(&actor)?;
-        Some((location, p2_unreal::orthogonal_rotation(x, y, z)))
+        if now.attachment.is_some() { self.bone_frame(actor).map(BoneFrame::placement) } else { Some((now.location, now.rotation)) }
     }
 
     pub(crate) fn bone_frame(&self, actor: ObjectId) -> Option<BoneFrame> {

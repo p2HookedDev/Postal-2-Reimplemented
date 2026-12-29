@@ -15,6 +15,7 @@ pub const OCCLUSION_MARGIN: f32 = 8.0;
 #[derive(Resource, Default)]
 pub struct DrawnParticles {
     pub actors: Vec<DrawnActor>,
+    pub repeats: Vec<DrawnRepeat>,
     pub born: Vec<EmitterLook>,
     pub born_meshes: Vec<MeshEmitterLook>,
     pub blasts: Vec<Blast>,
@@ -82,9 +83,15 @@ pub struct DrawnActor {
     pub puddle_seed: Option<u32>,
     pub liquid: Option<Liquid>,
     pub place: Option<Vector>,
+    pub eye: Option<Vec3>,
     pub tag: p2_handoff::NameId,
     pub mesh_reach: Option<(Vec3, Vec3)>,
     pub emitters: Vec<DrawnEmitter>,
+}
+
+pub struct DrawnRepeat {
+    pub source: Entity,
+    pub shown: DrawnActor,
 }
 
 impl Default for DrawnActor {
@@ -98,6 +105,7 @@ impl Default for DrawnActor {
             puddle_seed: None,
             liquid: None,
             place: None,
+            eye: None,
             tag: p2_handoff::NameId::NONE,
             mesh_reach: None,
             emitters: Vec::new(),
@@ -151,6 +159,8 @@ fn nearest_discs(mut discs: Vec<Vec4>, eye: Vec3, cap: usize) -> Vec<Vec4> {
 
 impl DrawnParticles {
     pub fn leave_level(&mut self) {
+        self.actors.clear();
+        self.repeats.clear();
         self.born.clear();
         self.born_meshes.clear();
         self.blasts.clear();

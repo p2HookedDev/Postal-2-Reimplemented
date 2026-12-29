@@ -1,18 +1,21 @@
 use crate::map::*;
 use crate::map::spawned::{ModelKey, SpawnModel, static_actor_sections, static_model_key};
 use crate::animation::CanvasPose;
-use crate::play::CanvasDraw;
-use bevy::ecs::change_detection::DetectChangesMut;
+use crate::play::{BoneFrame, CanvasDraw, CanvasEffect, DrawKey};
+use bevy::ecs::change_detection::{DetectChanges, DetectChangesMut};
 use std::task::Poll;
 use bevy::camera::visibility::RenderLayers;
-use bevy::ecs::prelude::Component;
+use bevy::ecs::prelude::{Component, Local};
 use bevy::mesh::Mesh3d;
 use bevy::mesh::skinning::SkinnedMesh;
-use bevy::pbr::wireframe::Wireframe;
-use p2_bevy_assets::AXIS_SWAP;
+use bevy::pbr::wireframe::{Mesh3dWireframe, Wireframe, WireframeConfig, WireframeMaterial};
+use p2_math::{Rotator, Vector};
 use p2_render::hud::world_lines::{WorldLine, WorldLines};
+use p2_render::world::components::OverlayLook;
 use p2_render::world::frame_facts::HudView;
 use p2_render::world::view::{PortalView, PortalViews};
+
+pub(super) mod sprites;
 
 /// Bevy's wireframe always draws over the mesh's fill, so a wireframe call hides the section and shows this copy.
 #[derive(Component)]
@@ -44,32 +47,52 @@ fn canvas_draws<'a>(items: &'a [CanvasItem], plans: &mut Vec<p2_unreal::SlotPlan
     draws
 }
 
-fn show_wire_copies(calls: &[Draw<'_>], t: &mut HudParams) {
-    for (entity, follow, drawn, mesh, skin, layers, copy) in &t.wired {
-        let Some(&(_, _, slot, &CanvasItem::Actor { wireframe, .. })) = calls.iter().find(|&&(a, n, ..)| a == follow.actor && n == drawn.0) else { continue };
+pub(in crate::map) fn show_wire_copies(
+    hud: Res<Hud>,
+    wired: Query<(Entity, &FollowActor, &CanvasDrawn, &Mesh3d, Option<&SkinnedMesh>, &RenderLayers, Option<&WireCopy>)>,
+    wire_copies: Query<(&Visibility, &OverlaySlot), With<WireOnly>>,
+    config: Option<Res<WireframeConfig>>,
+    mut materials: Option<ResMut<Assets<WireframeMaterial>>>,
+    mut shared: Local<Option<Mesh3dWireframe>>,
+    mut commands: Commands,
+) {
+    if config.as_ref().is_some_and(|config| config.is_changed()) {
+        *shared = None;
+    }
+    for (entity, follow, drawn, mesh, skin, layers, copy) in &wired {
+        let Some(&ModelDraw { slot, wireframe, .. }) = hud.placed.get(&(follow.actor, drawn.0)) else { continue };
         let shown = OverlaySlot(Some(slot));
         let Some(&WireCopy(wire)) = copy else {
             if wireframe {
-                let mut spawned = t.commands.spawn((mesh.clone(), Transform::IDENTITY, Visibility::Inherited, Wireframe, WireOnly, shown, ChildOf(entity)));
+                let mut spawned = commands.spawn((mesh.clone(), Transform::IDENTITY, Visibility::Inherited, Wireframe, WireOnly, shown, ChildOf(entity)));
+                if let (Some(config), Some(materials)) = (config.as_deref(), materials.as_deref_mut()) {
+                    let handle = shared.get_or_insert_with(|| Mesh3dWireframe(materials.add(WireframeMaterial {
+                        color: config.default_color,
+                        line_width: config.default_line_width,
+                        topology: config.default_topology,
+                        xray_mode: config.xray_mode,
+                    })));
+                    spawned.insert(handle.clone());
+                }
                 if let Some(skin) = skin {
                     spawned.insert(skin.clone());
                 }
                 let wire = spawned.id();
-                t.commands.entity(entity).try_insert((WireCopy(wire), RenderLayers::none()));
+                commands.entity(entity).try_insert((WireCopy(wire), RenderLayers::none()));
             }
             continue;
         };
-        let Ok((&visibility, &at)) = t.wire_copies.get(wire) else { continue };
+        let Ok((&visibility, &at)) = wire_copies.get(wire) else { continue };
         let (copy, fill) = wire_changes(wireframe, (visibility, at), *layers == RenderLayers::none(), shown);
         if let Some(visibility) = copy {
-            t.commands.entity(wire).try_insert((visibility, shown));
+            commands.entity(wire).try_insert((visibility, shown));
         }
         match fill {
             Some(Fill::Hide) => {
-                t.commands.entity(entity).try_insert(RenderLayers::none());
+                commands.entity(entity).try_insert(RenderLayers::none());
             }
             Some(Fill::Show) => {
-                t.commands.entity(entity).try_insert(shown);
+                commands.entity(entity).try_insert(shown);
             }
             None => {}
         }
@@ -94,15 +117,11 @@ pub(in crate::map) struct HudParams<'w, 's> {
     play: ResMut<'w, Play>,
     settings: Option<Res<'w, p2_host::settings::Settings>>,
     hud_view: ResMut<'w, HudView>,
+    overlay_look: Res<'w, OverlayLook>,
+    views: Query<'w, 's, &'static SceneView>,
     portals: Option<ResMut<'w, PortalViews>>,
     world_lines: Option<ResMut<'w, WorldLines>>,
     canvas: CanvasModels<'w, 's>,
-    wired: Query<
-        'w,
-        's,
-        (Entity, &'static FollowActor, &'static CanvasDrawn, &'static Mesh3d, Option<&'static SkinnedMesh>, &'static RenderLayers, Option<&'static WireCopy>),
-    >,
-    wire_copies: Query<'w, 's, (&'static Visibility, &'static OverlaySlot), (With<WireOnly>, Without<FollowActor>)>,
     pub(in crate::map) commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
 }
@@ -127,12 +146,81 @@ fn seen_from_call(view: Option<Mat4>, placed: Transform) -> Transform {
     view.map_or(placed, |view| Transform::from_matrix(view * placed.to_matrix()))
 }
 
-fn attachment_move(tick: Mat4, drawn: Mat4, view: Option<Mat4>) -> Option<Mat4> {
-    if tick.determinant() == 0.0 || drawn.determinant() == 0.0 {
-        return None;
+#[derive(Clone, Copy)]
+enum DrawPlace {
+    Actor(Vector, Rotator),
+    Bone(Mat4),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ModelDraw {
+    key: DrawKey,
+    slot: usize,
+    wireframe: bool,
+    scale: Vector,
+    view: Option<Mat4>,
+    place: DrawPlace,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::map) struct CanvasEmitter {
+    pub slot: usize,
+    pub place: (Vector, Rotator),
+    pub view: Option<Mat4>,
+    pub shown: Option<bool>,
+}
+
+impl Hud {
+    pub(in crate::map) fn canvas_emitters(&self, actor: ObjectId) -> &[CanvasEmitter] {
+        self.emitters.get(&actor).map_or(&[][..], Vec::as_slice)
     }
-    let drawn = view.map_or(drawn, |view| AXIS_SWAP * view * AXIS_SWAP * drawn);
-    Some(drawn * tick.inverse())
+}
+
+impl ModelDraw {
+    fn placement(self) -> (Vector, Rotator) {
+        match self.place {
+            DrawPlace::Actor(location, rotation) => (location, rotation),
+            DrawPlace::Bone(frame) => BoneFrame::of(frame).placement(),
+        }
+    }
+
+    fn emitter(self, shown: Option<bool>) -> CanvasEmitter {
+        CanvasEmitter { slot: self.slot, place: self.placement(), view: self.view, shown }
+    }
+
+    fn center(self) -> Vec3 {
+        let center = Vec3::from(to_bevy(self.placement().0));
+        self.view.map_or(center, |view| view.transform_point3(center))
+    }
+
+    fn frame(self) -> Mat4 {
+        match self.place {
+            DrawPlace::Actor(location, rotation) => Mat4::from_translation(Vec3::from_array(location.into())) * rotator_matrix(rotation),
+            DrawPlace::Bone(frame) => frame,
+        }
+    }
+
+    fn transform(self, follow: &FollowActor) -> Transform {
+        let follow = FollowActor { scale: self.scale, ..*follow };
+        let placed = match self.place {
+            DrawPlace::Actor(location, rotation) => follow.transform(location, rotation),
+            DrawPlace::Bone(frame) => crate::animation::attached_transform(&follow, frame),
+        };
+        seen_from_call(self.view, placed)
+    }
+
+    fn add_children(self, shown: &CanvasActor, draw: &CanvasDraw, pending: &mut Vec<Self>) {
+        if draw.children.is_empty() {
+            return;
+        }
+        let Some(pose) = shown.pose.as_ref() else { return };
+        let Some(body) = pose.body(self.frame(), self.scale, draw.pre_pivot) else { return };
+        for child in draw.children.iter().rev() {
+            if let Some(frame) = pose.child_frame(body, &child.attachment) {
+                pending.push(Self { key: child.key, place: DrawPlace::Bone(frame), scale: child.scale, ..self });
+            }
+        }
+    }
 }
 
 pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t: HudParams) {
@@ -168,8 +256,9 @@ pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t:
 }
 
 impl CanvasActor {
-    fn matches(&self, draw: &CanvasDraw, scale: p2_math::Vector) -> bool {
-        draw.model.as_ref().is_some_and(|model| Arc::ptr_eq(model, &self.model) || model == &self.model)
+    fn matches(&self, draw: &CanvasDraw, scale: Vector) -> bool {
+        self.root == draw.root
+            && draw.model.as_ref().is_some_and(|model| Arc::ptr_eq(model, &self.model) || model == &self.model)
             && self.pre_pivot == draw.pre_pivot
             && (!self.model.static_mesh || self.mirrored == crate::actors::mirrored_scale(scale))
     }
@@ -203,31 +292,32 @@ impl Session {
             }
             keep
         });
-        let call_of = |actor: ObjectId, call: usize| calls.iter().find(|&&(a, n, ..)| a == actor && n == call);
+        let mut placed = std::mem::take(&mut t.hud.placed);
+        placed.clear();
+        t.hud.emitters.clear();
+        let mut pending = Vec::new();
         for &(actor, call, slot, item) in calls {
-            let CanvasItem::Actor { scale, .. } = *item else { continue };
-            let existing = t.hud.canvas_actors.iter().position(|shown| shown.actor == actor && shown.call == call);
-            if let Some(at) = existing
-                && let Some(world) = t.play.world()
-                && let Some(draw) = world.canvas_draw((actor, call))
-                && t.hud.canvas_actors[at].matches(draw, scale)
-            {
-                let shown = &mut t.hud.canvas_actors[at];
-                if let Some(pose) = &mut shown.pose {
-                    pose.sample(&world.shown, (actor, call), draw);
+            let CanvasItem::Actor { location, rotation, scale, wireframe, .. } = *item else { continue };
+            let view = seen_from_view(t.play.world(), item, &t.hud.motion);
+            pending.push(ModelDraw { key: (actor, call), slot, wireframe, scale, view, place: DrawPlace::Actor(location, rotation) });
+            while let Some(call) = pending.pop() {
+                placed.insert(call.key, call);
+                let effect = t.play.world().and_then(|world| world.canvas_draw(call.key)?.effect.as_ref());
+                match effect {
+                    Some(&CanvasEffect::Particle { shown }) => t.hud.emitters.entry(call.key.0).or_default().push(call.emitter(shown)),
+                    Some(CanvasEffect::Sprite { .. }) => self.show_canvas_sprite(call, t),
+                    None => {}
                 }
-                if let Some(vertex) = &mut shown.vertex {
-                    vertex.show(&mut t.assets.meshes, Some(draw.pose.as_deref()));
+                if let Some(index) = self.prepare_canvas_actor(call, t)
+                    && let Some(draw) = t.play.world().and_then(|world| world.canvas_draw(call.key))
+                {
+                    call.add_children(&t.hud.canvas_actors[index], draw, &mut pending);
                 }
-                continue;
-            }
-            let result = self.spawn_canvas_actor((actor, call, slot, item), t);
-            if let Some(old) = replace_canvas_call(&mut t.hud.canvas_actors, existing, result) {
-                t.commands.entity(old).despawn();
             }
         }
+        sprites::retire_undrawn(t);
         for CanvasActor { actor, call, entity, slot, .. } in &mut t.hud.canvas_actors {
-            let now = call_of(*actor, *call).map(|&(_, _, slot, _)| slot);
+            let now = placed.get(&(*actor, *call)).map(|draw| draw.slot);
             if *slot == now {
                 continue;
             }
@@ -247,9 +337,9 @@ impl Session {
             *slot = now;
         }
         for (follow, drawn, mut transform, skin, lighting) in &mut t.canvas.canvas_models {
-            let Some(&(_, _, _, item @ &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, drawn.0) else { continue };
-            let placed = seen_from_call(seen_from_view(t.play.world(), item, &t.hud.motion), FollowActor { scale, ..*follow }.transform(location, rotation));
-            transform.set_if_neq(placed);
+            let Some(call) = placed.get(&(follow.actor, drawn.0)) else { continue };
+            transform.set_if_neq(call.transform(follow));
+            let scale = call.scale;
             if let Some((mut lit, mut cache)) = lighting
                 && let p2_render::lighting::actor_light::Shading::Vertices { scale: previous, .. } = &lit.shading
                 && *previous != scale
@@ -267,52 +357,35 @@ impl Session {
                 }
             }
         }
-        show_wire_copies(calls, t);
-        let Some(world) = t.play.world() else { return };
-        let moves: FxHashMap<ObjectId, Mat4> = t.canvas.canvas_models.iter()
-            .filter(|(_, drawn, ..)| drawn.0 == 0)
-            .filter_map(|(follow, ..)| {
-                let Some(&(_, _, _, item @ &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, 0) else { return None };
-                let (stands, turned) = world.tick_place(follow.actor)?;
-                let left = follow.mesh_matrix(stands, turned)?;
-                let drawn = FollowActor { scale, ..*follow }.mesh_matrix(location, rotation)?;
-                let view = seen_from_view(Some(world), item, &t.hud.motion);
-                Some((follow.actor, attachment_move(left, drawn, view)?))
-            })
-            .collect();
-        for (entity, follow, mut transform, mut shown, at) in &mut t.canvas.attached {
-            let on_overlay = at.is_some_and(|at| at.0.is_some());
-            if !on_overlay && !world.attached(follow.actor) {
-                continue;
-            }
-            let Some(actor) = world.actor(follow.actor) else { continue };
-            let base = actor.attachment.as_ref().and_then(|attachment| t.hud.canvas_actors.iter().find(|drawn| drawn.actor == attachment.base && drawn.call == 0));
-            let Some(base) = base else {
-                if on_overlay {
-                    t.commands.entity(entity).try_insert(OverlaySlot(None));
-                }
-                continue;
-            };
-            let visibility = if base.slot.is_none() || actor.hidden() { Visibility::Hidden } else { Visibility::Inherited };
-            if *shown != visibility {
-                *shown = visibility;
-            }
-            let Some(slot) = base.slot else { continue };
-            let wanted = OverlaySlot(Some(slot));
-            if at != Some(&wanted) {
-                t.commands.entity(entity).try_insert(wanted);
-            }
-            if let (Some(&moved), Some(frame)) = (moves.get(&base.actor), world.shown.places.bone_frame(follow.actor)) {
-                let placed = crate::animation::attached_transform(follow, moved * frame.matrix());
-                if *transform != placed {
-                    *transform = placed;
-                }
-            }
-        }
+        t.hud.placed = placed;
     }
 
-    fn spawn_canvas_actor(&mut self, (actor, call, slot, item): Draw<'_>, t: &mut HudParams) -> Poll<Option<CanvasActor>> {
-        let CanvasItem::Actor { location, rotation, scale, .. } = *item else { return Poll::Ready(None) };
+    fn prepare_canvas_actor(&mut self, call: ModelDraw, t: &mut HudParams) -> Option<usize> {
+        let existing = t.hud.canvas_actors.iter().position(|shown| (shown.actor, shown.call) == call.key);
+        if let Some(at) = existing
+            && let Some(world) = t.play.world()
+            && let Some(draw) = world.canvas_draw(call.key)
+            && t.hud.canvas_actors[at].matches(draw, call.scale)
+        {
+            let shown = &mut t.hud.canvas_actors[at];
+            if let Some(pose) = &mut shown.pose {
+                pose.sample(&world.shown, call.key, draw);
+            }
+            if let Some(vertex) = &mut shown.vertex {
+                vertex.show(&mut t.assets.meshes, Some(draw.pose.as_deref()));
+            }
+            return Some(at);
+        }
+        let result = self.spawn_canvas_actor(call, t);
+        let ready = matches!(result, Poll::Ready(Some(_)));
+        if let Some(old) = replace_canvas_call(&mut t.hud.canvas_actors, existing, result) {
+            t.commands.entity(old).despawn();
+        }
+        ready.then(|| t.hud.canvas_actors.len() - 1)
+    }
+
+    fn spawn_canvas_actor(&mut self, placement: ModelDraw, t: &mut HudParams) -> Poll<Option<CanvasActor>> {
+        let ModelDraw { key: (actor, call), scale, slot, .. } = placement;
         let Some(world) = t.play.world() else { return Poll::Ready(None) };
         let Some(draw) = world.canvas_draw((actor, call)) else { return Poll::Ready(None) };
         let Some(model) = draw.model.as_ref() else { return Poll::Ready(None) };
@@ -360,12 +433,12 @@ impl Session {
                 return Poll::Ready(None);
             }
         };
-        let placed = seen_from_call(seen_from_view(Some(world), item, &t.hud.motion), follow.transform(location, rotation));
+        let placed = placement.transform(&follow);
         let entity = t.commands.spawn((MapScoped, Transform::from_translation(world.origin()), Visibility::default())).id();
-        let light = p2_render::lighting::actor_light::ActorFrame { place: Some(draw.place), base: None };
+        let light = draw.light_frame();
         spawn_actor_sections(&mut t.commands, entity, sections, placed, (actor, follow), (&mut t.assets.actor_materials, look), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call), light));
         Poll::Ready(Some(CanvasActor {
-            actor, call, entity, slot: Some(slot), model: Arc::clone(model), pose, vertex, pre_pivot: follow.pre_pivot, mirrored: crate::actors::mirrored_scale(scale),
+            actor, call, entity, root: draw.root, slot: Some(slot), model: Arc::clone(model), pose, vertex, pre_pivot: follow.pre_pivot, mirrored: crate::actors::mirrored_scale(scale),
         }))
     }
 }

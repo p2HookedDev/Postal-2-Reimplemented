@@ -10,6 +10,7 @@ use crate::classes::{Actor, Pawn};
 use crate::{NameId, ObjectId, Vm};
 
 mod bounds;
+mod canvas;
 mod motion;
 
 pub(crate) const PACKAGE: &str = "PoseProbe";

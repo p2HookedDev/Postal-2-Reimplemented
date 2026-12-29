@@ -414,6 +414,35 @@ fn rust_structs_match_the_shader_structs() {
 }
 
 #[test]
+fn canvas_attachments_use_the_light_bounds_of_the_matching_draw_in_both_modes() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::world::components::FIRST_OVERLAY_LAYER;
+    use p2_host::settings::MODERN_GRAPHICS;
+
+    for modern in ["False", "True"] {
+        let mut world = light_world(vec![[0.25; 3]; 3]);
+        world.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { modern.to_owned() } else { String::new() }));
+        let [base, part] = [1, 2].map(ObjectId::from_index);
+        let layer = RenderLayers::layer(FIRST_OVERLAY_LAYER);
+        let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: Rotator::ZERO, glow: 10 };
+        let parts = [(0, 4.0), (1, 9.0)].map(|(call, radius)| {
+            let body = ActorLit::new(base, 4, radius, Shading::Tint);
+            world.spawn((body, ActorFrame { place: Some(place), base: None }, Mesh3d::default(), CanvasDrawn(call), layer.clone()));
+            let lit = ActorLit::static_mesh(part, Arc::new(StaticMesh::default()), [1.0; 3].into(), Vector::ZERO);
+            let frame = ActorFrame { place: Some(ActorPlace { glow: 42, ..place }), base: Some(LightBase::Canvas((base, call))) };
+            world.spawn((lit, frame, Mesh3d::default(), CanvasDrawn(call + 1), layer.clone())).id()
+        });
+        world.run_system_once(light_actors).unwrap();
+        for (entity, radius) in parts.into_iter().zip([4.0, 9.0]) {
+            let lit = world.get::<ActorLit>(entity).unwrap();
+            assert!(matches!(lit.shading, Shading::Tint));
+            assert_eq!(lit.radius, radius);
+            assert_eq!(world.get::<ActorLightCache>(entity).unwrap().lit.unwrap().glow, 42);
+        }
+    }
+}
+
+#[test]
 fn repeated_draws_separate_vertex_light_while_sections_share_it() {
     use bevy::ecs::system::RunSystemOnce;
 

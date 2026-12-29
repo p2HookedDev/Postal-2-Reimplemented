@@ -12,7 +12,7 @@ impl Simulation {
         self.set_read_dilation(self.vm.time_dilation().to_bits());
         self.actors.cull_volume = self.vm.set_cull_view(self.view.and_then(|view| view.actor));
         let hidden_pawn = photo.hidden_pawn(&self.vm);
-        self.actors.view_key = ViewKey { viewed: self.view.and_then(|view| view.actor), behind: self.view.is_some_and(|view| view.behind), hidden_pawn, ..self.actors.view_key };
+        self.actors.view_key = ViewKey { viewed: self.view.and_then(|view| view.actor), behind: self.view.is_some_and(|view| view.behind), hidden_pawn };
     }
 
     fn set_read_dilation(&mut self, dilation: u32) {
@@ -78,10 +78,10 @@ impl Simulation {
         {
             self.diagnostics.reads_by_class.entry(class).or_default()[usize::from(always)] += 1;
         }
-        let (vm, view, hud_drawn, names) = (&self.vm, self.view.as_ref(), &self.hud.drawn, &mut self.poses.lower_names);
+        let (vm, view, names) = (&self.vm, self.view.as_ref(), &mut self.poses.lower_names);
         let (owner_only, mut now) = vm.store.reading_drawn(|| {
             let owner_only = vm.store.read_or(actor, classes::Actor::bOwnerNoSee, false) || vm.store.read_or(actor, classes::Actor::bOnlyOwnerSee, false);
-            let mut frame = actor_frame(vm, actor, view, hud_drawn, names);
+            let mut frame = actor_frame(vm, actor, view, names);
             if view_key.hidden_pawn.is_some_and(|pawn| hangs_on(vm, actor, pawn)) {
                 frame.seen = Seen::Nowhere;
             }
@@ -254,11 +254,11 @@ fn hangs_on(vm: &Vm<Arc<Loader>>, actor: ObjectId, pawn: ObjectId) -> bool {
     actor == pawn || vm.store.read_or(actor, classes::Actor::Base, None) == Some(pawn) || vm.view_chain(actor).any(|other| other == pawn)
 }
 
-fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_unreal::PlayerView>, hud_drawn: &[ObjectId], names: &mut FxHashMap<p2_unreal::NameId, Arc<str>>) -> ActorSnapshot {
+fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_unreal::PlayerView>, names: &mut FxHashMap<p2_unreal::NameId, Arc<str>>) -> ActorSnapshot {
     let (location, rotation) = location_rotation(vm, actor);
-    let seen = if !vm.filtered_from_view(actor, view, p2_unreal::ViewScene::Main, hud_drawn) {
+    let seen = if !vm.filtered_from_view(actor, view, p2_unreal::ViewScene::Main, &[]) {
         Seen::Everywhere
-    } else if vm.filtered_from_view(actor, view, p2_unreal::ViewScene::Child, hud_drawn) {
+    } else if vm.filtered_from_view(actor, view, p2_unreal::ViewScene::Child, &[]) {
         Seen::Nowhere
     } else {
         Seen::InChildScenes

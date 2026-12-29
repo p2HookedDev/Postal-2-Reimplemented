@@ -1,4 +1,5 @@
 use bevy::camera::primitives::MeshAabb;
+use p2_assets::EDrawType;
 use p2_math::Vector;
 use p2_particles::{BeamEnd, CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, Endings, MeshParticle, Owner, RangeVector};
 use p2_unreal::classes::Fluid;
@@ -10,15 +11,18 @@ use super::spawned::{ModelBuild, ModelKey, SpawnModel, actor_image, static_model
 use crate::emitter_changes::apply_command;
 use crate::play::ParticleSight;
 use p2_render::effects::particle_frame::{Blast, DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook, EmitterShape, Liquid, LiquidRole, MeshEmitterLook, OCCLUSION_MARGIN, Pour};
+use p2_render::world::components::OverlayLook;
 use p2_collision::{LineOverlay, LineSource, StaticWorld};
 mod mesh_particles;
 mod sprites;
 mod bounds;
 mod report;
+mod repeats;
 use mesh_particles::{mesh_box, mesh_reach};
 use sprites::fill_draw_buffers;
-use bounds::{apply_zone, particles_box, set_overlay};
+use bounds::{apply_zone, canvas_facing, move_bounds, particles_box};
 use report::emitter_report;
+use repeats::{Repeat, fill_repeats, place_on_canvas};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct TrailActivity {
@@ -59,6 +63,8 @@ pub(super) struct ParticleActor {
     bounds: Option<(Vec3, Vec3)>,
     zone_box: Option<[Vec3; 3]>,
     overlay: Option<usize>,
+    canvas_view: Option<Mat4>,
+    repeats: Vec<Repeat>,
     name: String,
     zone_seen: bool,
     drawn: bool,
@@ -216,7 +222,7 @@ impl Session {
             t.times.add("spawned: emitters: log", started);
             let started = std::time::Instant::now();
             let seed = t.particles.actors.len() as u32 + 1;
-            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, cached_live: None, bounds: None, zone_box: None, overlay: None, name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
+            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, cached_live: None, bounds: None, zone_box: None, overlay: None, canvas_view: None, repeats: Vec::new(), name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
             t.times.add("spawned: emitters: simulation", started);
             let started = std::time::Instant::now();
             if let Some(world) = t.play.world_mut() {
@@ -263,7 +269,7 @@ impl Particles {
     }
 
     pub(crate) fn emitter_of(&self, parent: Entity) -> Option<(ObjectId, &str)> {
-        self.actors.iter().find(|p| p.parent == parent).map(|p| (p.actor, p.name.as_str()))
+        self.actors.iter().find(|p| p.parent == parent || p.repeats.iter().any(|repeat| repeat.parent == parent)).map(|p| (p.actor, p.name.as_str()))
     }
 
     pub(super) fn publish_sight(&self, sight: &mut ParticleSight) {
@@ -325,8 +331,12 @@ impl Particles {
         let forward = Vec3::from(to_bevy((camera.rotation * Vec3::NEG_Z).to_array()));
         let mut near: Vec<(f32, ParticleReport)> = (self.actors.iter())
             .filter_map(|p| {
-                let actor = world.actor(p.actor)?;
-                let offset = Vec3::from_array(world.place(p.actor)?.0.into()) - eye;
+                let (location, hidden) = if p.overlay.is_some() {
+                    (p.turn.place?, p.turn.hidden)
+                } else {
+                    (world.place(p.actor)?.0, world.actor(p.actor)?.hidden())
+                };
+                let offset = Vec3::from_array(location.into()) - eye;
                 let distance = offset.length();
                 if distance > range {
                     return None;
@@ -339,7 +349,6 @@ impl Particles {
                         format!("{:?} {name}: {} live{paused}", e.props().kind, e.live_particles())
                     })
                     .collect();
-                let hidden = actor.hidden();
                 Some((angle, ParticleReport { name: p.name.clone(), distance, hidden, unseen: !p.drawn, zone_culled: !p.zone_seen, overlay: p.overlay, emitters }))
             })
             .collect();
@@ -411,6 +420,11 @@ impl Particles {
     }
 }
 
+fn drawn_as_particles(natives: &p2_unreal::native::Mirror, actor: ObjectId) -> bool {
+    let draw_type = natives.copied(actor, p2_unreal::classes::Actor::DrawType);
+    draw_type.is_none_or(|byte| EDrawType::from_byte(byte) == Some(EDrawType::Particle))
+}
+
 fn emitter_turn(place: Option<(Vector, p2_math::Rotator)>, actor: &crate::play::ActorSnapshot, velocity: Vector, step: f32, shown: f32) -> Turn {
     let (location, rotation) = place.unwrap_or_default();
     Turn {
@@ -433,6 +447,7 @@ pub(super) struct ParticleParams<'w, 's> {
     play: ResMut<'w, Play>,
     hud: Res<'w, Hud>,
     view: ParticleView<'w, 's>,
+    overlay_look: Option<Res<'w, OverlayLook>>,
     commands: Commands<'w, 's>,
     times: ResMut<'w, FrameTimes>,
     zones: Query<'w, 's, &'static mut ZoneCulled>,
@@ -499,24 +514,26 @@ fn update_particles(t: &mut ParticleParams) {
     t.particles.apply_vm_changes(world);
     let Some(camera) = t.view.cameras.iter().next() else { return };
     let view = camera_view(camera, world.origin());
-    let eye = Vec3::from_array(view.location.into());
     let collision = t.view.statics.as_deref().map(|statics| Arc::clone(statics.world()));
     let lines = world.level_lines();
     let leaves = collision.as_deref().and_then(|world| world.model.as_ref()).filter(|model| !model.leaves.is_empty());
     let mut removed = Vec::new();
     let beam_ends = world.beam_ends();
     let in_frustum = frustum_test(&t.view.cameras, &t.view.projections, world.origin());
-    let canvas = &t.hud.canvas_actors;
+    let origin = world.origin();
     let particles = &mut *t.particles;
     let shown = 1.0 - world.shown.clock.behind();
     let flags = world.show_flags();
-    let emitters_shown = p2_unreal::show_bit_on(flags, p2_unreal::SHOW_PARTICLES) && p2_unreal::show_bit_on(flags, p2_unreal::SHOW_ACTORS);
-    t.drawn.eye = eye;
+    let particles_shown = p2_unreal::show_bit_on(flags, p2_unreal::SHOW_PARTICLES);
+    let actors_shown = p2_unreal::show_bit_on(flags, p2_unreal::SHOW_ACTORS);
+    t.drawn.eye = Vec3::from_array(view.location.into());
     particles.actors.retain_mut(|p| {
         let Some(actor) = world.actor(p.actor) else { return true };
         if actor.gone {
             log_removed(p, if p.removal == Removal::Asked { "emitters finished" } else { "destroyed by script" });
-            t.commands.entity(p.parent).despawn();
+            for parent in std::iter::once(p.parent).chain(p.repeats.iter().map(|repeat| repeat.parent)) {
+                t.commands.entity(parent).despawn();
+            }
             removed.push(p.actor);
             return false;
         }
@@ -525,13 +542,20 @@ fn update_particles(t: &mut ParticleParams) {
         if p.removal == Removal::Asked && !p.simulation.settings().auto_destroy {
             p.removal = Removal::Running;
         }
-        set_overlay(&mut t.zones, p, actor.attachment.as_ref().and_then(|attachment| overlay_slot(world, canvas, attachment.base)));
-        let turn = emitter_turn(world.place(p.actor), actor, world.natives.read(p.actor, p2_unreal::classes::Actor::Velocity), step, shown);
+        let calls = t.hud.canvas_emitters(p.actor);
+        let canvas = place_on_canvas(&mut t.commands, p, calls, particles_shown, origin);
+        let place = canvas.map(|(call, _)| call.place).or_else(|| world.place(p.actor));
+        let mut turn = emitter_turn(place, actor, world.natives.read(p.actor, p2_unreal::classes::Actor::Velocity), step, shown);
+        turn.hidden = canvas.is_none() && (turn.hidden || !drawn_as_particles(&world.natives, p.actor));
         let turn = if p.removal == Removal::Asked { Turn { step: None, hidden: true, ..turn } } else { turn };
+        move_bounds(p, &turn);
         let (hidden, here) = (turn.hidden, turn.here);
-        let zone_seen = (emitters_shown || p.overlay.is_some()) && t.view.zone_culled.get(p.parent).ok().is_none_or(|shown| *shown != Visibility::Hidden);
+        let zone_seen = canvas.map_or_else(
+            || particles_shown && actors_shown && t.view.zone_culled.get(p.parent).ok().is_none_or(|shown| *shown != Visibility::Hidden),
+            |(_, drawn)| drawn,
+        );
         let with_here = |bounds: Option<(Vec3, Vec3)>| bounds.map(|(min, max)| (min.min(here), max.max(here)));
-        let in_frustum_now = in_frustum(with_here(p.bounds));
+        let in_frustum_now = canvas.is_some() || in_frustum(with_here(p.bounds));
         let drawn = !hidden && zone_seen && in_frustum_now;
         (p.zone_seen, p.drawn) = (zone_seen, drawn);
         let live_before_tick = mark_particle_visibility(p, hidden, in_frustum_now);
@@ -544,6 +568,8 @@ fn update_particles(t: &mut ParticleParams) {
         p.turn = Turn { live_before_tick, ..turn };
         true
     });
+    let hud_camera = t.overlay_look.as_deref().and_then(|look| look.0).unwrap_or(*camera);
+    let hud_facing = |call: Option<Mat4>| canvas_facing(&hud_camera, call, origin);
     let simulate = |(p, slot): (&mut ParticleActor, &mut DrawnActor)| {
         let changed = p.turn.step.is_some_and(|step| {
             let source = lines.source(p.actor.0);
@@ -553,15 +579,16 @@ fn update_particles(t: &mut ParticleParams) {
         p.turn.seen_box = if p.turn.hidden {
             None
         } else if changed || p.cached_live.is_none() {
-            particles_box(p)
+            particles_box(p, p.turn.owner)
         } else {
             p.bounds
         };
         p.cached_live = (!changed && !p.turn.hidden).then_some(p.turn.live_before_tick);
-        p.turn.seen = !p.turn.hidden && p.zone_seen && in_frustum(p.turn.seen_box);
-        fill_draw_buffers(p, slot, p.turn.seen, view);
+        p.turn.seen = !p.turn.hidden && p.zone_seen && (p.overlay.is_some() || in_frustum(p.turn.seen_box));
+        fill_draw_buffers(p, slot, p.turn.seen, if p.overlay.is_some() { hud_facing(p.canvas_view) } else { view });
     };
     simulate_particles(&mut particles.actors, &mut t.drawn.actors, simulate);
+    fill_repeats(&particles.actors, &mut t.drawn.repeats, hud_facing);
     // A render update can replace a report before the VM takes it, so every field is overwritten.
     world.recycle_emitter_reports();
     world.emitter_reports.truncate(particles.actors.len());
@@ -625,17 +652,6 @@ fn sync_disabled(p: &mut ParticleActor, disabled: &[bool]) {
             }
         }
     }
-}
-
-fn overlay_slot(world: &PlayWorld, canvas: &[CanvasActor], base: ObjectId) -> Option<usize> {
-    let mut at = base;
-    for _ in 0..8 {
-        if let Some(shown) = canvas.iter().find(|shown| shown.actor == at) {
-            return shown.slot;
-        }
-        at = world.actor(at)?.attachment.as_ref()?.base;
-    }
-    None
 }
 
 #[cfg(test)]

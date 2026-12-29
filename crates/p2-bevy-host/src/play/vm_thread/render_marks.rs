@@ -326,9 +326,15 @@ impl RenderMarks {
 }
 
 impl Simulation {
-    pub(in crate::play) fn find_drawn_without_model(&mut self, job: &Job) {
+    pub(in crate::play) fn refresh_render_marks(&mut self, job: &mut Job) {
         let mut marks = std::mem::take(&mut self.render_marks);
         marks.find_candidates(&self.vm, &self.actors.sent, job);
+        // A tick can hide a model before the next camera sample. Canvas can still draw a hidden actor explicitly.
+        job.visible.retain(|&actor| match marks.held.get_mut(actor).map(|held| held.look) {
+            Some(Look::Nothing) => self.hud.drawn.contains(&actor) && !self.vm.store.is_deleted(actor),
+            None => !self.vm.store.is_deleted(actor),
+            _ => true,
+        });
         marks.marked.clear();
         let stamp = self.vm.store.stamp();
         let view = self.view;

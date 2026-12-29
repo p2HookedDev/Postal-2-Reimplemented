@@ -82,7 +82,7 @@ use p2_package::flags::{RF_LOAD_FOR_ANY, RF_LOAD_FOR_GAME};
 use p2_package::{Loader, Package, PackageId};
 use rustc_hash::{FxHashMap, FxHashSet};
 pub use actor_natives::{ActorFx, FluidHit, FluidPling, HeadLoss, MovieState, NEAR_CLIPPING_PLANE, PersonHit};
-pub use canvas::{CanvasActorSample, CanvasItem, CanvasModel, DrawSkin, SlotPlan, actor_calls, call_slots, slot_plans};
+pub use canvas::{CanvasActorSample, CanvasEffect, CanvasItem, CanvasModel, CanvasParent, DrawSkin, SlotPlan, actor_calls, call_slots, slot_plans};
 pub use enums::{ERenderStyle, ESoundOcclusion, FluidType};
 pub use input::{DEFAULT_FOV, KeyChange, PlayerView, ViewScene};
 pub use config::{AudioSettings, ChangedConfig, ConfigFile, ConfigFiles, LEVEL_LOADING_DATA, RENDER_DEVICE, VIEWPORT_MANAGER, WindowRequest, ini_truthy};

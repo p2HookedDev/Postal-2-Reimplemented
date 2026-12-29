@@ -219,7 +219,7 @@ impl<L: LoaderRef> Vm<L> {
     pub fn filtered_from_view(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene, hud_drawn: &[ObjectId]) -> bool {
         let mut at = actor;
         for _ in 0..8 {
-            if self.filtered_alone(at, view, scene) {
+            if self.filtered_alone(at, view.and_then(|view| view.actor), view.is_some_and(|view| view.behind), scene) {
                 return true;
             }
             match self.bone_base(at) {
@@ -239,34 +239,43 @@ impl<L: LoaderRef> Vm<L> {
         self.bone_attachment(actor).map(|(base, _)| base).filter(|&base| self.skeletal_mesh(base).is_some())
     }
 
-    fn filtered_alone(&self, actor: ObjectId, view: Option<&PlayerView>, scene: ViewScene) -> bool {
-        if self.store.read_or(actor, classes::Actor::bCorona, false) {
-            return false;
-        }
+    pub(crate) fn hidden_from(&self, actor: ObjectId, owner: Option<ObjectId>, behind: bool) -> bool {
         if self.store.read_or(actor, classes::Actor::bHidden, false) {
             return true;
         }
-        let viewer = view.and_then(|view| view.actor);
+        if owner.is_some_and(|owner| self.is_owned_by(actor, owner)) {
+            self.store.read_or(actor, classes::Actor::bOwnerNoSee, false) && !behind
+        } else {
+            self.store.read_or(actor, classes::Actor::bOnlyOwnerSee, false)
+        }
+    }
+
+    fn filtered_alone(&self, actor: ObjectId, viewer: Option<ObjectId>, behind: bool, scene: ViewScene) -> bool {
+        if self.store.read_or(actor, classes::Actor::bCorona, false) {
+            return false;
+        }
         let owner = match scene {
             ViewScene::Main => viewer,
             ViewScene::Child => None,
         };
-        let owner_filtered = if owner.is_some_and(|owner| self.is_owned_by(actor, owner)) {
-            self.store.read_or(actor, classes::Actor::bOwnerNoSee, false) && !view.is_some_and(|view| view.behind)
-        } else {
-            self.store.read_or(actor, classes::Actor::bOnlyOwnerSee, false)
-        };
-        owner_filtered || matches!(self.store.get(actor, classes::Actor::Tag), Some(Value::Name(tag)) if self.host.input.cull_tags.contains(&tag)) || self.beyond_cull_distance(actor, viewer)
+        self.hidden_from(actor, owner, behind)
+            || matches!(self.store.get(actor, classes::Actor::Tag), Some(Value::Name(tag)) if self.host.input.cull_tags.contains(&tag))
+            || self.beyond_cull_distance(actor, viewer)
     }
 
     pub fn drawn_attachments(&mut self, base: ObjectId, view: Option<&PlayerView>) -> Vec<ObjectId> {
+        let (viewer, behind) = (view.and_then(|view| view.actor), view.is_some_and(|view| view.behind));
+        self.attachments_on_bones(base, |vm, actor| !vm.filtered_alone(actor, viewer, behind, ViewScene::Main))
+    }
+
+    pub(crate) fn attachments_on_bones(&mut self, base: ObjectId, shown: impl Fn(&mut Self, ObjectId) -> bool) -> Vec<ObjectId> {
         if self.draw_type_of(base) != Some(EDrawType::Mesh) || self.skeletal_mesh(base).is_none() {
             return Vec::new();
         }
         let mut attached = self.store.object_list(base, classes::Actor::Attached);
         attached.retain(|&actor| {
             let bone = self.store.read_or(actor, classes::Actor::AttachmentBone, crate::NameId::NONE);
-            bone != crate::NameId::NONE && !self.store.is_deleted(actor) && !self.filtered_alone(actor, view, ViewScene::Main) && self.mesh_has_bone(base, bone)
+            bone != crate::NameId::NONE && !self.store.is_deleted(actor) && shown(self, actor) && self.mesh_has_bone(base, bone)
         });
         attached
     }
@@ -300,6 +309,15 @@ impl<L: LoaderRef> Vm<L> {
     pub fn beyond_cull_distance(&self, actor: ObjectId, view_target: Option<ObjectId>) -> bool {
         let limit = self.store.read_or(actor, classes::Actor::CullDistance, 0.0);
         view_target.filter(|_| limit != 0.0).is_some_and(|target| cut_by_distance(limit, (self.store.vector(actor, classes::Actor::Location) - self.store.vector(target, classes::Actor::Location)).size()))
+    }
+
+    /// Reads the tags from the target's own volume, not the ones kept for the world view.
+    pub(crate) fn culled_from(&self, actor: ObjectId, view_target: ObjectId) -> bool {
+        let tag = self.store.read_or(actor, classes::Actor::Tag, crate::NameId::NONE);
+        self.beyond_cull_distance(actor, Some(view_target))
+            || self.store.read_or(view_target, classes::Actor::PhysicsVolume, None)
+                .and_then(|volume| self.store.array_words(volume, classes::PhysicsVolume::CullTag))
+                .is_some_and(|tags| tags.contains(&tag.0))
     }
 
     pub fn set_cull_view(&mut self, view_target: Option<ObjectId>) -> Option<ObjectId> {
@@ -346,6 +364,10 @@ impl<L: LoaderRef> Vm<L> {
         for key in pressed {
             self.key_event(&key, KeyChange::Press)?;
         }
+        self.mouse_input(mouse)
+    }
+
+    pub fn mouse_input(&mut self, mouse: [f32; 2]) -> Result<(), Error> {
         for (axis, value) in [("mousex", mouse[0]), ("mousey", mouse[1])] {
             if value != 0.0 {
                 self.input_event(axis, Action::Axis, value)?;

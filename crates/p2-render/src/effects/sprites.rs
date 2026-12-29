@@ -1,10 +1,10 @@
 use bevy::app::{App, Plugin, Update};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
-use bevy::ecs::prelude::{Add, Commands, Component, On, Query, ResMut};
+use bevy::ecs::prelude::{Commands, Component, Insert, On, Query, ResMut};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::system::Local;
 use bevy::image::Image;
-use bevy::math::Vec3;
+use bevy::math::{Quat, Vec3};
 use bevy::mesh::{Indices, Mesh, Mesh3d, PrimitiveTopology};
 use bevy::pbr::MeshMaterial3d;
 use bevy::transform::components::Transform;
@@ -14,12 +14,18 @@ use p2_handoff::ERenderStyle;
 use crate::world::components::{FollowActor, SceneView};
 use crate::effects::particle_material::{ParticleMaterial, ParticleMaterials, sprite_blend};
 
-#[derive(Component, Clone)]
+#[derive(Component, Clone, PartialEq)]
 pub struct SpriteLook {
     pub image: Handle<Image>,
     pub blending: Option<Blending>,
     pub style: Option<ERenderStyle>,
     pub texels: f32,
+}
+
+impl SpriteLook {
+    pub fn faced(&self, translation: Vec3, rotation: Quat, scale: Vector) -> Transform {
+        Transform { translation, rotation, scale: Vec3::new(self.texels * scale.x, self.texels * scale.y, 1.0) }
+    }
 }
 
 #[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -34,7 +40,7 @@ impl Plugin for SpritePlugin {
 }
 
 fn add_sprite_quad(
-    add: On<Add<SpriteLook>>,
+    insert: On<Insert<SpriteLook>>,
     mut commands: Commands,
     looks: Query<&SpriteLook>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -42,7 +48,7 @@ fn add_sprite_quad(
     mut shared: ResMut<ParticleMaterials>,
     mut quad: Local<Option<Handle<Mesh>>>,
 ) {
-    let entity = add.event().entity;
+    let entity = insert.event().entity;
     let Ok(look) = looks.get(entity) else { return };
     let quad = quad.get_or_insert_with(|| meshes.add(sprite_quad())).clone();
     let material = shared.get_or_add(&mut materials, ParticleMaterial::sprite(look.image.clone(), sprite_blend(look.blending, look.style)));
@@ -65,8 +71,7 @@ pub(crate) fn sprite_quad() -> Mesh {
 fn face_sprites(views: Query<&SceneView>, mut sprites: Query<(&SpriteLook, &FollowActor, &mut Transform)>) {
     let Some(view) = views.iter().next() else { return };
     for (look, follow, mut transform) in &mut sprites {
-        let Vector { x, y, .. } = follow.scale;
-        let faced = Transform { translation: transform.translation, rotation: view.rotation, scale: Vec3::new(look.texels * x, look.texels * y, 1.0) };
+        let faced = look.faced(transform.translation, view.rotation, follow.scale);
         if *transform != faced {
             *transform = faced;
         }

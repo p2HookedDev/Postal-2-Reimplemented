@@ -28,8 +28,12 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: 
         burning: p.burning,
         pour: matches!(role, LiquidRole::Stream | LiquidRole::Drip).then(|| pour(p)).flatten(),
     });
+    fill_geometry(p, slot, was_seen, p.turn.owner, view);
+}
+
+pub(super) fn fill_geometry(p: &ParticleActor, slot: &mut DrawnActor, was_seen: bool, owner: Owner, view: p2_particles::View) {
     slot.emitters.resize_with(p.draws.len(), Default::default);
-    if !seen {
+    if !slot.seen {
         if was_seen {
             for emitter in &mut slot.emitters {
                 emitter.sprites.clear();
@@ -43,29 +47,32 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: 
         slot.mesh_reach = None;
         return;
     }
+    slot.eye = Some(Vec3::from_array(view.location.into()));
     for (index, draw) in p.draws.iter().enumerate() {
+        let Some(emitter) = p.simulation.emitters().get(index) else {
+            slot.emitters[index] = DrawnEmitter::default();
+            continue;
+        };
         let DrawnEmitter { sprites, strip, beams, sparks, meshes, shape } = &mut slot.emitters[index];
-        let emitter = p.simulation.emitters().get(index);
-        if let Some(props) = emitter.map(|e| e.props()) {
-            let facing = (props.use_direction_as != DirectionUsage::None).then(|| Vec3::from_array(props.real_projection_normal.into()).normalize_or_zero());
-            *shape = EmitterShape { kind: props.kind, facing, beam_scale: [props.beam.u_scale, props.beam.v_scale], sheets: props.beam.sheets() };
-        }
+        let props = emitter.props();
+        let facing = (props.use_direction_as != DirectionUsage::None).then(|| Vec3::from_array(props.real_projection_normal.into()).normalize_or_zero());
+        *shape = EmitterShape { kind: props.kind, facing, beam_scale: [props.beam.u_scale, props.beam.v_scale], sheets: props.beam.sheets() };
         strip.clear();
         sprites.clear();
         meshes.clear();
-        match emitter.map(|e| e.props().kind) {
-            Some(EmitterKind::Strip) => p.simulation.strip_into(index, strip),
-            Some(EmitterKind::Mesh | EmitterKind::Beam | EmitterKind::Spark) | None => {}
-            Some(_) => {
-                let Turn { owner, shown, .. } = p.turn;
+        match props.kind {
+            EmitterKind::Strip => emitter.strip_into(owner, strip),
+            EmitterKind::Mesh | EmitterKind::Beam | EmitterKind::Spark => {}
+            _ => {
+                let shown = p.turn.shown;
                 let drawn = |s: SpriteParticle| SpriteParticle { location: drawn_location(s.previous, s.location, shown), ..s };
-                sprites.extend(emitter.into_iter().flat_map(|e| e.sprites(owner, view)).map(drawn));
+                sprites.extend(emitter.sprites(owner, view).map(drawn));
             }
         }
-        p.simulation.beams_into(index, beams);
-        p.simulation.sparks_into(index, sparks);
+        emitter.beams_into(owner, beams);
+        emitter.sparks_into(owner, sparks);
         if draw.mesh_reach.is_some() {
-            meshes.extend(p.simulation.meshes(index));
+            meshes.extend(emitter.meshes(owner));
         }
     }
     slot.mesh_reach = (slot.emitters.iter().zip(&p.draws))

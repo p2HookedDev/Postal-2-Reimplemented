@@ -40,7 +40,6 @@ pub(super) struct Quiet {
 pub(super) struct ViewKey {
     pub(super) viewed: Option<ObjectId>,
     pub(super) behind: bool,
-    pub(super) hud: u64,
     pub(super) hidden_pawn: Option<ObjectId>,
 }
 
@@ -55,12 +54,34 @@ pub(crate) struct CanvasMesh {
     pub(crate) unlit: bool,
 }
 
+pub(crate) struct CanvasChild {
+    pub(crate) key: DrawKey,
+    pub(crate) scale: Vector,
+    pub(crate) attachment: BoneAttachment,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CanvasEffect {
+    Sprite { texture: Arc<str>, style: Option<p2_unreal::ERenderStyle> },
+    Particle { shown: Option<bool> },
+}
+
 pub(crate) struct CanvasDraw {
+    pub(crate) root: Option<DrawKey>,
+    pub(crate) children: Vec<CanvasChild>,
     pub(crate) place: p2_render::lighting::actor_light::ActorPlace,
     pub(crate) model: Option<Arc<CanvasMesh>>,
+    pub(crate) effect: Option<CanvasEffect>,
     pub(crate) pre_pivot: Vector,
     pub(crate) pose: Option<Box<ActorPose>>,
     pub(crate) ragdoll: Option<Vec<p2_assets::pose::Frame>>,
+}
+
+impl CanvasDraw {
+    pub(crate) fn light_frame(&self) -> p2_render::lighting::actor_light::ActorFrame {
+        use p2_render::lighting::actor_light::{ActorFrame, LightBase};
+        ActorFrame { place: Some(self.place), base: self.root.map(LightBase::Canvas) }
+    }
 }
 
 pub(crate) struct MovieStatus {
@@ -116,7 +137,7 @@ pub(super) struct Job {
     pub(super) held: Vec<&'static str>,
     pub(super) mouse: [f32; 2],
     pub(super) typed: String,
-    pub(super) key_events: Vec<(&'static str, bool)>,
+    pub(super) key_events: Vec<QueuedKey>,
     pub(super) toggle_fullscreen: bool,
     pub(super) cursor: Option<[f32; 2]>,
     pub(super) canvas: HudCanvas,
@@ -182,7 +203,7 @@ pub(super) struct HudReads {
     view: Option<p2_unreal::PlayerView>,
     draws: Arc<CanvasDraws>,
     models: FxHashMap<p2_unreal::CanvasModel, Arc<CanvasMesh>>,
-    unmeshed: FxHashSet<ObjectId>,
+    sprite_textures: FxHashMap<ObjectId, Arc<str>>,
 }
 
 pub(super) struct LightReads {

@@ -16,7 +16,7 @@ use bevy::transform::components::Transform;
 use p2_particles::{EmitterKind, StripPoint};
 use rustc_hash::FxHashMap;
 
-use crate::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook, EmitterShape, MeshEmitterLook};
+use crate::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, DrawnRepeat, EmitterLook, EmitterShape, MeshEmitterLook};
 use crate::effects::particle_material::{PARTICLE_SPRITES, ParticleMaterial, ParticleMaterials, RECORD_WORDS, sprite_light};
 use crate::world::translucent_order::TranslucentDraw;
 use crate::world::components::OverlaySlot;
@@ -107,6 +107,9 @@ pub fn draw_particles(
         draws.add_mesh_emitter(look, &mut assets);
     }
     draws.actors.retain(|parent, _| parents.contains(*parent));
+    for DrawnRepeat { source, shown } in drawn.repeats.iter().filter(|repeat| parents.contains(repeat.shown.parent)) {
+        draws.repeat_actor(*source, shown.parent, &mut assets.meshes, &mut commands);
+    }
     let flow = settings.as_deref().is_some_and(|settings| settings.modern_level(ModernLevel::LiquidFlow) > 0);
     let liquids = settings.as_deref().is_some_and(|settings| settings.modern_level(ModernLevel::Liquids) > 0);
     let lit_by = lights.wanted(settings.as_deref());
@@ -114,7 +117,7 @@ pub fn draw_particles(
     records.clear();
     let projectors = projectors.as_deref().map_or(&[][..], |projectors| projectors.list.as_slice());
     records.extend(projectors.iter().map(|projector| projector.record));
-    for slot in &drawn.actors {
+    for slot in drawn.actors.iter().chain(drawn.repeats.iter().map(|repeat| &repeat.shown)) {
         let Some(actor) = draws.actors.get_mut(&slot.parent) else { continue };
         lights.follow(&mut actor.light, slot, lit_by);
         if actor.overlay != slot.overlay {
@@ -139,7 +142,7 @@ pub fn draw_particles(
         }
         let mut writes =
             MeshWrites { commands: &mut commands, meshes: &mut assets.meshes, records: &mut records, liquid_flow: flow, liquids };
-        let (bounds, newly_shown) = fill_emitter_meshes(&mut writes, actor, slot, drawn.eye);
+        let (bounds, newly_shown) = fill_emitter_meshes(&mut writes, actor, slot, slot.eye.unwrap_or(drawn.eye));
         write_sprite_records(&mut writes, actor, slot, bounds, projectors);
         let previous = actor.drawn_bounds;
         actor.drawn_bounds = bounds;
@@ -173,48 +176,82 @@ impl ParticleDraws {
             material.params.fogged = 0;
         }
         let material = assets.shared.get_or_add(&mut assets.materials, material);
-        let draw = self.emitter(parent, order);
-        if let Some(drawn) = &draw.mesh {
-            commands.entity(drawn.entity).insert(MeshMaterial3d(material));
+        let look = GeometryLook { kind: props.kind, accepts_projectors: props.accepts_projectors, material };
+        self.actors.entry(parent).or_default().show_emitter((parent, order), &look, &mut assets.meshes, commands);
+    }
+
+    fn repeat_actor(&mut self, source: Entity, parent: Entity, meshes: &mut Assets<Mesh>, commands: &mut Commands) {
+        self.actors.entry(parent).or_default();
+        let [Some(source), Some(repeat)] = self.actors.get_disjoint_mut([&source, &parent]) else { return };
+        for (order, held) in (0..).zip(&source.emitters) {
+            if let Some(mesh) = &held.mesh {
+                repeat.show_emitter((parent, order), &mesh.look, meshes, commands);
+            }
+            let draw = repeat.emitter(order);
+            if draw.pool.is_none() {
+                draw.pool = held.pool.as_ref().map(MeshPool::unplaced);
+            }
+        }
+    }
+
+    fn add_mesh_emitter(&mut self, look: MeshEmitterLook, assets: &mut ParticleAssets) {
+        let MeshEmitterLook { parent, order, sections, props } = look;
+        let pool = MeshPool::new(&sections, &props, assets, &mut self.pool_materials);
+        self.actors.entry(parent).or_default().emitter(order).pool = Some(pool);
+    }
+}
+
+impl ActorDraw {
+    fn emitter(&mut self, order: u32) -> &mut EmitterDraw {
+        let at = order as usize;
+        if self.emitters.len() <= at {
+            self.emitters.resize_with(at + 1, Default::default);
+        }
+        &mut self.emitters[at]
+    }
+
+    fn show_emitter(&mut self, (parent, order): (Entity, u32), look: &GeometryLook, meshes: &mut Assets<Mesh>, commands: &mut Commands) {
+        let overlay = self.overlay;
+        let draw = self.emitter(order);
+        if let Some(drawn) = &mut draw.mesh {
+            if drawn.look.material != look.material {
+                drawn.look.material.clone_from(&look.material);
+                commands.entity(drawn.entity).insert(MeshMaterial3d(look.material.clone()));
+            }
             return;
         }
-        let grid = (!matches!(props.kind, EmitterKind::Strip | EmitterKind::Beam | EmitterKind::Spark)).then_some(SpriteGrid { quads: MIN_QUADS, first: None });
+        let grid = (!matches!(look.kind, EmitterKind::Strip | EmitterKind::Beam | EmitterKind::Spark)).then_some(SpriteGrid { quads: MIN_QUADS, first: None });
         let mesh = if grid.is_some() {
             sprite_grid(MIN_QUADS)
-        } else if props.kind == EmitterKind::Spark {
+        } else if look.kind == EmitterKind::Spark {
             spark_mesh()
         } else {
             let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
             empty_quads(&mut mesh);
             mesh
         };
-        let mesh = assets.meshes.add(mesh);
+        let mesh = meshes.add(mesh);
         // The mesh changes every frame, so stale bounds must never frustum cull it; its `Aabb` is for GPU occlusion culling.
         let model = (Mesh3d(mesh.clone()), Transform::default(), Visibility::Hidden, NoFrustumCulling, ChildOf(parent));
         let part = TranslucentDraw::Part { actor: parent, order };
-        let entity = commands.spawn((model, MeshMaterial3d(material), part)).id();
-        *self.emitter(parent, order) = EmitterDraw {
-            mesh: Some(EmitterMesh { entity, mesh, shown: false, strip_key: None, geometry: None, written: false }),
+        let entity = commands.spawn((model, MeshMaterial3d(look.material.clone()), part)).id();
+        if overlay.is_some() {
+            commands.entity(entity).insert(OverlaySlot(overlay));
+        }
+        *draw = EmitterDraw {
+            mesh: Some(EmitterMesh { entity, mesh, look: look.clone(), shown: false, strip_key: None, geometry: None, written: false }),
             grid,
-            accepts_projectors: props.accepts_projectors,
+            accepts_projectors: look.accepts_projectors,
             pool: None,
         };
     }
+}
 
-    fn add_mesh_emitter(&mut self, look: MeshEmitterLook, assets: &mut ParticleAssets) {
-        let MeshEmitterLook { parent, order, sections, props } = look;
-        let pool = MeshPool::new(&sections, &props, assets, &mut self.pool_materials);
-        self.emitter(parent, order).pool = Some(pool);
-    }
-
-    fn emitter(&mut self, parent: Entity, order: u32) -> &mut EmitterDraw {
-        let emitters = &mut self.actors.entry(parent).or_default().emitters;
-        let at = order as usize;
-        if emitters.len() <= at {
-            emitters.resize_with(at + 1, Default::default);
-        }
-        &mut emitters[at]
-    }
+#[derive(Clone)]
+struct GeometryLook {
+    kind: EmitterKind,
+    accepts_projectors: bool,
+    material: Handle<ParticleMaterial>,
 }
 
 #[derive(Default)]
@@ -228,6 +265,7 @@ struct EmitterDraw {
 struct EmitterMesh {
     entity: Entity,
     mesh: Handle<Mesh>,
+    look: GeometryLook,
     shown: bool,
     strip_key: Option<u64>,
     // Unpadded bounds never include the previous frame's sibling meshes.
@@ -262,7 +300,7 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
     let flow = writes.liquid_flow;
     let ours = writes.liquids && slot.liquid.is_some();
     for (draw, DrawnEmitter { sprites, strip, beams, sparks, shape, .. }) in actor.emitters.iter_mut().zip(&slot.emitters) {
-        let EmitterDraw { mesh: Some(EmitterMesh { entity, mesh, shown, strip_key: drawn_key, geometry, written }), grid, .. } = draw else { continue };
+        let EmitterDraw { mesh: Some(EmitterMesh { entity, mesh, shown, strip_key: drawn_key, geometry, written, .. }), grid, .. } = draw else { continue };
         let EmitterShape { kind, facing, beam_scale, sheets } = *shape;
         let visible = slot.seen && !ours && (strip.len() > 1 || !sprites.is_empty() || !beams.is_empty() || !sparks.is_empty());
         if *shown != visible {

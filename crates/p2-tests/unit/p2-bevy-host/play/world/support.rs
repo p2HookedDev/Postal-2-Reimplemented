@@ -37,6 +37,14 @@ impl PlayWorld {
         self.presented = true;
     }
 
+    pub(crate) fn set_hud_view(&mut self, view: p2_unreal::PlayerView) {
+        self.frame.hud.view = Some(view);
+    }
+
+    pub(crate) fn set_show_flags(&mut self, flags: u32) {
+        self.frame.render.show_flags = Some(flags);
+    }
+
     pub(crate) fn present_step(&mut self, step: f32) {
         (self.frame.step, self.frame_time) = (step, step);
     }

@@ -3,6 +3,73 @@ use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
 use p2_unreal::Value;
 
 #[test]
+fn canvas_children_keep_their_glow_and_leave_direct_draw_ordinals_alone() {
+    use p2_unreal::{CanvasActorSample, CanvasEffect, CanvasModel, CanvasParent};
+    let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    let mut vm = Vm::new(Arc::new(loader));
+    let [base, part, tip] = ["Fixture.Base", "Fixture.Part", "Fixture.Tip"].map(|path| vm.stub(path, "Actor"));
+    let mesh = vm.stub("Fixture.Mesh", p2_assets::SKELETAL_MESH_CLASS);
+    let bone = vm.intern("Socket");
+    let mut sim = Simulation::new(vm, None, PathBuf::new());
+    let sample = |actor, parent: Option<usize>, glow| CanvasActorSample {
+        parent: parent.map(|index| CanvasParent {
+            index, bone, relative_location: Vector::ZERO, relative_rotation: Default::default(),
+        }),
+        actor, glow, location: [f32::from(glow), 0.0, 0.0].into(), rotation: Default::default(),
+        scale: [1.0; 3].into(), pre_pivot: Vector::ZERO, pose: None, ragdoll: None, effect: None,
+        model: Some(CanvasModel { mesh, static_mesh: false, skins: vec![], unlit: false }),
+    };
+    let flash = |parent, shown, glow| CanvasActorSample {
+        effect: Some(CanvasEffect::Particle { shown }), model: None, ..sample(tip, parent, glow)
+    };
+    let draws = sim.canvas_draws(vec![
+        sample(base, None, 10), sample(part, Some(0), 11), flash(Some(1), Some(false), 12),
+        sample(part, None, 13), sample(base, None, 20), sample(part, Some(4), 21),
+        flash(None, Some(true), 25), flash(Some(5), None, 26),
+    ]);
+    assert_eq!(draws.len(), 8);
+    for (call, shown) in [Some(true), Some(false), None].into_iter().enumerate() {
+        let draw = &draws[&(tip, call)];
+        assert_eq!(draw.effect, Some(crate::play::CanvasEffect::Particle { shown }));
+        assert!(draw.model.is_none());
+    }
+    assert_eq!(draws[&(part, 0)].place.location.x, 13.0);
+    for (call, x, glow) in [(0, 10.0, 11), (1, 20.0, 21)] {
+        let child = &draws[&(base, call)].children[0];
+        assert_eq!(child.key, (part, call + 1));
+        assert_eq!(draws[&child.key].root, Some((base, call)));
+        assert_eq!(&*child.attachment.bone, "socket");
+        let light = draws[&child.key].place;
+        assert_eq!((light.location.x, light.glow), (x, glow));
+    }
+    let nested = draws[&(part, 1)].children[0].key;
+    assert_eq!(nested, (tip, 1));
+    assert_eq!(draws[&nested].root, Some((base, 0)));
+    assert_eq!(draws[&nested].place.glow, 12);
+}
+
+#[test]
+fn each_sprite_draw_names_the_texture_and_style_it_was_sampled_with() {
+    use p2_unreal::{CanvasActorSample, ERenderStyle};
+    let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    let mut vm = Vm::new(Arc::new(loader));
+    let icon = vm.stub("Fixture.Icon", "Actor");
+    let looks = [("Icons.First", ERenderStyle::Masked), ("Icons.Second", ERenderStyle::Translucent)].map(|(path, style)| (path, vm.stub(path, "Texture"), Some(style)));
+    let mut sim = Simulation::new(vm, None, PathBuf::new());
+    let samples = || looks.map(|(_, texture, style)| CanvasActorSample {
+        parent: None, actor: icon, glow: 0, location: Vector::ZERO, rotation: Default::default(), scale: [1.0; 3].into(),
+        pre_pivot: Vector::ZERO, pose: None, ragdoll: None, model: None, effect: Some(p2_unreal::CanvasEffect::Sprite { texture, style }),
+    });
+    let draws = sim.canvas_draws(samples().into());
+    let again = sim.canvas_draws(samples().into());
+    for (call, (path, _, style)) in looks.into_iter().enumerate() {
+        assert_eq!(draws[&(icon, call)].effect, Some(CanvasEffect::Sprite { texture: path.into(), style }));
+        let [Some(CanvasEffect::Sprite { texture, .. }), Some(CanvasEffect::Sprite { texture: kept, .. })] = [&draws, &again].map(|draws| draws[&(icon, call)].effect.as_ref()) else { panic!("two sprites") };
+        assert!(Arc::ptr_eq(texture, kept), "the path was copied again");
+    }
+}
+
+#[test]
 fn repeated_draws_capture_each_mesh_before_the_script_restores_it() {
     use p2_script::flags::CPF_PARM;
     use p2_unreal::classes::{Actor, PlayerController};

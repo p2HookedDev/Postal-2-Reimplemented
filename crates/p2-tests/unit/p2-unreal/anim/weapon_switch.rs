@@ -9,6 +9,9 @@ use crate::classes::{Actor, Pawn};
 use crate::enums::{EDrawType, EProbe};
 use crate::{FunctionProfiling, NameId, Value, Vm};
 
+#[path = "weapon_switch/attachments.rs"]
+mod attachments;
+
 const PACKAGE: &str = "Fixture";
 const PAWN: &str = "Pawn";
 const INVENTORY: &str = "Inventory";
@@ -35,6 +38,17 @@ fn branch(code: Script, block: impl Fn(Script, u16) -> Script) -> Script {
     let code = code.token(Token::JumpIfNot);
     let end = code.offset() + block(Script::new(), 0).offset();
     block(code, end as u16)
+}
+
+fn load(p: &PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
+    let dir = p.write_to_temp(tag).unwrap();
+    let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load_scripts().unwrap();
+    Vm::new(Arc::new(loader))
+}
+
+fn lowering(sequence: NameId) -> AnimChannel {
+    AnimChannel { sequence, rate: 1.0, frame: 0.5, last: 0.75, ..AnimChannel::default() }
 }
 
 fn weapon_fixture(tag: &str) -> Vm<Arc<Loader>> {
@@ -156,10 +170,7 @@ fn weapon_fixture(tag: &str) -> Vm<Arc<Loader>> {
         }
         p.script(put, code.token(Token::Return).token(Token::True));
     }
-    let dir = p.write_to_temp(tag).unwrap();
-    let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
-    loader.load_scripts().unwrap();
-    Vm::new(Arc::new(loader))
+    load(&p, tag)
 }
 
 #[test]
@@ -212,9 +223,7 @@ fn weapon_switch_reenters_through_put_down_after_inventory_observes_the_change()
             vm.goto_state(observer, listening, NameId::NONE).unwrap();
             vm.goto_state(old, state, NameId::NONE).unwrap();
             if state == down {
-                *vm.valid_channel(old, 0).unwrap() = AnimChannel {
-                    sequence, rate: 1.0, frame: 0.5, last: 0.75, ..AnimChannel::default()
-                };
+                *vm.valid_channel(old, 0).unwrap() = lowering(sequence);
                 vm.update_animation(old, 0.125).unwrap();
                 assert_eq!(vm.store.get(owner, HISTORY), Some(Value::Int(0)));
                 vm.update_animation(old, 0.125).unwrap();

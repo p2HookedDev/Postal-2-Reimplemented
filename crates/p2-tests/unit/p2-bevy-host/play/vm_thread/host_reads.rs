@@ -8,7 +8,7 @@ fn the_host_reads_of_an_actor_are_all_on_the_drawn_list() {
     let mut vm = Vm::new(Arc::new(loader));
     let actor = vm.stub("Fixture.Thing0", "Actor");
     let mut names = FxHashMap::default();
-    let frame = vm.store.reading_drawn(|| actor_frame(&vm, actor, None, &[], &mut names));
+    let frame = vm.store.reading_drawn(|| actor_frame(&vm, actor, None, &mut names));
     assert!(frame.attachment.is_none() && !frame.gone);
     let restyle = vm.store.reading_drawn(|| (mesh_actor(&vm, actor), skeletal_actor(&vm, actor), crate::actors::sprite_actor(&vm, actor)));
     assert!(restyle.0.is_none() && restyle.1.is_none() && restyle.2.is_none());
@@ -292,7 +292,7 @@ fn a_pass_that_skips_quiet_actors_sends_what_the_full_scan_sends() {
 
     open(&mut fixtures);
     for Fixture { sim, .. } in &mut fixtures {
-        sim.actors.view_key.hud = 9;
+        sim.actors.view_key.behind = true;
     }
     same_pass(&mut fixtures, &list);
 

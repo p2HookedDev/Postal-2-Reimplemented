@@ -127,6 +127,10 @@ impl bevy::app::Plugin for MapPresentPlugin {
             .configure_sets(bevy::app::PostUpdate, MapSystems::Present.in_set(crate::play::PlaySystems::Present).run_if(map_shown))
             .add_systems(
                 bevy::app::PostUpdate,
+                hud::canvas_actors::show_wire_copies.after(MapSystems::Present).in_set(crate::play::PlaySystems::Present).run_if(map_shown),
+            )
+            .add_systems(
+                bevy::app::PostUpdate,
                 (
                     spawned::present_spawned,
                     hud::canvas_actors::present_canvas_actors,
@@ -251,12 +255,6 @@ pub(crate) struct CanvasModels<'w, 's> {
     >,
     pub(crate) joints: Query<'w, 's, &'static mut Transform, (With<p2_render::world::scene::SkinJoint>, Without<FollowActor>)>,
     pub(crate) canvas_sections: Query<'w, 's, (Entity, &'static ChildOf), With<CanvasDrawn>>,
-    pub(crate) attached: Query<
-        'w,
-        's,
-        (Entity, &'static FollowActor, &'static mut Transform, &'static mut Visibility, Option<&'static OverlaySlot>),
-        (Without<CanvasDrawn>, Without<SceneView>, Without<ZoneCulled>),
-    >,
 }
 
 #[derive(SystemParam)]
@@ -266,6 +264,7 @@ pub(crate) struct ActorModels<'w, 's> {
 }
 
 struct CanvasActor {
+    root: Option<crate::play::DrawKey>,
     model: Arc<crate::play::CanvasMesh>,
     pose: Option<Box<crate::animation::CanvasPose>>,
     vertex: Option<Box<VertexMeshItem>>,

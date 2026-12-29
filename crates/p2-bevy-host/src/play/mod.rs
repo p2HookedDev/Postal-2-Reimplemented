@@ -30,7 +30,7 @@ use p2_bevy_assets::to_bevy;
 use p2_package::Loader;
 use p2_particles::{ActorForce, EmitterProperties};
 use p2_unreal::{
-    CanvasItem, HostCommand, Kind, MusicCommand, ObjectId, ParticleCommand, PlayedSound, ProjectorEvent, Vm,
+    CanvasItem, HostCommand, KeyChange, Kind, MusicCommand, ObjectId, ParticleCommand, PlayedSound, ProjectorEvent, Vm,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -149,21 +149,34 @@ pub struct Play {
 #[derive(Component, Clone)]
 pub(crate) struct PipelineProxy;
 
+struct QueuedKey {
+    key: &'static str,
+    change: KeyChange,
+    motion_before: [f32; 2],
+}
+
 #[derive(Default)]
 struct InputBacklog {
     first_input: Option<Instant>,
     typed: String,
-    key_events: Vec<(&'static str, bool)>,
+    key_events: Vec<QueuedKey>,
     mouse: [f32; 2],
     toggle_fullscreen: bool,
 }
 
 impl InputBacklog {
+    fn total_motion(&self) -> [f32; 2] {
+        self.key_events.iter().fold(self.mouse, |sum, event| [0, 1].map(|i| sum[i] + event.motion_before[i]))
+    }
+
     fn drop_held_input(&mut self) {
         self.first_input = None;
         self.mouse = [0.0; 2];
         self.typed.clear();
-        self.key_events.retain(|&(_, pressed)| !pressed);
+        self.key_events.retain_mut(|event| {
+            event.motion_before = [0.0; 2];
+            event.change == KeyChange::Release
+        });
     }
 }
 
@@ -423,7 +436,7 @@ impl DrawnEntities {
 
 /// Not `ViewVisibility`, which shadow cascades set too: modern shadows must not change `LastRenderTime`.
 fn camera_drew(drawn: &DrawnEntities, seen: &[&[Entity]], shadow_only: &bevy::ecs::entity::EntityHashSet, entity: Entity, root: Option<Entity>) -> bool {
-    !root.is_some_and(|root| shadow_only.contains(&root)) && drawn.holds(seen, entity)
+    !shadow_only.contains(&root.unwrap_or(entity)) && drawn.holds(seen, entity)
 }
 
 fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<PlayerInput>) {
@@ -439,9 +452,14 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
         play.backlog.first_input.get_or_insert_with(Instant::now);
     }
     play.backlog.typed.push_str(&std::mem::take(&mut input.typed));
-    play.backlog.key_events.append(&mut input.key_events);
+    // A key can open or close a menu. Earlier motion belongs to the previous input mode.
+    for (key, pressed) in input.key_events.drain(..) {
+        let change = if pressed { KeyChange::Press } else { KeyChange::Release };
+        play.backlog.key_events.push(QueuedKey { key, change, motion_before: std::mem::take(&mut play.backlog.mouse) });
+    }
     play.backlog.toggle_fullscreen |= std::mem::take(&mut input.toggle_fullscreen);
-    play.backlog.mouse = [0, 1].map(|i| play.backlog.mouse[i] + input.mouse[i]);
+    let motion = std::mem::take(&mut input.mouse);
+    play.backlog.mouse = [0, 1].map(|i| play.backlog.mouse[i] + motion[i]);
     let frame_step = if play.smooth_step { play.frame_clock.step(time.delta_secs()) } else { time.delta_secs().min(MAX_STEP) };
     if play.fixed.is_none() {
         play.unstepped += frame_step;
@@ -479,6 +497,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         let step = if play.smooth_step { play.clock.step(waited) } else { waited.min(MAX_STEP) };
         Some(TickBatch { step, count: 1 })
     };
+    let sent = batch.map_or([0.0; 2], |_| play.backlog.total_motion());
     let mut job = batch.map(|batch| {
         let mut job = next_job(world, drawn, &input, &mut play.backlog, &times, batch, canvas);
         job.sounding.clone_from(&sources.0);
@@ -486,7 +505,6 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         job.sounding.dedup();
         job
     });
-    let sent = job.as_ref().map_or([0.0; 2], |job| job.mouse);
     if inline
         && world.frame.kept.travel.is_none()
         && let Some(job) = job.take()
@@ -524,7 +542,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
 
 fn look_ahead(play: Res<Play>, input: Res<PlayerInput>, mut play_cameras: PlayCameras) {
     if let Some(world) = play.world.as_ref() {
-        play_cameras.look(world, &play.look, play.backlog.mouse, input.playing);
+        play_cameras.look(world, &play.look, play.backlog.total_motion(), input.playing);
     }
 }
 
@@ -676,13 +694,13 @@ fn publish_actor_frames(
     mut generation: Local<Option<u64>>,
     mut lit: Query<(bevy::ecs::change_detection::Ref<ActorLit>, &mut p2_render::lighting::actor_light::ActorFrame, Option<&CanvasDrawn>), Without<PipelineProxy>>,
 ) {
-    use p2_render::lighting::actor_light::{ActorFrame, ActorPlace};
+    use p2_render::lighting::actor_light::{ActorFrame, ActorPlace, LightBase};
     let world = play.world();
     let reset = generation.replace(play.generation()) != Some(play.generation());
     for (lit, mut frame, canvas) in &mut lit {
         if let Some(draw) = canvas {
-            let place = world.and_then(|world| world.canvas_draw((lit.actor, draw.0))).map(|draw| draw.place);
-            frame.set_if_neq(ActorFrame { place, base: None });
+            let call = world.and_then(|world| world.canvas_draw((lit.actor, draw.0)));
+            frame.set_if_neq(call.map(CanvasDraw::light_frame).unwrap_or_default());
             continue;
         }
         if !reset && !lit.is_changed() && !frame.is_added() && frame.base.is_none() && !world.is_some_and(|world| world.changed(lit.actor)) {
@@ -692,7 +710,7 @@ fn publish_actor_frames(
         let place = world.and_then(|world| world.tick_place(lit.actor));
         frame.set_if_neq(ActorFrame {
             place: actor.zip(place).map(|(actor, (location, rotation))| ActorPlace { location, rotation, glow: actor.glow }),
-            base: actor.and_then(|actor| actor.attachment.as_ref().map(|attachment| attachment.base)),
+            base: actor.and_then(|actor| actor.attachment.as_ref().map(|_| LightBase::World)),
         });
     }
 }

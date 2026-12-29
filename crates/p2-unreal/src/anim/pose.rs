@@ -20,6 +20,12 @@ pub struct PoseSample {
 }
 
 impl<L: LoaderRef> Vm<L> {
+    /// Retail selects the mesh instance when it draws. `pose_sample` only reads.
+    pub(crate) fn drawn_pose(&mut self, actor: ObjectId) -> Option<PoseSample> {
+        self.cached_instance(actor)?;
+        self.pose_sample(actor)
+    }
+
     pub fn pose_sample(&mut self, actor: ObjectId) -> Option<PoseSample> {
         let instance = self.instance(actor)?;
         let sample = |channel: &AnimChannel| {

@@ -676,6 +676,18 @@ impl Session {
         }
         std::task::Poll::Pending
     }
+
+    /// `None` until the texture has been read, and for good when it cannot be.
+    pub(super) fn canvas_texture(&mut self, path: &str, spawned: &mut SpawnedActors, assets: &AssetStores) -> Option<ActorTexture> {
+        if spawned.actor_textures.contains_key(path) {
+            return spawned.texture(path);
+        }
+        if !spawned.texture_builds.contains_key(path) {
+            let game = open_game(&mut self.library, self.map_system.as_deref())?;
+            spawned.texture_builds.insert(path.to_owned(), TextureBuild::start(game, assets, path));
+        }
+        None
+    }
 }
 
 #[cfg(test)]

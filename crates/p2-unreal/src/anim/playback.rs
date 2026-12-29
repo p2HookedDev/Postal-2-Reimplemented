@@ -8,9 +8,9 @@ const FREEZE_MIN_FRAMES: f32 = 1e-4;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn update_animation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
-        let instance = self.instance(actor);
-        let vertex = instance.is_some_and(|instance| instance.kind == MeshKind::Vertex);
-        if instance.is_some_and(|instance| instance.root_lock.is_some()) && let Some(lock) = self.root_lock_mut(actor) {
+        let Some(instance) = self.cached_instance(actor) else { return Ok(()) };
+        let vertex = instance.kind == MeshKind::Vertex;
+        if let Some(lock) = &mut instance.root_lock {
             lock.sample = None;
         }
         let mut index = 0;

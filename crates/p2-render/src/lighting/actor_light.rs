@@ -409,10 +409,16 @@ pub struct ActorLit {
     bounds: Option<[Vec3; 2]>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum LightBase {
+    World,
+    Canvas((ObjectId, usize)),
+}
+
 #[derive(Component, Clone, Copy, Default, PartialEq)]
 pub struct ActorFrame {
     pub place: Option<ActorPlace>,
-    pub base: Option<ObjectId>,
+    pub base: Option<LightBase>,
 }
 
 #[derive(Component)]
@@ -694,20 +700,18 @@ pub(crate) fn light_actors(
         hud_bases.extend(
             models
                 .iter()
-                .filter(|(_, lit, _, _, _, _, _, _, canvas, ..)| canvas.is_some() && matches!(lit.shading, Shading::Tint))
-                .map(|(_, lit, _, _, own, ..)| (lit.actor, (own.place, (lit.radius, lit.max_lights, lit.bounds)))),
+                .filter(|(_, lit, _, _, own, ..)| own.base.is_none() && matches!(lit.shading, Shading::Tint))
+                .filter_map(|(_, lit, _, _, _, _, _, _, canvas, ..)| Some(((lit.actor, canvas?.0), (lit.radius, lit.max_lights, lit.bounds)))),
         );
     }
     let hidden = |entity: Entity| visibility.get(entity).is_ok_and(|shown| *shown == Visibility::Hidden);
     for (entity, mut lit, mut cache, mut fade, own, mesh, standard, vertex_lit, canvas, layers, parent, record) in &mut models {
         let mark = overlay_mark(layers, canvas_below);
         let overlay = mark != OverlayMark::Scene;
-        let base = (canvas.is_none() && overlay)
-            .then_some(own.base)
-            .flatten()
-            .and_then(|base| hud_bases.get(&base).copied());
-        let Some(frame) = base.map_or(own.place, |(place, _)| place) else { continue };
-        if let Some((_, sphere)) = base {
+        let Some(frame) = own.place else { continue };
+        if let Some(LightBase::Canvas(base)) = own.base
+            && let Some(&sphere) = hud_bases.get(&base)
+        {
             attach_to_hud_base(&mut lit, &mut cache, mesh, sphere, &mut assets.meshes);
         }
         let vertex_key = match &lit.shading {
@@ -774,7 +778,7 @@ type VertexKey = (ObjectId, usize, Option<usize>);
 #[derive(Default)]
 pub(crate) struct LightActorBuffers {
     colors: FxHashMap<VertexKey, VertexColors>,
-    hud_bases: FxHashMap<ObjectId, (Option<ActorPlace>, (f32, usize, Option<[Vec3; 2]>))>,
+    hud_bases: FxHashMap<(ObjectId, usize), (f32, usize, Option<[Vec3; 2]>)>,
     view_models: Vec<((Vector, u8), SkinnedLighting)>,
 }
 

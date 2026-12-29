@@ -1,5 +1,5 @@
 use super::draw::key_span;
-use super::{Collide, Emitter, ParticleEmitter};
+use super::{Collide, Emitter, Owner, ParticleEmitter};
 use crate::Rng;
 use crate::math::{Vector, fractional};
 use crate::props::{BeamEnd, BeamEndPoint, BeamScale, EmitterKind, EmitterProperties, RangeVector};
@@ -184,6 +184,25 @@ impl ParticleEmitter {
             last.location = pin;
         }
     }
+
+    pub fn beams_into(&self, owner: Owner, out: &mut Vec<Beam>) {
+        let mut count = 0;
+        if !self.props.disabled && self.props.kind == EmitterKind::Beam {
+            let world = self.to_world(owner);
+            for (slot, p) in self.live() {
+                if count == out.len() {
+                    out.push(Beam { points: Vec::new(), size: 0.0, color: [0; 4] });
+                }
+                let beam = &mut out[count];
+                count += 1;
+                beam.points.clear();
+                beam.points.extend(self.beam_points.of_slot(slot).iter().map(|point| BeamPoint { location: world(point.location), fraction: point.fraction }));
+                beam.size = p.size[0];
+                beam.color = p.color;
+            }
+        }
+        out.truncate(count);
+    }
 }
 
 impl Emitter {
@@ -201,22 +220,10 @@ impl Emitter {
     }
 
     pub fn beams_into(&self, index: usize, out: &mut Vec<Beam>) {
-        let mut count = 0;
-        if let Some(e) = self.emitters.get(index).filter(|e| !e.props.disabled && e.props.kind == EmitterKind::Beam) {
-            let world = e.to_world(self.owner);
-            for (slot, p) in e.live() {
-                if count == out.len() {
-                    out.push(Beam { points: Vec::new(), size: 0.0, color: [0; 4] });
-                }
-                let beam = &mut out[count];
-                count += 1;
-                beam.points.clear();
-                beam.points.extend(e.beam_points.of_slot(slot).iter().map(|point| BeamPoint { location: world(point.location), fraction: point.fraction }));
-                beam.size = p.size[0];
-                beam.color = p.color;
-            }
+        match self.emitters.get(index) {
+            Some(e) => e.beams_into(self.owner, out),
+            None => out.clear(),
         }
-        out.truncate(count);
     }
 }
 

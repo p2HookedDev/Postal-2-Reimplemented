@@ -14,15 +14,18 @@ impl Simulation {
         if job.toggle_fullscreen {
             self.vm.toggle_fullscreen();
         }
-        if playing && let Err(error) = job.key_events.iter().try_for_each(|&(key, pressed)| self.vm.key_event(key, if pressed { p2_unreal::KeyChange::Press } else { p2_unreal::KeyChange::Release })).and_then(|()| self.vm.player_input(&job.held, job.mouse)) {
+        if playing && let Err(error) = job.key_events.iter().try_for_each(|event| {
+            self.vm.mouse_input(event.motion_before)?;
+            self.vm.key_event(event.key, event.change)
+        }).and_then(|()| self.vm.player_input(&job.held, job.mouse)) {
             bevy::log::warn!("input: {error}");
         }
         frame.part("vm input", started);
         frame.steps = 1;
-        let mut photo = self.simulate_step(&job, &mut frame);
+        let mut photo = self.simulate_step(&mut job, &mut frame);
         while frame.steps < job.batch.count && !self.vm.level_change_requested() {
             frame.steps += 1;
-            photo = self.simulate_step(&job, &mut frame);
+            photo = self.simulate_step(&mut job, &mut frame);
         }
         frame.step = frame.steps as f32 * job.batch.step;
         if job.vm_profile == VmProfile::TickByClass && self.diagnostics.census_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
@@ -97,7 +100,7 @@ impl Simulation {
         frame
     }
 
-    fn simulate_step(&mut self, job: &Job, frame: &mut VmFrame) -> photo::PhotoMode {
+    fn simulate_step(&mut self, job: &mut Job, frame: &mut VmFrame) -> photo::PhotoMode {
         let started = Instant::now();
         let errors = self.vm.tick_level(job.batch.step);
         self.diagnostics.last_tick = started.elapsed();
@@ -124,7 +127,7 @@ impl Simulation {
         self.take_audio_commands(frame);
         let photo = photo::PhotoMode::read(&mut self.vm);
         if !photo.active {
-            self.find_drawn_without_model(job);
+            self.refresh_render_marks(job);
         }
         for &actor in job.visible.iter().chain(&self.render_marks.marked).filter(|_| !photo.active) {
             if let Err(error) = self.vm.mark_rendered(actor) {
@@ -184,3 +187,7 @@ impl Simulation {
         self.poses.posed.insert(actor);
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-bevy-host/play/vm_thread/run.rs"]
+mod tests;

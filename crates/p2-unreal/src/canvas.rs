@@ -4,7 +4,7 @@ use p2_assets::{Font, read_font};
 
 pub use p2_handoff::{CanvasItem, SlotPlan, actor_calls, call_slots, slot_plans};
 mod actors;
-pub use actors::{CanvasActorSample, CanvasModel, DrawSkin};
+pub use actors::{CanvasActorSample, CanvasEffect, CanvasModel, CanvasParent, DrawSkin};
 use p2_math::{Rotator, Vector};
 use rustc_hash::FxHashMap;
 use crate::native_id::group;
@@ -18,6 +18,7 @@ const CHAR_WIDTH: f32 = 8.0;
 const CHAR_HEIGHT: f32 = 16.0;
 const UNDERSCORE: char = '_';
 const PORTAL_FOV: f32 = 90.0;
+const SPRITELESS_REND_MAP: i32 = 30;
 const PIXEL_CENTRE: f32 = 0.5;
 const FRAME_RATE_MARGIN: i32 = 16;
 const FRAME_RATE_TOP: f32 = 96.0;
@@ -239,24 +240,29 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn draw_actor(&mut self, canvas: ObjectId, args: &[Value]) -> Result<Option<Value>, Error> {
-        let clears = bool_arg(args, 2);
+        let (wireframe, clears) = (bool_arg(args, 1), bool_arg(args, 2));
         if let Some(actor) = object_arg(args, 0) {
-            let (fov, view) = if let Some(player) = self.canvas_player(canvas) {
+            let (fov, view, viewer) = if let Some(player) = self.canvas_player(canvas) {
                 let fov = optional_float(args, 3, self.store.read_or(player, classes::Controller::FovAngle, 0.0));
-                let (_, eye, rotation) = self.controller_view(player)?;
-                (fov, Some((eye, rotation)))
+                let (viewer, eye, rotation) = self.controller_view(player)?;
+                (fov, Some((eye, rotation)), viewer)
             } else {
-                (float_arg(args, 3), None)
+                (float_arg(args, 3), None, None)
             };
-            let store = &self.store;
-            let draw_scale = store.read_or(actor, classes::Actor::DrawScale, 0.0);
-            let scale = store.vector(actor, classes::Actor::DrawScale3D).map(|s| s * draw_scale);
-            let sample = self.canvas_actor(actor);
-            let (location, rotation) = (sample.location, sample.rotation);
+            // The camera callback can change these modes or give the viewport another controller.
+            let controller = self.canvas_player(canvas);
+            let scene = actors::CanvasScene {
+                viewer,
+                controller,
+                behind: controller.is_some_and(|player| self.store.read_or(player, classes::PlayerController::bBehindView, false)),
+                sprites_shown: wireframe || controller.is_none_or(|player| self.store.read_or(player, classes::PlayerController::RendMap, 0) != SPRITELESS_REND_MAP),
+                show_flags: controller.and_then(|player| self.store.word(player, classes::PlayerController::ShowFlags)).map(|(flags, _)| flags),
+            };
+            let sample = self.sample_canvas_tree(actor, scene)?;
+            let (location, rotation, scale) = (sample.location, sample.rotation, sample.scale);
             let canvas = &mut self.media.canvas;
             let clear_z = std::mem::take(&mut canvas.clear_next) || clears;
-            canvas.actors.push(sample);
-            canvas.items.push(CanvasItem::Actor { actor, wireframe: bool_arg(args, 1), clear_z, fov, location, rotation, scale, view });
+            canvas.items.push(CanvasItem::Actor { actor, wireframe, clear_z, fov, location, rotation, scale, view });
         } else if clears {
             self.media.canvas.clear_next = true;
         }

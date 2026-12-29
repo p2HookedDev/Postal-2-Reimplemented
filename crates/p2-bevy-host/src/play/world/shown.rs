@@ -51,7 +51,7 @@ impl Shown {
             let from = old.hud.draws.get(key)?;
             let to = new.hud.draws.get(key)?;
             to.pose.as_ref()?;
-            (from.model == to.model).then_some(from.pose.as_deref()?)
+            (from.root == to.root && from.model == to.model).then_some(from.pose.as_deref()?)
         };
         self.canvas_from.retain(|key, _| continuing(key).is_some());
         for &key in old.hud.draws.keys() {

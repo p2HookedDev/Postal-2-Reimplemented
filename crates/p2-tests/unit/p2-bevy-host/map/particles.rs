@@ -1,4 +1,5 @@
 use super::*;
+use super::repeats::place_repeats;
 use super::sprites::drawn_location;
 
 #[test]
@@ -71,7 +72,6 @@ fn an_emitter_on_a_bone_is_never_drawn_or_stepped_where_the_game_keeps_its_actor
 #[test]
 fn the_particle_step_never_draws_or_steps_a_flash_on_a_weapon_where_the_game_keeps_it() {
     use bevy::app::{App, TaskPoolPlugin, Update};
-    use p2_particles::{EmitterProperties, EmitterSettings};
     let (flash, weapon) = (ObjectId::from_index(1), ObjectId::from_index(2));
     let (kept_at, tick) = ([5.0, 0.0, 0.0], 1.0 / 120.0);
     let mut app = App::new();
@@ -83,9 +83,8 @@ fn the_particle_step_never_draws_or_steps_a_flash_on_a_weapon_where_the_game_kee
     app.insert_resource(play);
     let parent = app.world_mut().spawn(Transform::default()).id();
     app.world_mut().spawn((Transform::default(), SceneView::default()));
-    let props = EmitterProperties { max_particles: 1, ..EmitterProperties::default() };
-    let simulation = Emitter::new(EmitterSettings::default(), vec![props], 1);
-    app.insert_resource(Particles { actors: vec![particle_actor(flash, parent, simulation, Vec::new())], ..Particles::default() });
+    app.init_resource::<Particles>();
+    app.world_mut().resource_mut::<Particles>().add_flash(flash, parent);
     app.add_systems(Update, present_particles);
     let frame = |app: &mut App| {
         app.world_mut().resource_mut::<Play>().world_mut().expect("a world").present_step(tick);
@@ -119,6 +118,8 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         bounds: None,
         zone_box: None,
         overlay: None,
+        canvas_view: None,
+        repeats: Vec::new(),
         name: String::new(),
         zone_seen: true,
         drawn: true,
@@ -132,6 +133,27 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         burning: false,
         tag: p2_unreal::NameId::NONE,
         removal: Removal::Running,
+    }
+}
+
+impl Particles {
+    pub(in crate::map) fn add_flash(&mut self, flash: ObjectId, parent: Entity) {
+        let props = p2_particles::EmitterProperties {
+            max_particles: 1,
+            coordinate_system: CoordinateSystem::Relative,
+            automatic_initial_spawning: false,
+            initial_particles_per_second: 1000.0,
+            ..Default::default()
+        };
+        let simulation = Emitter::new(Default::default(), vec![props], 1);
+        let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new(), texture: None };
+        self.actors.push(particle_actor(flash, parent, simulation, vec![draw]));
+    }
+
+    pub(in crate::map) fn set_flash_space(&mut self, coordinate_system: CoordinateSystem) {
+        let simulation = &mut self.actors[0].simulation;
+        let props = simulation.emitters()[0].props().clone();
+        simulation.set_properties(0, p2_particles::EmitterProperties { coordinate_system, ..props });
     }
 }
 
@@ -433,4 +455,161 @@ fn hidden_slots_clear_once_and_refill_on_reentry() {
     }
     fill(&mut slot, true);
     assert_eq!(slot.emitters[0].sprites.len(), count);
+}
+
+const EVERY_KIND: [EmitterKind; 5] = [EmitterKind::Sprite, EmitterKind::Strip, EmitterKind::Mesh, EmitterKind::Beam, EmitterKind::Spark];
+
+fn actor_of_every_kind(coordinate_system: CoordinateSystem, at: Vector, parent: Entity) -> ParticleActor {
+    use p2_particles::{EmitterProperties, FirstUpdate};
+    let props = EVERY_KIND.map(|kind| EmitterProperties { kind, coordinate_system, max_particles: 3, automatic_initial_spawning: false, ..EmitterProperties::default() });
+    let mut simulation = Emitter::new(Default::default(), props.to_vec(), 1);
+    simulation.tick(1.0 / 60.0, at, [0; 3].into());
+    for index in 0..EVERY_KIND.len() {
+        for step in 1..=3u8 {
+            simulation.spawn_one(index, [10.0 * f32::from(step), 4.0, 2.0].into(), FirstUpdate::Skip);
+        }
+    }
+    let draws = EVERY_KIND.map(|kind| EmitterDraw { disabled: false, mesh_reach: (kind == EmitterKind::Mesh).then_some(1.0), pending_model: None, name: String::new(), texture: None });
+    let mut actor = particle_actor(ObjectId::from_index(1), parent, simulation, draws.into());
+    (actor.turn.owner, actor.turn.shown, actor.turn.seen) = (*actor.simulation.owner(), 1.0, true);
+    actor
+}
+
+fn places(slot: &DrawnActor) -> Vec<Vec<Vector>> {
+    slot.emitters.iter().map(|DrawnEmitter { sprites, strip, beams, sparks, meshes, .. }| {
+        let sprites = sprites.iter().map(|sprite| sprite.location);
+        let beams = beams.iter().flat_map(|beam| &beam.points).map(|point| point.location);
+        let sparks = sparks.iter().flat_map(|spark| [spark.from, spark.to]);
+        sprites.chain(strip.iter().map(|point| point.location)).chain(beams).chain(sparks).chain(meshes.iter().map(|mesh| mesh.location)).collect()
+    }).collect()
+}
+
+#[test]
+fn every_kind_follows_its_owner_on_a_frame_without_a_tick() {
+    use hud::canvas_actors::CanvasEmitter;
+    use p2_particles::View;
+    let [first, moved, second] = [[100.0, 20.0, 0.0], [130.0, -40.0, 8.0], [0.0, 500.0, 30.0]].map(Vector::from);
+    let quarter_turn = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].map(Vector::from);
+    let half_turn = [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]].map(Vector::from);
+    let bone = CanvasEmitter { slot: 1, place: crate::play::BoneFrame { location: second, axes: half_turn }.placement(), view: None, shown: None };
+    let snapshot = crate::play::ActorSnapshot::kept_at([0.0; 3], None);
+    let mut misplaced = Vec::new();
+    for coordinate_system in [CoordinateSystem::Relative, CoordinateSystem::Independent] {
+        let mut world = bevy::ecs::world::World::new();
+        let parent = world.spawn_empty().id();
+        let mut actor = actor_of_every_kind(coordinate_system, first, parent);
+        let mut original = DrawnActor::default();
+        fill_draw_buffers(&actor, &mut original, true, View::default());
+        let ticked = places(&original);
+
+        let turn = emitter_turn(Some((moved, [0, 16384, 0].into())), &snapshot, Vector::ZERO, 0.0, 1.0);
+        assert_eq!(turn.step, None);
+        actor.turn = Turn { seen: true, ..turn };
+        assert_eq!(actor.simulation.owner().location, first);
+        fill_draw_buffers(&actor, &mut original, true, View::default());
+        let mut slots = Vec::new();
+        place_repeats(&mut world.commands(), &mut actor, [bone].into_iter(), Vec3::ZERO);
+        fill_repeats(std::slice::from_ref(&actor), &mut slots, |_| View::default());
+
+        for (pose, shown, location, axes) in [("original", &original, moved, quarter_turn), ("repeat", &slots[0].shown, second, half_turn)] {
+            for ((kind, before), after) in EVERY_KIND.iter().zip(&ticked).zip(&places(shown)) {
+                assert!(!before.is_empty(), "{kind:?}");
+                assert_eq!(before.len(), after.len(), "{pose} {kind:?}");
+                let expected = |at: Vector| if coordinate_system == CoordinateSystem::Relative { p2_math::rotate_by(&axes, at - first) + location } else { at };
+                if before.iter().zip(after).any(|(&before, &after)| (after - expected(before)).size() >= 0.01) {
+                    misplaced.push((pose, *kind, coordinate_system));
+                }
+            }
+        }
+    }
+    assert!(misplaced.is_empty(), "{misplaced:?}");
+}
+
+#[test]
+fn the_culling_box_is_measured_again_only_for_a_move_the_step_does_not_see() {
+    let [first, moved] = [[100.0, 20.0, 0.0], [130.0, -40.0, 8.0]].map(Vector::from);
+    let snapshot = crate::play::ActorSnapshot::kept_at([0.0; 3], None);
+    let turn = |at: Vector, step: f32| emitter_turn(Some((at, [0; 3].into())), &snapshot, Vector::ZERO, step, 1.0);
+    let (paused, tick) = (0.0, 1.0 / 60.0);
+    for coordinate_system in [CoordinateSystem::Relative, CoordinateSystem::Independent] {
+        let mut actor = actor_of_every_kind(coordinate_system, first, Entity::PLACEHOLDER);
+        let there = particles_box(&actor, actor.turn.owner).unwrap();
+        let shift = if coordinate_system == CoordinateSystem::Relative { Vec3::from(to_bevy(moved - first)) } else { Vec3::ZERO };
+        let same = |found: Option<(Vec3, Vec3)>, shift: Vec3| {
+            let (min, max) = found.expect("a box");
+            min.abs_diff_eq(there.0 + shift, 0.01) && max.abs_diff_eq(there.1 + shift, 0.01)
+        };
+
+        for step in [paused, tick] {
+            move_bounds(&mut actor, &turn(first, step));
+            assert!(actor.bounds.is_none(), "the emitter stands still");
+        }
+        move_bounds(&mut actor, &turn(moved, tick));
+        assert!(actor.bounds.is_none(), "the step measures it");
+        for back in [paused, tick] {
+            let away = turn(moved, paused);
+            move_bounds(&mut actor, &away);
+            assert!(same(actor.bounds, shift), "{coordinate_system:?}");
+            actor.turn = away;
+            let returned = turn(first, back);
+            move_bounds(&mut actor, &returned);
+            assert!(same(actor.bounds, Vec3::ZERO), "{coordinate_system:?} back in a step of {back}");
+            actor.turn = returned;
+        }
+        assert_eq!(actor.simulation.owner().location, first);
+    }
+}
+
+#[test]
+fn a_repeat_moves_relative_particles_of_every_kind_and_leaves_world_ones() {
+    use hud::canvas_actors::CanvasEmitter;
+    use p2_particles::View;
+    let first = Vector::from([100.0, 20.0, 0.0]);
+    let second = Vector::from([0.0, 500.0, 30.0]);
+    let quarter_turn = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].map(Vector::from);
+    let bone = CanvasEmitter { slot: 1, place: crate::play::BoneFrame { location: second, axes: quarter_turn }.placement(), view: None, shown: None };
+    for coordinate_system in [CoordinateSystem::Relative, CoordinateSystem::Independent] {
+        let mut world = bevy::ecs::world::World::new();
+        let parent = world.spawn_empty().id();
+        let mut actor = actor_of_every_kind(coordinate_system, first, parent);
+        (actor.liquid, actor.fluid) = (Some(LiquidRole::Trail), Some(FluidType::Blood));
+        let mut original = DrawnActor::default();
+        fill_draw_buffers(&actor, &mut original, true, View::default());
+        assert!(original.liquid.is_some());
+        let original = places(&original);
+
+        let mut slots = Vec::new();
+        place_repeats(&mut world.commands(), &mut actor, [bone].into_iter(), Vec3::ZERO);
+        fill_repeats(std::slice::from_ref(&actor), &mut slots, |_| View::default());
+        world.flush();
+        let [repeat] = &slots[..] else { panic!("one repeat") };
+        assert_eq!((repeat.source, repeat.shown.overlay, repeat.shown.seen), (parent, Some(1), true));
+        assert!(repeat.shown.liquid.is_none(), "liquid effects see the emitter once");
+        let copy = repeat.shown.parent;
+        let repeated = places(&repeat.shown);
+        for ((kind, before), after) in EVERY_KIND.iter().zip(&original).zip(&repeated) {
+            assert!(!before.is_empty(), "{kind:?}");
+            assert_eq!(before.len(), after.len(), "{kind:?}");
+            for (&before, &after) in before.iter().zip(after) {
+                let from = before - first;
+                let expected = if coordinate_system == CoordinateSystem::Relative { second + Vector::from([-from.y, from.x, from.z]) } else { before };
+                assert!((after - expected).size() < 0.01, "{kind:?} {coordinate_system:?}: {after:?} {expected:?}");
+            }
+        }
+
+        place_repeats(&mut world.commands(), &mut actor, std::iter::empty(), Vec3::ZERO);
+        fill_repeats(std::slice::from_ref(&actor), &mut slots, |_| View::default());
+        assert!(!slots[0].shown.seen);
+        assert!(places(&slots[0].shown).iter().all(Vec::is_empty));
+
+        place_repeats(&mut world.commands(), &mut actor, [bone].into_iter(), Vec3::ZERO);
+        fill_repeats(std::slice::from_ref(&actor), &mut slots, |_| View::default());
+        assert_eq!(slots[0].shown.parent, copy);
+        assert_eq!(places(&slots[0].shown), repeated);
+        actor.turn.seen = false;
+        fill_repeats(std::slice::from_ref(&actor), &mut slots, |_| View::default());
+        assert!(!slots[0].shown.seen, "a hidden emitter hides its repeats");
+        fill_repeats(&[], &mut slots, |_| View::default());
+        assert!(slots.is_empty());
+    }
 }

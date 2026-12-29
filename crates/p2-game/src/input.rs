@@ -1,5 +1,5 @@
 use bevy::app::{App, Plugin, Update};
-use bevy::ecs::prelude::{MessageReader, Res, ResMut, Single};
+use bevy::ecs::prelude::{Local, MessageReader, Res, ResMut, Single};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::input::keyboard::{KeyCode, KeyboardInput};
 use bevy::input::mouse::{AccumulatedMouseMotion, MouseButton, MouseButtonInput, MouseWheel};
@@ -25,44 +25,92 @@ fn read_player_input(
     motion: Res<AccumulatedMouseMotion>,
     window: Single<&Window>,
     (mut keyboard, mut clicks, mut wheel): (MessageReader<KeyboardInput>, MessageReader<MouseButtonInput>, MessageReader<MouseWheel>),
+    mut physical: Local<PhysicalKeys>,
     mut input: ResMut<PlayerInput>,
 ) {
-    if !window.focused {
-        buttons.release_all();
-    }
     input.typed.clear();
     input.key_events.clear();
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    input.toggle_fullscreen = window.focused && alt && keys.any_just_pressed(ENTER);
+    input.playing = true;
+    input.toggle_fullscreen = false;
+    input.cursor = window.cursor_position().map(|position| position.to_array());
+    if !window.focused {
+        buttons.release_all();
+        keyboard.clear();
+        clicks.clear();
+        wheel.clear();
+        physical.down.clear();
+        physical.fullscreen.clear();
+        input.mouse = [0.0; 2];
+        let PlayerInput { key_events, held, .. } = &mut *input;
+        key_events.extend(held.drain(..).map(|name| (name, false)));
+        return;
+    }
     for key in keyboard.read() {
-        let pressed = key.state == ButtonState::Pressed;
-        if pressed && let Some(text) = &key.text {
+        if key.state == ButtonState::Pressed && let Some(text) = &key.text {
             input.typed.push_str(text);
         }
-        let alt_enter = alt && ENTER.contains(&key.key_code);
-        let Some(name) = engine_key(key.key_code).filter(|_| window.focused && !alt_enter && !takes_key(key.key_code)) else { continue };
-        if pressed || !keys.get_pressed().any(|&other| engine_key(other) == Some(name)) {
-            input.key_events.push((name, pressed));
-        }
+        physical.change(key.key_code, key.state, &mut input);
     }
-    for click in clicks.read().filter(|_| window.focused) {
+    for click in clicks.read() {
         if let Some(name) = mouse_key(click.button) {
             input.key_events.push((name, click.state == ButtonState::Pressed));
         }
     }
-    for notch in wheel.read().filter(|notch| window.focused && notch.y != 0.0) {
+    for notch in wheel.read().filter(|notch| notch.y != 0.0) {
         let name = if notch.y > 0.0 { "MouseWheelUp" } else { "MouseWheelDown" };
         input.key_events.extend([(name, true), (name, false)]);
     }
-    input.cursor = window.cursor_position().map(|position| position.to_array());
-    input.playing = true;
     input.held.clear();
-    input.held.extend(keys.get_pressed().filter(|&&key| !takes_key(key)).filter_map(|&key| engine_key(key)));
+    physical.fullscreen.retain(|&key| keys.pressed(key));
+    physical.down.clear();
+    for &key in keys.get_pressed() {
+        let Some(name) = engine_key(key).filter(|_| !takes_key(key) && !physical.fullscreen.contains(&key)) else { continue };
+        physical.down.push(key);
+        if !input.held.contains(&name) {
+            input.held.push(name);
+        }
+    }
     input.held.extend(buttons.get_pressed().filter_map(|&button| mouse_key(button)));
-    input.mouse = if window.focused { [motion.delta.x, -motion.delta.y] } else { [0.0, 0.0] };
+    input.mouse = [motion.delta.x, -motion.delta.y];
 }
 
 const ENTER: [KeyCode; 2] = [KeyCode::Enter, KeyCode::NumpadEnter];
+
+#[derive(Default)]
+struct PhysicalKeys {
+    down: Vec<KeyCode>,
+    fullscreen: Vec<KeyCode>,
+}
+
+impl PhysicalKeys {
+    fn change(&mut self, key: KeyCode, state: ButtonState, input: &mut PlayerInput) {
+        let Some(name) = engine_key(key).filter(|_| !takes_key(key)) else { return };
+        let pressed = state == ButtonState::Pressed;
+        if self.fullscreen.contains(&key) {
+            if !pressed {
+                self.fullscreen.retain(|&held| held != key);
+            }
+            return;
+        }
+        if pressed == self.down.contains(&key) {
+            return;
+        }
+        if pressed && ENTER.contains(&key) && self.down.iter().any(|held| matches!(held, KeyCode::AltLeft | KeyCode::AltRight)) {
+            self.fullscreen.push(key);
+            input.toggle_fullscreen = true;
+            return;
+        }
+        if !pressed {
+            self.down.retain(|&held| held != key);
+        }
+        if !self.down.iter().any(|&held| engine_key(held) == Some(name)) {
+            input.key_events.push((name, pressed));
+        }
+        if pressed {
+            self.down.push(key);
+        }
+    }
+}
 
 fn mouse_key(button: MouseButton) -> Option<&'static str> {
     match button {
@@ -175,3 +223,7 @@ fn engine_key(key: KeyCode) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+#[path = "../../p2-tests/unit/p2-game/input.rs"]
+mod tests;

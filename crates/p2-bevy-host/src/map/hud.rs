@@ -13,6 +13,10 @@ const CLASS_CLASS: &str = "Class";
 #[derive(Resource, Default)]
 pub struct Hud {
     motion: weapon_motion::WeaponMotion,
+    placed: FxHashMap<crate::play::DrawKey, canvas_actors::ModelDraw>,
+    /// In drawing order, which the numbers in `placed` do not keep: they count direct calls before attached ones.
+    emitters: FxHashMap<ObjectId, Vec<canvas_actors::CanvasEmitter>>,
+    sprites: FxHashMap<crate::play::DrawKey, canvas_actors::sprites::CanvasSprite>,
     last_shot_weapon: Option<ObjectId>,
     pub(super) movies: Movies,
     pub(super) hud_assets: HudAssets,
@@ -31,6 +35,9 @@ impl Hud {
         }
         self.movies.stop(commands);
         self.canvas_actors.clear();
+        self.placed.clear();
+        self.emitters.clear();
+        self.sprites.clear();
         self.motion = Default::default();
         self.last_shot_weapon = None;
     }

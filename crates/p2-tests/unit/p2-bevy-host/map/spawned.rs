@@ -337,3 +337,24 @@ fn a_texture_build_stays_pending_after_it_finishes_until_it_is_taken_in() {
     world.resource_mut::<SpawnedActors>().texture_builds.clear();
     assert_eq!(world.resource::<SpawnedActors>().pending(), 0);
 }
+
+#[test]
+fn a_canvas_sprite_never_takes_the_image_reserved_for_a_texture_still_being_read() {
+    use bevy::ecs::system::RunSystemOnce;
+    const PATH: &str = "Icons.First";
+    fn read(mut session: ResMut<Session>, mut spawned: ResMut<SpawnedActors>, assets: AssetStores) -> Option<Handle<Image>> {
+        session.canvas_texture(PATH, &mut spawned, &assets).map(|texture| texture.image)
+    }
+    let mut app = load::tests::host();
+    let world = app.world_mut();
+    let pool = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+    let image = world.resource::<Assets<Image>>().reserve_handle();
+    let build = TextureBuild { image: image.clone(), task: pool.spawn(std::future::pending()) };
+    world.resource_mut::<SpawnedActors>().texture_builds.insert(PATH.to_owned(), build);
+    assert_eq!(world.run_system_once(read).unwrap(), None);
+    assert_eq!(world.resource::<SpawnedActors>().pending(), 1);
+    for (texture, expected) in [(None, None), (Some(ActorTexture { image: image.clone(), texels: 64.0, blending: None }), Some(image))] {
+        world.resource_mut::<SpawnedActors>().actor_textures.insert(PATH.to_owned(), texture);
+        assert_eq!(world.run_system_once(read).unwrap(), expected);
+    }
+}

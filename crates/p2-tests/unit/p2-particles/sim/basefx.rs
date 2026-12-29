@@ -1,7 +1,7 @@
 use super::StripOrder;
 use crate::math::Vector;
 use crate::props::{Range, RangeVector};
-use crate::{Emitter, EmitterKind, EmitterProperties, EmitterSettings, ShapeExtend};
+use crate::{CoordinateSystem, Emitter, EmitterKind, EmitterProperties, EmitterSettings, Owner, ShapeExtend};
 
 #[test]
 fn strip_runs_from_the_nozzle_along_the_arc() {
@@ -70,6 +70,38 @@ fn bounds_hold_the_ribbon() {
     }
     emitter.emitters_mut()[0].set_disabled(true);
     assert_eq!(emitter.bounds(0, 1.0), None);
+}
+
+#[test]
+fn bounds_surround_the_particles_as_drawn_at_any_owner() {
+    let ticked = Owner { location: [100.0, 20.0, 0.0].into(), ..Owner::default() };
+    let moved = Owner { location: [-400.0, 60.0, 8.0].into(), rotation: [0, 16384, 0].into(), ..ticked };
+    for coordinate_system in [CoordinateSystem::Independent, CoordinateSystem::Relative, CoordinateSystem::Absolute] {
+        let props = EmitterProperties {
+            coordinate_system,
+            max_particles: 1,
+            automatic_initial_spawning: false,
+            lifetime_range: Range::new(10.0, 10.0),
+            seconds_before_inactive: 0.0,
+            ..EmitterProperties::default()
+        };
+        let mut emitter = Emitter::new(EmitterSettings::default(), vec![props], 1);
+        emitter.tick_owner(0.1, ticked);
+        emitter.spawn_one(0, [30.0, 4.0, 2.0].into(), crate::FirstUpdate::Skip);
+        emitter.tick_owner(0.1, ticked);
+        let particle = &emitter.emitters()[0];
+        let relative = coordinate_system == CoordinateSystem::Relative;
+        assert_eq!(particle.sprite_bounds.is_some(), !relative, "{coordinate_system:?}");
+        for reach in [2.0, 3.0] {
+            for owner in [ticked, moved] {
+                let drawn = particle.sprites(owner, crate::View::default()).next().unwrap().location;
+                let (min, max) = particle.bounds(owner, reach).unwrap();
+                assert!(((min + max) * 0.5 - drawn).size() < 0.01, "{coordinate_system:?} {min:?} {max:?} {drawn:?}");
+            }
+            assert_eq!(particle.bounds(ticked, reach), emitter.bounds(0, reach));
+            assert_eq!(particle.bounds(moved, reach) != emitter.bounds(0, reach), relative, "{coordinate_system:?}");
+        }
+    }
 }
 
 #[test]

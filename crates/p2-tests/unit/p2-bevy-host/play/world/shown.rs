@@ -1,5 +1,7 @@
 use super::*;
 
+mod shown_route;
+
 #[test]
 fn canvas_interpolation_tracks_each_occurrence_and_forgets_a_replaced_mesh() {
     let actor = ObjectId::from_index(7);
@@ -12,14 +14,15 @@ fn canvas_interpolation_tracks_each_occurrence_and_forgets_a_replaced_mesh() {
     let channel = |time| ChannelPose { animation: Arc::clone(&animation), sequence: 0, time, looping: false, tween: None };
     let frame = |swap: bool| {
         let mut frame = VmFrame::default();
-        let draws = [0.0, 0.4, 0.6].into_iter().enumerate().map(|(call, time)| {
+        let draws = [0.0, 0.4, 0.6, 0.2, 0.1].into_iter().enumerate().map(|(call, time)| {
             let path = if swap && call == 2 { "Rifle" } else { "Hands" };
             let model = Arc::new(CanvasMesh { path: path.into(), skins: vec![], static_mesh: false, unlit: false });
             let pose = ActorPose {
                 base: Some(channel(time)), blends: vec![], scales: vec![], controls: vec![], directions: vec![], root_pin: None, vertex: None,
             };
             let place = p2_render::lighting::actor_light::ActorPlace { location: Vector::ZERO, rotation: Rotator::ZERO, glow: 0 };
-            ((actor, call), CanvasDraw { place, model: Some(model), pre_pivot: Vector::ZERO, pose: Some(Box::new(pose)), ragdoll: None })
+            let root = (call >= 3).then_some((ObjectId::from_index(1), usize::from(swap && call == 3)));
+            ((actor, call), CanvasDraw { root, children: Vec::new(), place, model: Some(model), effect: None, pre_pivot: Vector::ZERO, pose: Some(Box::new(pose)), ragdoll: None })
         });
         frame.hud.draws = Arc::new(draws.collect());
         frame
@@ -28,7 +31,7 @@ fn canvas_interpolation_tracks_each_occurrence_and_forgets_a_replaced_mesh() {
     shown.tick(&frame(false), &frame(true), &FxHashMap::default(), &mut FxHashSet::default());
     shown.glide = Glide { to_mid: 1.0, to_newest: 0.5 };
     let next = channel(0.8);
-    for (call, expected) in [0.4, 0.6, 0.8].into_iter().enumerate() {
+    for (call, expected) in [0.4, 0.6, 0.8, 0.8, 0.45].into_iter().enumerate() {
         assert!((shown.canvas_time((actor, call), 0, &next) - expected).abs() < 1e-6);
     }
     assert_eq!(shown.channel_time(actor, 0, &next), 0.8);

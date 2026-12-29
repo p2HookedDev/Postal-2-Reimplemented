@@ -10,6 +10,8 @@ use crate::enums::{EDrawType, EProbe};
 use crate::{FunctionProfiling, NameId, ObjectId, Value, Vm};
 use Value::{Bool, Byte, Float, Int, Name, Object};
 
+mod dual_draw;
+
 const PACKAGE: &str = "Fixture";
 const CLASS: &str = "Actor";
 const AT: &str = "PlayAnimAt";
@@ -416,6 +418,53 @@ fn switching_back_reuses_a_cached_channel_only_until_the_other_mesh_is_queried()
         }
         channel_call(&mut vm, actor, SWAP, [Object(Some(mesh)), Bool(false)]);
         assert_eq!(channel_call(&mut vm, actor, PLAYING, [Int(1)]), Some(Bool(false)), "{query}");
+    }
+}
+
+#[test]
+fn a_mesh_draw_or_a_tick_on_another_mesh_ends_cached_playback() {
+    #[derive(Debug)]
+    enum Seen { Never, HostRead, Draw(EDrawType), Tick }
+    use Seen::{Draw, HostRead, Never, Tick};
+    const DRAW: &str = "DrawActor";
+    const DELTA: f32 = 0.125;
+    const FRAME: f32 = 0.25;
+
+    let (mut vm, actor, mesh, _) = channel_fixture("channel-seen-swap");
+    let (other, _) = alternate_body(&mut vm);
+    let vertex = vm.stub("Meshes.One", p2_assets::VERT_MESH_CLASS);
+    let canvas = vm.stub("Fixture.Display", "Canvas");
+    let idle = vm.intern(IDLE);
+    vm.call_native(DRAW, Some(canvas), &mut [Object(Some(actor))]).unwrap();
+    vm.update_animation(actor, DELTA).unwrap();
+    assert!(!vm.has_animation(actor));
+    for mode in [FunctionProfiling::Off, FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for detour in [None, Some(other), Some(vertex)] {
+            for seen in [Never, HostRead, Tick, Draw(EDrawType::Sprite), Draw(EDrawType::Mesh)] {
+                channel_call(&mut vm, actor, AT, [Name(idle), Float(1.0), Float(0.0), Int(0), Float(FRAME)]);
+                channel_call(&mut vm, actor, SWAP, [Object(detour), Bool(false)]);
+                match seen {
+                    Never => {}
+                    HostRead => assert!(vm.pose_sample(actor).is_none()),
+                    Draw(shown) => {
+                        assert!(vm.store.set(actor, Actor::DrawType, Byte(shown as u8)));
+                        vm.call_native(DRAW, Some(canvas), &mut [Object(Some(actor))]).unwrap();
+                        assert!(vm.store.set(actor, Actor::DrawType, Byte(EDrawType::Mesh as u8)));
+                        let sample = vm.take_canvas_actors().pop().unwrap();
+                        let drawn = detour.filter(|_| shown == EDrawType::Mesh);
+                        assert_eq!(sample.model.map(|model| model.mesh), drawn);
+                        assert_eq!(sample.pose.is_some(), drawn.is_some());
+                    }
+                    Tick => vm.update_animation(actor, DELTA).unwrap(),
+                }
+                channel_call(&mut vm, actor, SWAP, [Object(Some(mesh)), Bool(false)]);
+                let kept = detour.is_none() || matches!(seen, Never | HostRead | Draw(EDrawType::Sprite));
+                let playback = vm.channel(actor, 0).map(|channel| (channel.sequence, channel.frame));
+                assert_eq!(playback, kept.then_some((idle, FRAME)), "{seen:?} on {detour:?}");
+                assert_eq!(channel_call(&mut vm, actor, PLAYING, [Int(0)]), Some(Bool(kept)));
+            }
+        }
     }
 }
 

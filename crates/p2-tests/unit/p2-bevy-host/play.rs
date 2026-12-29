@@ -68,13 +68,14 @@ fn only_the_cameras_draw_never_the_sun_alone() {
     let (mut camera, overlay) = ([e(1), e(3), e(5)], [e(7)]);
     camera.sort_unstable();
     let seen: [&[Entity]; 2] = [&camera, &overlay];
-    let shadow_only = EntityHashSet::from_iter([e(20)]);
+    let shadow_only = EntityHashSet::from_iter([e(1), e(20)]);
     let mut drawn = DrawnEntities::default();
     drawn.fill(&seen);
     assert!(camera_drew(&drawn, &seen, &shadow_only, e(3), Some(e(10))));
     assert!(camera_drew(&drawn, &seen, &shadow_only, e(7), None));
     assert!(!camera_drew(&drawn, &seen, &shadow_only, e(4), Some(e(10))));
     assert!(!camera_drew(&drawn, &seen, &shadow_only, e(5), Some(e(20))));
+    assert!(!camera_drew(&drawn, &seen, &shadow_only, e(1), None));
     drawn.fill(&[]);
     assert!(!camera_drew(&drawn, &[], &EntityHashSet::default(), e(1), None));
 }
@@ -452,7 +453,7 @@ fn fixed_jobs_keep_input_until_due_and_present_worker_results_between_steps() {
     frame(&mut world, 5);
     assert_eq!(world.resource::<FrameTimes>().vm_frames, 0);
     assert_eq!(world.resource::<Play>().backlog.mouse, [2.0, 3.0]);
-    world.resource_mut::<PlayerInput>().mouse = [0.0; 2];
+    assert_eq!(world.resource::<PlayerInput>().mouse, [0.0; 2]);
     frame(&mut world, 12);
     assert_eq!(world.resource::<FrameTimes>().vm_steps, 1);
     assert!(world.resource::<Play>().backlog.key_events.is_empty());

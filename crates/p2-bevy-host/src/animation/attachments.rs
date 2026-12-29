@@ -77,7 +77,7 @@ pub(super) fn follow_bones(
 pub(super) fn place_attached(
     mut poses: ResMut<Poses>,
     mut play: ResMut<Play>,
-    mut models: Query<(Entity, Ref<FollowActor>, &mut Transform, Has<CanvasDrawn>), Without<StaticActor>>,
+    mut models: Query<(Entity, Ref<FollowActor>, &mut Transform), (Without<StaticActor>, Without<CanvasDrawn>)>,
     on_bones: Query<&FollowBone>,
     mut buffers: Local<AttachedBuffers>,
 ) {
@@ -118,9 +118,9 @@ pub(super) fn place_attached(
     }
     for &(actor, entity) in skeletal_models.iter() {
         if let Some(base) = bases.get_mut(&actor)
-            && let Ok((_, follow, _, canvas_drawn)) = models.get(entity)
+            && let Ok((_, follow, _)) = models.get(entity)
         {
-            *base = Some((*follow, canvas_drawn));
+            *base = Some(*follow);
         }
     }
     let (slots, names, aliases, bones, animated) = (&mut poses.slots, &poses.names, &poses.aliases, &poses.bones, &poses.animated);
@@ -129,8 +129,8 @@ pub(super) fn place_attached(
         let drawn = *bones.get(&attachment.base)?.get(index)?;
         let told = told_bone(animated, attachment.base, index, drawn);
         let body = match bases.get(&attachment.base).copied().flatten() {
-            Some((base, canvas_drawn)) => {
-                let (location, rotation) = if canvas_drawn { world.tick_place(attachment.base) } else { world.place(attachment.base) }?;
+            Some(base) => {
+                let (location, rotation) = world.place(attachment.base)?;
                 base.mesh_matrix(location, rotation)?
             }
             None => *bone_bodies.get(&attachment.base)?,
@@ -147,7 +147,7 @@ pub(super) fn place_attached(
         }
     }
     for &entity in due_models.iter() {
-        let Ok((_, follow, mut transform, _)) = models.get_mut(entity) else { continue };
+        let Ok((_, follow, mut transform)) = models.get_mut(entity) else { continue };
         let Some(attachment) = world.actor(follow.actor).and_then(|actor| actor.attachment.as_ref()) else { continue };
         let Some((told, drawn)) = frame_of(attachment) else { continue };
         placed.push((follow.actor, attachment.base, BoneFrame::of(told), BoneFrame::of(drawn)));
@@ -162,7 +162,7 @@ pub(super) fn place_attached(
 pub(super) struct AttachedBuffers {
     generation: u64,
     bone_bodies: FxHashMap<ObjectId, Mat4>,
-    bases: FxHashMap<ObjectId, Option<(FollowActor, bool)>>,
+    bases: FxHashMap<ObjectId, Option<FollowActor>>,
     due_models: Vec<Entity>,
     skeletal_models: Vec<(ObjectId, Entity)>,
     emitters: Vec<(ObjectId, ObjectId)>,
@@ -179,13 +179,34 @@ fn bone_slot(
     if let Some(&(_, index, tag)) = known.iter().find(|(name, ..)| *name == attachment.bone_id) {
         return Some((index, tag));
     }
-    let alias = aliases.get(&attachment.base).and_then(|aliases| aliases.iter().find(|(alias, ..)| **alias == *attachment.bone));
-    let (index, tag) = match alias {
-        Some(&(_, index, tag)) => (index, tag),
-        None => (names.get(&attachment.base)?.iter().position(|name| **name == *attachment.bone)?, Mat4::IDENTITY),
-    };
+    let names = names.get(&attachment.base)?;
+    let aliases = aliases.get(&attachment.base).map_or(&[][..], AsRef::as_ref);
+    let (index, tag) = resolve_bone(names, aliases, &attachment.bone)?;
     known.push((attachment.bone_id, index, tag));
     Some((index, tag))
+}
+
+fn resolve_bone(names: &[String], aliases: &[(String, usize, Mat4)], bone: &str) -> Option<(usize, Mat4)> {
+    if let Some(&(_, index, tag)) = aliases.iter().find(|(alias, ..)| alias == bone) {
+        return Some((index, tag));
+    }
+    Some((names.iter().position(|name| name == bone)?, Mat4::IDENTITY))
+}
+
+impl CanvasPose {
+    pub(crate) fn body(&self, mut frame: Mat4, scale: Vector, pre_pivot: Vector) -> Option<Mat4> {
+        let mesh = &self.item.mesh;
+        let location = frame.w_axis.truncate().to_array().into();
+        frame.w_axis = Mat4::IDENTITY.w_axis;
+        let body = unreal_mesh_matrix(location, frame, scale, pre_pivot, mesh.scale, mesh.origin, mesh.rot_origin);
+        (body.determinant() != 0.0 && body.is_finite()).then_some(body)
+    }
+
+    pub(crate) fn child_frame(&self, body: Mat4, attachment: &crate::actors::BoneAttachment) -> Option<Mat4> {
+        let (index, tag) = resolve_bone(&self.item.bone_names, &self.item.aliases, &attachment.bone)?;
+        let bone = *self.bones.get(index)? * tag;
+        Some(attachment_frame(body, bone, attachment.relative_location, attachment.relative_rotation))
+    }
 }
 
 pub(crate) fn attached_transform(follow: &FollowActor, frame: Mat4) -> Transform {
