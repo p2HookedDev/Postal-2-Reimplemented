@@ -179,7 +179,7 @@ impl<L: LoaderRef> Vm<L> {
         if !find_spot(&mut Placing { vm: self, moved: Some(pawn) }, extent * EDGE_SPOT_EXTENT, &mut spot) || spot == location {
             return Ok(false);
         }
-        self.far_move_actor(pawn, spot, Encroachment::Checked)?;
+        self.far_move_actor(pawn, spot, Encroachment::Checked, crate::actors::FarMove::Detach)?;
         let mut velocity = self.store.vector(pawn, classes::Actor::Velocity);
         for axis in [0, 1] {
             velocity[axis] += self.rng.frand() * EDGE_JITTER - EDGE_JITTER * 0.5;

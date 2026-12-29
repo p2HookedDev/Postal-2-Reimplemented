@@ -4,6 +4,7 @@ use p2_script::flags::{CPF_OPTIONAL_PARM, CPF_PARM, CPF_RETURN_PARM};
 use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
 use Value::{Bool, Byte, Float, Int, Name, Object, Str};
 
+mod actor_calls;
 mod boundaries;
 mod collision_iteration;
 mod damage_order;
@@ -15,6 +16,7 @@ mod iterator_outputs;
 mod native_inputs;
 mod native_outputs;
 mod outputs;
+mod pure_calls;
 mod radius_outputs;
 mod sight_outputs;
 mod surfaces;
@@ -95,6 +97,14 @@ fn run_once(code: Script, flag: i32, body: impl Fn(Script) -> Script) -> Script 
     let code = body(branch(code, next as u16));
     assert_eq!(code.offset(), next);
     code
+}
+
+fn structure(p: &mut PackageBuilder, name: &str, fields: &[&str], ty: PropertyType) -> PropertyType {
+    let id = p.struct_type(name);
+    for &field in fields {
+        p.property(id, field, ty, 0);
+    }
+    PropertyType::Struct(id)
 }
 
 fn vector(x: f32, y: f32, z: f32) -> Value {

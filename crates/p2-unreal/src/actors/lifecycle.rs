@@ -1,5 +1,5 @@
 use p2_math::Vector;
-use crate::enums::{ENetRole, EPhysics};
+use crate::enums::{ENetMode, ENetRole, EPhysics};
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{ClassId, Error, Kind, ObjectId, LoaderRef, Value, Vm};
 use super::{BEGUN_EVENTS, SPAWN_EVENTS, SpawnExtras};
@@ -80,7 +80,7 @@ impl<L: LoaderRef> Vm<L> {
                 Some(Value::Float(value)) => value,
                 _ => 0.0,
             };
-            if self.store.default_flag(class, classes::Actor::bCollideWorld) || self.store.default_flag(class, classes::Actor::bCollideWhenPlacing) {
+            if self.needs_fit(|field| self.store.default_flag(class, field)) {
                 let (radius, height) = (default_float(self, classes::Actor::CollisionRadius), default_float(self, classes::Actor::CollisionHeight));
                 let mut location = crate::natives::vec3(Some(value));
                 if !crate::find_spot::find_spot(&mut crate::find_spot::Placing { vm: self, moved: None }, Vector::new(radius, radius, height), &mut location) {
@@ -100,7 +100,7 @@ impl<L: LoaderRef> Vm<L> {
             self.construct_link(actor);
         }
         for (name, text) in &extras.properties {
-            self.set_property_text(actor, name, text);
+            self.import_property_text(actor, name, text);
         }
         self.instance_emitters(actor);
         if self.store.is_a(actor, self.script.lookups.class_names.hud) {
@@ -129,9 +129,9 @@ impl<L: LoaderRef> Vm<L> {
         }
         let level_volume = self.level.and_then(|level| self.store.read_or(level, classes::Actor::PhysicsVolume, None));
         self.store.set(actor, classes::Actor::PhysicsVolume, Value::Object(level_volume));
+        self.relocate(actor);
         self.set_owner(actor, owner)?;
         self.store.set(actor, classes::Actor::Instigator, Value::Object(instigator));
-        self.relocate(actor);
         for event in SPAWN_EVENTS {
             self.event(actor, event, Vec::new())?;
             if self.store.is_deleted(actor) {
@@ -143,9 +143,7 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(None);
         }
         let at = self.store.vector(actor, classes::Actor::Location);
-        if !advanced && self.actor_encroachment(actor, at)? {
-            self.diagnostics.log.push(format!("SpawnActor failed because {} was encroaching", self.store.object(actor).path));
-            self.destroy(actor)?;
+        if !advanced && self.while_unlinked(actor, |vm| vm.spawn_blocked(actor, at))? {
             return Ok(None);
         }
         for event in BEGUN_EVENTS {
@@ -158,8 +156,10 @@ impl<L: LoaderRef> Vm<L> {
                 self.prepare_path(actor);
             }
         }
+        // SpawnActor checks deletion after PostBeginPlay, but returns the pointer
+        // even if SetInitialState or PostNetBeginPlay destroys the actor.
         if self.store.is_deleted(actor) {
-            return Ok(None);
+            return Ok(Some(actor));
         }
         let bases_itself = self.store.read_or(actor, classes::Actor::Base, None).is_none()
             && self.store.read_or(actor, classes::Actor::bCollideWorld, false)
@@ -168,12 +168,22 @@ impl<L: LoaderRef> Vm<L> {
         if bases_itself {
             self.find_base(actor)?;
         }
-        self.event(actor, crate::states::Event::PostNetBeginPlay, Vec::new())?;
-        if self.store.is_deleted(actor) {
-            return Ok(None);
+        if self.net_mode() != Some(ENetMode::Client) {
+            self.event(actor, crate::states::Event::PostNetBeginPlay, Vec::new())?;
         }
-        self.karma_mover_spawned(actor);
+        if !self.store.is_deleted(actor) {
+            self.karma_mover_spawned(actor);
+        }
         Ok(Some(actor))
+    }
+
+    fn spawn_blocked(&mut self, actor: ObjectId, at: Vector) -> Result<bool, Error> {
+        if !self.actor_encroachment(actor, at)? {
+            return Ok(false);
+        }
+        self.destroy(actor)?;
+        self.diagnostics.log.push(format!("SpawnActor failed because {} was encroaching", self.store.object(actor).path));
+        Ok(true)
     }
 
     pub(crate) fn set_owner(&mut self, actor: ObjectId, owner: Option<ObjectId>) -> Result<(), Error> {

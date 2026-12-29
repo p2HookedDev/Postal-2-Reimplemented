@@ -888,15 +888,6 @@ impl<L: LoaderRef> Vm<L> {
         self.store.object_ids.values().copied().filter(|&id| matches(self.store.object(id)) && filter.matches(self, id)).max()
     }
 
-    pub(crate) fn set_property_text(&mut self, object: ObjectId, name: &str, text: &str) {
-        let Some(class) = self.store.object(object).class else { return };
-        let Some(index) = self.store.property_index(class, name) else { return };
-        let ty = self.store.class(class).layout.properties[index].ty.clone();
-        if let Some(value) = self.import(&ty, text) {
-            self.store.set(object, name, value);
-        }
-    }
-
     pub(crate) fn enum_name(&mut self, enumeration: ObjectId, index: i32) -> NameId {
         let Ok(index) = usize::try_from(index) else { return NameId::NONE };
         if !ObjectFilter::Named("Enum").matches(self, enumeration) {

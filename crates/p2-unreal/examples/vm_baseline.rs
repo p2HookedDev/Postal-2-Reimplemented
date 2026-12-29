@@ -349,16 +349,121 @@ fn measure_probes() {
     }
 }
 
+fn measure_math() {
+    use Value::{Array, Float, Struct};
+    let (loader, _) = loaders(false);
+    let directions = || {
+        let mut vm = Vm::new(loader.clone());
+        move |n| {
+            let mut sum = 0;
+            for _ in 0..n {
+                let Some(Value::Vector(v)) = vm.call_native("VRand", None, &mut []).unwrap() else { panic!() };
+                sum += i64::from(v.x > 0.0) + 2 * i64::from(v.y > 0.0) + 4 * i64::from(v.z > 0.0);
+            }
+            sum
+        }
+    };
+    assert_eq!(measure("Directions", directions, 3, 1_786_142), 0);
+    for (name, count, input, expected) in [
+        ("TwoPoints", 2, 0.5, 2.0_f32),
+        ("FirstSegment", 64, 0.5, 2.0),
+        ("LastSegment", 64, 62.5, 126.0),
+        ("PastEnd", 64, 64.0, 0.0),
+    ] {
+        let points = (0..count).map(|i| Struct(vec![Float(i as f32), Float((2 * i + 1) as f32)])).collect();
+        let curve = Struct(vec![Array(points)]);
+        let prepare = || {
+            let mut vm = Vm::new(loader.clone());
+            let mut args = [curve.clone(), Float(input)];
+            move |n| {
+                let mut sum = 0;
+                for _ in 0..n {
+                    let result = vm.call_native("InterpCurveEval", None, black_box(&mut args)).unwrap();
+                    let Some(Float(value)) = result else { panic!() };
+                    sum += i64::from(value.to_bits());
+                }
+                sum
+            }
+        };
+        let bits = i64::from(expected.to_bits());
+        let allocations = measure(format_args!("{name}"), prepare, bits, bits * (SAMPLES * BATCH) as i64);
+        assert_eq!(allocations, 0, "{name} allocated after warmup");
+    }
+}
+
+fn measure_rounding() {
+    for (name, expected) in [("Floor", -2), ("Ceil", -1)] {
+        let mut p = PackageBuilder::new(PACKAGE);
+        let class = p.class(CLASS, None);
+        let native = p.native_function(class, name, 0);
+        p.property(native, "N", PropertyType::Float, CPF_PARM);
+        let probe = p.function(class, INVOKE, 0);
+        let input = p.property(probe, "Input", PropertyType::Float, CPF_PARM);
+        p.script(probe, Script::new().token(Token::Return).token(Token::FinalFunction).object(native)
+            .token(Token::LocalVariable).object(input).token(Token::EndFunctionParms));
+        let loader = load(&p, "vm-rounding");
+        let prepare = || {
+            let mut vm = Vm::new(loader.clone());
+            let class = vm.find_class(PACKAGE, CLASS).unwrap();
+            let object = vm.new_object(class, None);
+            let function = vm.find_function(class, INVOKE).unwrap().unwrap();
+            move |n| {
+                let mut sum = 0;
+                for _ in 0..n {
+                    let args = [Value::Float(black_box(-1.5))];
+                    let Some(Value::Float(value)) = vm.call(&function, Some(object), class, args).unwrap() else { panic!() };
+                    sum += i64::from(value.to_bits());
+                }
+                sum
+            }
+        };
+        let bits = i64::from((expected as f32).to_bits());
+        measure(format_args!("{name}"), prepare, bits, bits * (SAMPLES * BATCH) as i64);
+    }
+}
+
+fn measure_search() {
+    let (loader, _) = loaders(false);
+    let wide = WIDE_TEXT.repeat(LONG_UNITS / WIDE_TEXT.encode_utf16().count());
+    let path = format!("{wide}#Start");
+    let end = wide.encode_utf16().count() as i64;
+    for (case, text, needle, expected) in [
+        ("Path", TEXT, ".", 5),
+        ("ClassName", TEXT, "Pawn", 17),
+        ("WidePath", &path, "#", end),
+        ("WideMiss", &path, "Missing", -1),
+        ("WideMatch", &path, "\u{1f9ed}#", end - 2),
+    ] {
+        let prepare = || {
+            let mut vm = Vm::new(loader.clone());
+            let mut args = [Value::Str(text.into()), Value::Str(needle.into())];
+            move |n| {
+                let mut sum = 0;
+                for _ in 0..n {
+                    let Some(Value::Int(at)) = vm.call_native("InStr", None, black_box(&mut args)).unwrap() else { panic!() };
+                    sum += i64::from(at);
+                }
+                sum
+            }
+        };
+        let allocations = measure(format_args!("{case}"), prepare, expected, expected * (SAMPLES * BATCH) as i64);
+        assert_eq!(allocations, 0, "{case} allocated after warmup");
+    }
+}
+
 fn main() {
     let suite = match std::env::args().nth(1).as_deref() {
         Some("--movement") => return movement::measure_polls(),
+        Some("--math") => return measure_math(),
+        Some("--rounding") => return measure_rounding(),
+        Some("--search") => return measure_search(),
         Some("--roles") => return roles::measure_roles(),
         Some("--probes") => return measure_probes(),
         Some("--states") => Suite::States,
         Some("--radius") => Suite::Radius,
         Some("--dispatch") => Suite::Dispatch,
         None => Suite::All,
-        Some(other) => panic!("unknown suite {other}, expected --movement, --roles, --radius, --states, --dispatch or --probes"),
+        Some(other) => panic!("unknown suite {other}, expected --movement, --roles, --math, --rounding, --search, --radius, --states, --dispatch or --probes"),
     };
     let (standard, dispatch) = loaders(suite == Suite::States);
     let lookups = lookup_loader();

@@ -66,7 +66,7 @@ impl<L: LoaderRef> Vm<L> {
         if floor.is_some() && floor == self.level && self.bsp_encroached(hit.location, extent) {
             return Ok(false);
         }
-        self.far_move_actor(actor, hit.location, Encroachment::Checked)?;
+        self.far_move_actor(actor, hit.location, Encroachment::Checked, crate::actors::FarMove::Detach)?;
         if align {
             let mut rotation = hit.normal.rotation();
             rotation.pitch -= 16384;

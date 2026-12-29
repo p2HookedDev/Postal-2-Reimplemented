@@ -30,7 +30,7 @@ impl<L: LoaderRef> Vm<L> {
                 continue;
             }
             if visible {
-                self.far_move_actor(light, view + eye + offset * dist, Encroachment::Ignored)?;
+                self.far_move_actor(light, view + eye + offset * dist, Encroachment::Ignored, crate::actors::FarMove::Detach)?;
                 self.set_base(light, Some(target), Vector::new(0.0, 0.0, 1.0))?;
             }
             self.store.set(light, classes::Actor::bCorona, Value::Bool(visible));

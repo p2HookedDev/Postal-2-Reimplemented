@@ -480,10 +480,13 @@ mod route_tests {
         let class = vm.find_class("Fixture", "Actor").unwrap();
         let actors = [(); 6].map(|()| vm.new_object(class, None));
         vm.store.set(actors[4], classes::Actor::bDeleteMe, Value::Bool(true));
+        vm.store.set(actors[2], classes::Actor::bStatic, Value::Bool(true));
         let args = [Value::Object(Some(vm.class_object(class)))];
         for native in [group::Iterator::AllActors, group::Iterator::DynamicActors] {
             let whole = iterate(&mut vm, native, None, &args, ObjectId(0));
-            assert_eq!(whole.len(), 5);
+            let include_static = native == group::Iterator::AllActors;
+            assert_eq!(whole.len(), if include_static { 5 } else { 4 });
+            assert_eq!(whole.contains(&Value::Object(Some(actors[2]))), include_static);
             for from in actors {
                 let tail: Vec<Value> = whole.iter().filter(|item| matches!(item, &&Value::Object(Some(object)) if object >= from)).cloned().collect();
                 assert_eq!(iterate(&mut vm, native, None, &args, from), tail);

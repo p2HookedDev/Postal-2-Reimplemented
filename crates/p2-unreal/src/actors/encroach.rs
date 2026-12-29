@@ -2,7 +2,7 @@ use p2_math::Vector;
 use crate::find_spot::Placing;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{Error, Kind, ObjectId, LoaderRef, Value, Vm};
-use super::{Encroachment, cylinders_meet, encroachment_tested, far_move_tests};
+use super::{Encroachment, FarMove, cylinders_meet, encroachment_tested};
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
@@ -92,57 +92,74 @@ impl<L: LoaderRef> Vm<L> {
         cylinders_meet(self.store.vector(a, classes::Actor::Location), self.store.vector(b, classes::Actor::Location), radius_a + radius_b, height_a + height_b)
     }
 
-    pub(crate) fn far_move_actor(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<bool, Error> {
-        let Some(to) = self.far_move_spot(actor, location, encroachment)? else { return Ok(false) };
-        if self.store.is_deleted(actor) {
-            return Ok(true);
-        }
-        self.set_base(actor, None, Vector::new(0.0, 0.0, 1.0))?;
-        if !self.store.is_deleted(actor) {
-            self.place_far_moved(actor, to, encroachment)?;
-        }
-        Ok(true)
-    }
-
-    pub(crate) fn far_move_attached(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<bool, Error> {
-        let Some(to) = self.far_move_spot(actor, location, encroachment)? else { return Ok(false) };
-        if !self.store.is_deleted(actor) {
-            self.place_far_moved(actor, to, encroachment)?;
-        }
-        Ok(true)
-    }
-
-    fn far_move_spot(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<Option<Vector>, Error> {
-        if self.immovable(actor) {
-            return Ok(None);
-        }
-        let flags = [classes::Actor::bCollideWorld, classes::Actor::bCollideWhenPlacing, classes::Actor::bSkipEncroachmentCheck].map(|name| self.store.read_or(actor, name, false));
-        let (fit, encroach) = far_move_tests(encroachment, flags);
-        let mut to = location;
-        if fit {
-            let (radius, height) = self.store.collision_size(actor);
-            if !crate::find_spot::find_spot(&mut Placing { vm: self, moved: Some(actor) }, Vector::new(radius, radius, height), &mut to) {
-                return Ok(None);
-            }
-        }
-        if encroach && self.actor_encroachment(actor, to)? {
-            return Ok(None);
-        }
-        Ok(Some(to))
-    }
-
     pub fn place_far_moved(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment) -> Result<(), Error> {
+        self.far_move_actor(actor, location, encroachment, FarMove::AlreadyChecked).map(drop)
+    }
+
+    pub(crate) fn far_move_actor(&mut self, actor: ObjectId, location: Vector, encroachment: Encroachment, how: FarMove) -> Result<bool, Error> {
+        if how != FarMove::AlreadyChecked && self.immovable(actor) {
+            return Ok(false);
+        }
+        // Without checks, a detach event or attached children, no callback can observe the old hash entry.
+        let checks = how != FarMove::AlreadyChecked && encroachment == Encroachment::Checked;
+        let callbacks = checks
+            || (how == FarMove::Detach && self.store.read_or(actor, classes::Actor::Base, None).is_some())
+            || self.store.array_words(actor, classes::Actor::Attached).is_some_and(|words| !words.is_empty());
+        let place = |vm: &mut Self| -> Result<bool, Error> {
+            let mut to = location;
+            if checks && !vm.far_move_spot(actor, &mut to)? {
+                return Ok(false);
+            }
+            vm.place_actor(actor, to, encroachment, how)?;
+            Ok(true)
+        };
+        let moved = if callbacks {
+            self.while_unlinked(actor, place)?
+        } else {
+            let moved = place(self)?;
+            self.relocate(actor);
+            moved
+        };
+        if moved {
+            self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
+        }
+        Ok(moved)
+    }
+
+    fn place_actor(&mut self, actor: ObjectId, to: Vector, encroachment: Encroachment, how: FarMove) -> Result<(), Error> {
+        if self.store.is_deleted(actor) {
+            return Ok(());
+        }
         self.store.set(actor, classes::Actor::bJustTeleported, Value::Bool(true));
-        let from = self.store.vector(actor, classes::Actor::Location);
-        for other in self.store.object_list(actor, classes::Actor::Attached) {
-            if !self.store.is_deleted(other) {
-                let to = (self.store.vector(other, classes::Actor::Location) + location) - from;
-                self.far_move_attached(other, to, encroachment)?;
+        if how == FarMove::Detach {
+            self.set_base(actor, None, Vector::new(0.0, 0.0, 1.0))?;
+        }
+        // A child callback can detach another child or move the parent.
+        let mut i = 0;
+        while let Some(word) = self.store.array_words(actor, classes::Actor::Attached).and_then(|words| words.get(i).copied()) {
+            i += 1;
+            if let Some(other) = crate::memory::object(word).filter(|&id| !self.store.is_deleted(id)) {
+                let target = (self.store.vector(other, classes::Actor::Location) + to) - self.store.vector(actor, classes::Actor::Location);
+                self.far_move_actor(other, target, encroachment, FarMove::KeepBase)?;
             }
         }
-        self.store.set_vector(actor, classes::Actor::Location, location);
-        self.relocate(actor);
-        self.set_zone(actor, ZoneEvents::Sent, OldZone::Region)?;
+        if !self.store.is_deleted(actor) {
+            self.store.set_vector(actor, classes::Actor::Location, to);
+        }
         Ok(())
+    }
+
+    pub(crate) fn needs_fit(&self, flag: impl Fn(crate::native::Field<bool>) -> bool) -> bool {
+        flag(classes::Actor::bCollideWorld) || (flag(classes::Actor::bCollideWhenPlacing) && self.net_mode() != Some(crate::enums::ENetMode::Client))
+    }
+
+    fn far_move_spot(&mut self, actor: ObjectId, to: &mut Vector) -> Result<bool, Error> {
+        if self.needs_fit(|field| self.store.read_or(actor, field, false)) {
+            let (radius, height) = self.store.collision_size(actor);
+            if !crate::find_spot::find_spot(&mut Placing { vm: self, moved: Some(actor) }, Vector::new(radius, radius, height), to) {
+                return Ok(false);
+            }
+        }
+        Ok(self.store.read_or(actor, classes::Actor::bSkipEncroachmentCheck, false) || !self.actor_encroachment(actor, *to)?)
     }
 }

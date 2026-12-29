@@ -51,10 +51,7 @@ pub(crate) fn pure_text(native: group::PureText, args: &[Value]) -> Value {
         group::PureText::LessEqual_StrStr => Value::Bool(str_order(args).is_le()),
         group::PureText::GreaterEqual_StrStr => Value::Bool(str_order(args).is_ge()),
         group::PureText::ComplementEqual_StrStr => Value::Bool(units(str_arg(args, 0)).map(ascii_lower).eq(units(str_arg(args, 1)).map(ascii_lower))),
-        group::PureText::Len => {
-            let text = str_arg(args, 0);
-            Value::Int((if text.is_ascii() { text.len() } else { text.encode_utf16().count() }) as i32)
-        }
+        group::PureText::Len => Value::Int(utf16_len(str_arg(args, 0))),
         group::PureText::Caps => Value::Str(built_text(|text| {
             text.push_str(before_nul(str_arg(args, 0)));
             text.make_ascii_uppercase();
@@ -83,12 +80,9 @@ pub(crate) fn pure_text(native: group::PureText, args: &[Value]) -> Value {
             unit => char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER).to_string(),
         }.into()),
         group::PureText::InStr => {
-            let (text, wanted) = (str_arg(args, 0), str_arg(args, 1));
-            Value::Int(if text.is_ascii() && wanted.is_ascii() {
-                first_at(before_nul(text).as_bytes(), before_nul(wanted).as_bytes())
-            } else {
-                first_at(&units(text).collect::<Vec<_>>(), &units(wanted).collect::<Vec<_>>())
-            })
+            let text = before_nul(str_arg(args, 0));
+            let wanted = before_nul(str_arg(args, 1));
+            Value::Int(text.find(wanted).map_or(-1, |at| utf16_len(&text[..at])))
         }
     }
 }
@@ -106,8 +100,8 @@ pub(crate) fn built_text(build: impl FnOnce(&mut String)) -> Arc<str> {
     built
 }
 
-fn first_at<T: PartialEq>(text: &[T], wanted: &[T]) -> i32 {
-    if wanted.is_empty() { 0 } else { text.windows(wanted.len()).position(|at| at == wanted).map_or(-1, |at| at as i32) }
+fn utf16_len(text: &str) -> i32 {
+    if text.is_ascii() { text.len() as i32 } else { text.encode_utf16().count() as i32 }
 }
 
 #[derive(Clone, Copy)]
@@ -188,7 +182,9 @@ pub(super) fn random_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Random,
             let v = Vector::from([0; 3].map(|_| vm.rng.frand() * 2.0 - 1.0));
             let size_squared = v.y * v.y + v.x * v.x + v.z * v.z;
             if size_squared <= 1.0 {
-                break Value::Vector(v * (1.0 / (f64::from(size_squared).sqrt() as f32)));
+                // Core keeps the double root on the x87 stack until after the reciprocal.
+                let scale = f64::from(size_squared).sqrt().recip() as f32;
+                break Value::Vector(v * scale);
             }
         },
     }
@@ -435,6 +431,21 @@ mod tests {
         assert_eq!(text(group::PureText::InStr, &[s(""), s("")]), Value::Int(0));
         assert_eq!(text(group::PureText::Caps, &[s("ab\0cd")]), s("AB"));
         assert_eq!(text(group::PureText::Asc, &[s("\u{1F600}")]), Value::Int(0xD83D));
+    }
+
+    #[test]
+    fn search_matches_utf16_windows_until_the_first_nul() {
+        let cases = ["", "a", "ab", "aba", "a\0b", "\0", "\u{e9}", "e\u{301}", "\u{1f9ed}", "a\u{1f9ed}a\u{e9}\0b"];
+        for source in cases {
+            let haystack: Vec<_> = units(source).collect();
+            for pattern in cases {
+                let needle: Vec<_> = units(pattern).collect();
+                let expected = if needle.is_empty() { 0 } else {
+                    haystack.windows(needle.len()).position(|part| part == needle).map_or(-1, |at| at as i32)
+                };
+                assert_eq!(pure_text(group::PureText::InStr, &[s(source), s(pattern)]), Value::Int(expected), "{source:?} {pattern:?}");
+            }
+        }
     }
 
     fn strs(texts: &[&str]) -> Vec<Value> {

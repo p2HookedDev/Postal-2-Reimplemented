@@ -40,7 +40,7 @@ fn horizontal_size(a: Vector) -> f32 {
 }
 
 pub(crate) fn nearly_zero(a: Vector) -> bool {
-    <[f32; 3]>::from(a).iter().all(|c| c.abs() < 1e-4)
+    <[f32; 3]>::from(a).iter().all(|c| f64::from(c.abs()) < 1e-4)
 }
 
 #[derive(Debug, Clone, Copy)]

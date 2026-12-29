@@ -10,15 +10,18 @@ const OUT: u32 = CPF_PARM | CPF_OUT_PARM;
 const RETURN: u32 = CPF_PARM | CPF_RETURN_PARM;
 
 #[test]
-fn save_string_reads_the_source_after_evaluating_the_path() {
+fn save_reads_after_path_evaluation_and_load_can_overwrite_its_path() {
     let mut p = PackageBuilder::new(PACKAGE);
     let class = p.class(CLASS, None);
     let source = "Source";
     let field = p.property(class, source, Ty::Str, 0);
-    let save = p.native_function(class, "SaveStringToFile", 0);
-    p.property(save, "Res", Ty::Str, OUT);
-    p.property(save, "Path", Ty::Str, CPF_PARM);
-    p.property(save, RESULT, Ty::Bool, RETURN);
+    let [save, load] = ["SaveStringToFile", "LoadFileToString"].map(|name| {
+        let native = p.native_function(class, name, 0);
+        p.property(native, "Res", Ty::Str, OUT);
+        p.property(native, "Path", Ty::Str, CPF_PARM);
+        p.property(native, RESULT, Ty::Bool, RETURN);
+        native
+    });
     let path = p.function(class, "ChoosePath", 0);
     p.property(path, RESULT, Ty::Str, RETURN);
     let file = "note.txt";
@@ -28,19 +31,28 @@ fn save_string_reads_the_source_after_evaluating_the_path() {
     p.script(probe, Script::new().token(Token::Return).token(Token::FinalFunction).object(save)
         .token(Token::InstanceVariable).object(field).token(Token::FinalFunction).object(path)
         .token(Token::EndFunctionParms).token(Token::EndFunctionParms));
+    let read = "Read";
+    let reader = p.function(class, read, 0);
+    p.script(reader, Script::new().token(Token::Return).token(Token::FinalFunction).object(load)
+        .token(Token::InstanceVariable).object(field).token(Token::InstanceVariable).object(field)
+        .token(Token::EndFunctionParms));
     let (mut vm, class, this) = fixture(p, "save-string-input");
-    let data = vm.loader.system_dir().join(format!("data-{}", std::process::id()));
+    let data = crate::test_dir::TestDir::new("file-inputs");
     let written = p2_package::mirrored_path(vm.loader.system_dir(), &data, file).unwrap();
-    vm.options.data_dir = Some(data);
+    vm.options.data_dir = Some(data.to_path_buf());
+    let reader = vm.find_function(class, read).unwrap().unwrap();
     let probe = vm.find_function(class, PROBE).unwrap().unwrap();
     for mode in [Off, On] {
         vm.profile_functions(mode);
         assert!(vm.store.set(this, source, text("A")));
         assert_eq!(vm.call(&probe, Some(this), class, []).unwrap(), Some(Bool(true)));
-        let contents = std::fs::read(&written).unwrap();
-        std::fs::remove_file(&written).unwrap();
-        assert_eq!(contents, b"B");
+        assert_eq!(std::fs::read(&written).unwrap(), b"B");
         assert_eq!(vm.store.get(this, source), Some(text("B")));
+        for (path, found, result) in [(file, true, "B"), ("missing.txt", false, "")] {
+            assert!(vm.store.set(this, source, text(path)));
+            assert_eq!(vm.call(&reader, Some(this), class, []).unwrap(), Some(Bool(found)));
+            assert_eq!(vm.store.get(this, source), Some(text(result)));
+        }
     }
 }
 
@@ -72,5 +84,46 @@ fn inventory_search_without_a_pawn_keeps_the_weight_set_by_the_prediction_argume
         assert_eq!(vm.call(&probe, Some(this), class, []).unwrap(), Some(Object(None)));
         assert!(vm.diagnostics.missing_natives.is_empty());
         assert_eq!(vm.store.get(this, weight), Some(Float(0.75)));
+    }
+}
+
+#[test]
+fn indexed_log_and_warning_respect_tags_suppression_and_caller_context() {
+    let mut p = PackageBuilder::new(PACKAGE);
+    let class = p.class(CLASS, None);
+    let log = p.native_function(class, "Log", 231);
+    let warn = p.native_function(class, "Warn", 232);
+    for native in [log, warn] {
+        p.property(native, "S", Ty::Str, CPF_PARM);
+    }
+    p.property(log, "Tag", Ty::Name, CPF_PARM | CPF_OPTIONAL_PARM);
+    p.property(log, "bTimestamp", Ty::Bool, CPF_PARM | CPF_OPTIONAL_PARM);
+    const TAG: &str = "Details";
+    const WARNING: &str = "ScriptWarning";
+    let tag = p.name(TAG) as i32;
+    let probe = p.function(class, PROBE, 0);
+    p.script(probe, Script::new().native(231).ascii("x").token(Token::NameConst).object(tag).token(Token::EndFunctionParms)
+        .native(232).ascii("oops").token(Token::EndFunctionParms).return_void());
+    let (mut vm, class, this) = fixture(p, "indexed-log");
+    let probe = vm.find_function(class, PROBE).unwrap().unwrap();
+    for mode in [Off, On] {
+        vm.profile_functions(mode);
+        for suppressed in ["", &TAG.to_ascii_lowercase(), WARNING] {
+            let mut config = p2_package::Ini::default();
+            config.set("Core.System", "Suppress", suppressed);
+            vm.add_config("System", config);
+            let start = vm.diagnostics.log.len();
+            assert_eq!(vm.call(&probe, Some(this), class, []).unwrap(), None);
+            let lines = &vm.diagnostics.log[start..];
+            assert_eq!(lines.len(), if suppressed.is_empty() { 2 } else { 1 }, "{lines:?}");
+            if !suppressed.eq_ignore_ascii_case(TAG) {
+                assert_eq!(lines[0], format!("{TAG}: x"));
+            }
+            if suppressed != WARNING {
+                let warning = lines.last().unwrap();
+                assert!(warning.starts_with(&format!("{WARNING}: {CLASS} ")), "{warning}");
+                assert!(warning.ends_with(" (Function Fixture.Thing.Probe:0012) oops"), "{warning}");
+            }
+        }
     }
 }

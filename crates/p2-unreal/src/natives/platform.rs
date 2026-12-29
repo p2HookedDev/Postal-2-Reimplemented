@@ -10,6 +10,7 @@ const FIRST_RUN: &str = "FirstRun";
 const RENDER_DEVICE_KEY: &str = "RenderDevice";
 const OPENGL_DEVICE: &str = "OpenGLDrv.OpenGLRenderDevice";
 const D3D_DEVICE: &str = "D3DDrv.D3DRenderDevice";
+const VERSION_INI: &str = "Version.ini";
 const BUILD_DATE: &str = "Apr 17 2023 17:33:07";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,7 +259,7 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
         group::Platform::SteamGetWorkshopStatus => Value::Str(String::new().into()),
         group::Platform::GetBuildDate => Value::Str(BUILD_DATE.to_owned().into()),
         group::Platform::GetCountryCode => {
-            let country = system_folder_ini(vm, "Version.ini").and_then(|ini| ini.get("Shell.ShellRootWindow", "InstalledCountry").map(str::to_owned));
+            let country = system_folder_ini(vm, VERSION_INI).and_then(|ini| ini.get("Shell.ShellRootWindow", "InstalledCountry").map(str::to_owned));
             Value::Str(country.unwrap_or_else(|| "None".to_owned()).into())
         }
         group::Platform::SaveConfig => {
@@ -278,7 +279,7 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
             return Ok(None);
         }
         group::Platform::FileSize => {
-            let path = vm.resolve_path(str_arg(args, 0));
+            let path = vm.read_path(str_arg(args, 0));
             Value::Int(std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map_or(-1, |m| m.len() as i32))
         }
         group::Platform::GetEntryLevel => Value::Object(vm.entry_level()),
@@ -593,11 +594,15 @@ mod tests {
 
     #[test]
     fn platform_answers_follow_retail_without_an_install() {
-        let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+        let dir = crate::test_dir::TestDir::new("platform-answers");
+        let loader = Loader::new(&dir, &[]).unwrap();
         let mut vm = Vm::new(&loader);
         let text = |value: &str| Some(Value::Str(value.to_owned().into()));
         assert_eq!(vm.call_native("GetBuildDate", None, &mut []).unwrap(), text("Apr 17 2023 17:33:07"));
-        assert_eq!(vm.call_native("GetCountryCode", None, &mut []).unwrap(), text("None"));
+        let country = "GetCountryCode";
+        assert_eq!(vm.call_native(country, None, &mut []).unwrap(), text("None"));
+        std::fs::write(dir.join(super::VERSION_INI), "[Shell.ShellRootWindow]\nInstalledCountry=LT\n").unwrap();
+        assert_eq!(vm.call_native(country, None, &mut []).unwrap(), text("LT"));
         assert_eq!(vm.call_native("FileSize", None, &mut [Value::Str("NoSuchDir\\NoSuchFile.u".to_owned().into())]).unwrap(), Some(Value::Int(-1)));
         let local = "Suburbs-3?Name=Dude?load=2#FromHouse";
         vm.level_url = crate::TravelUrl::parse(local);

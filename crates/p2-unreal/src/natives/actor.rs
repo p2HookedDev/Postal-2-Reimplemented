@@ -13,7 +13,8 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
             if matches!(args.first(), Some(Value::Map)) {
                 Value::Bool(true)
             } else {
-                Value::Bool(vm.far_move_actor(this, vec3(args.first()), if matches!(args.get(1), Some(Value::Bool(true))) { Encroachment::Ignored } else { Encroachment::Checked })?)
+                let check = if bool_arg(args, 1) { Encroachment::Ignored } else { Encroachment::Checked };
+                Value::Bool(vm.far_move_actor(this, vec3(args.first()), check, crate::actors::FarMove::Detach)?)
             }
         }
         group::Placement::Move => {
@@ -22,7 +23,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
         }
         group::Placement::SetRotation => {
             let Some(this) = this else { return Ok(Some(Value::Bool(false))) };
-            Value::Bool(set_rotation(vm, this, rot3(args.first()))?)
+            Value::Bool(vm.move_actor_turning(this, Vector::ZERO, rot3(args.first()), Bases::Block)?.moved)
         }
         group::Placement::LinkMesh => {
             if let Some(this) = this
@@ -31,7 +32,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
             {
                 vm.store.set(this, classes::Actor::Mesh, Value::Object(*mesh));
                 if bool_arg(args, 1) {
-                    vm.keep_anim_on_new_mesh(this);
+                    vm.apply_kept_mesh(this);
                 }
             }
             return Ok(None);
@@ -73,7 +74,7 @@ pub(super) fn placement_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Plac
                     Some(base) => world_rotation(vm.store.rotator_of(base, classes::Actor::Rotation), relative),
                     None => relative,
                 };
-                Value::Bool(set_rotation(vm, this, rotation)?)
+                Value::Bool(vm.move_actor_turning(this, Vector::ZERO, rotation, Bases::Block)?.moved)
             }
         }
         group::Placement::AttachToBone | group::Placement::DetachFromBone => {
@@ -207,23 +208,9 @@ fn set_relative_location<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, relative:
     }
     let Some(base) = vm.store.read_or(this, classes::Actor::Base, None) else { return Ok(false) };
     let location = vm.store.vector(base, classes::Actor::Location) + vm.store.rotator_of(base, classes::Actor::Rotation).rotate(relative);
-    let moved = vm.far_move_attached(this, location, Encroachment::Checked)?;
+    let moved = vm.far_move_actor(this, location, Encroachment::Checked, crate::actors::FarMove::KeepBase)?;
     vm.update_relative_location(this);
     Ok(moved)
-}
-
-fn set_rotation<L: LoaderRef>(vm: &mut Vm<L>, this: ObjectId, rotation: Rotator) -> Result<bool, Error> {
-    if vm.immovable(this) {
-        return Ok(false);
-    }
-    if rotation == vm.store.rotator_of(this, classes::Actor::Rotation) {
-        return Ok(true);
-    }
-    if !vm.turn_actor(this, rotation)? {
-        return Ok(false);
-    }
-    vm.update_relative_rotation(this);
-    Ok(true)
 }
 
 impl<L: LoaderRef> Vm<L> {

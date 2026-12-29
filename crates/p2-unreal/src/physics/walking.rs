@@ -306,7 +306,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.set_vector(pawn, classes::Actor::Velocity, Vector::ZERO);
         self.store.set_vector(pawn, classes::Actor::Acceleration, Vector::ZERO);
-        self.far_move_actor(pawn, start, crate::Encroachment::Checked)?;
+        self.far_move_actor(pawn, start, crate::Encroachment::Checked, crate::actors::FarMove::Detach)?;
         if let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None) {
             self.store.set(controller, classes::Controller::MoveTimer, Value::Float(-1.0));
         }

@@ -196,26 +196,33 @@ fn wildcard(pattern: &str, name: &str) -> bool {
     matches(pattern) || pattern.strip_suffix(".*").is_some_and(matches)
 }
 
-fn eval_curve(points: &[(f32, f32)], x: f32) -> f32 {
-    match points {
-        [first, .., last] if first.0 <= x && x <= last.0 => points.windows(2).find(|w| x <= w[1].0).map_or(0.0, |w| {
-            let alpha = (x - w[0].0) / (w[1].0 - w[0].0);
-            (w[1].1 - w[0].1) * alpha + w[0].1
-        }),
-        _ => 0.0,
+fn eval_curve(curve: Option<&Value>, x: f32) -> Result<f32, Error> {
+    let Some(Value::Struct(members)) = curve else { return Ok(0.0) };
+    let Some(Value::Array(values)) = members.first() else { return Ok(0.0) };
+    let mut points = values.iter().filter_map(|value| match value {
+        Value::Struct(fields) => Some(fields.as_slice()),
+        _ => None,
+    });
+    let Some(mut left) = points.next() else { return Ok(0.0) };
+    let mut start = float_arg(left, 0);
+    // A NaN endpoint does not reject the whole curve.
+    if start > x || points.clone().next_back().is_none_or(|last| x > float_arg(last, 0)) {
+        return Ok(0.0);
     }
-}
-
-fn curve_points(value: Option<&Value>) -> Vec<(f32, f32)> {
-    let Some(Value::Struct(members)) = value else { return Vec::new() };
-    let Some(Value::Array(points)) = members.first() else { return Vec::new() };
-    points
-        .iter()
-        .filter_map(|point| match point {
-            Value::Struct(m) => Some((m.first().map_or(0.0, float), m.get(1).map_or(0.0, float))),
-            _ => None,
-        })
-        .collect()
+    for right in points {
+        let end = float_arg(right, 0);
+        if x <= end {
+            let alpha = (x - start) / (end - start);
+            if !(0.0..=1.0).contains(&alpha) {
+                return Err(Error::AssertFailed { function: "FInterpCurve::Eval".into(), line: 520 });
+            }
+            let y = float_arg(left, 1);
+            return Ok((float_arg(right, 1) - y) * alpha + y);
+        }
+        left = right;
+        start = end;
+    }
+    Ok(0.0)
 }
 
 fn prefixed_maps(files: Vec<String>, prefix: &str) -> Vec<String> {
@@ -314,12 +321,8 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn util_native(&mut self, native: group::Util, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
         let value = match native {
-            group::Util::Floor => Value::Float(match f64::from(float_arg(args, 0)).floor() {
-                floored if (-2_147_483_648.0..2_147_483_648.0).contains(&floored) => floored as i32,
-                _ => i32::MIN,
-            } as f32),
             group::Util::Localize => Value::Str(self.localize(str_arg(args, 0), str_arg(args, 1), str_arg(args, 2)).into()),
-            group::Util::InterpCurveEval => Value::Float(eval_curve(&curve_points(args.first()), float_arg(args, 1))),
+            group::Util::InterpCurveEval => Value::Float(eval_curve(args.first(), float_arg(args, 1))?),
             group::Util::LoadFileToString => {
                 let loaded = std::fs::read(self.read_path(str_arg(args, 1))).ok().map(|bytes| file_text(&bytes));
                 let found = loaded.is_some();
@@ -449,7 +452,7 @@ impl<L: LoaderRef> Vm<L> {
         Some(path)
     }
 
-    fn read_path(&self, path: &str) -> PathBuf {
+    pub(crate) fn read_path(&self, path: &str) -> PathBuf {
         self.data_path(path).filter(|path| path.exists()).unwrap_or_else(|| self.resolve_path(path))
     }
 
@@ -699,16 +702,15 @@ mod tests {
     }
 
     #[test]
-    fn curve_interpolates_inside_and_answers_zero_outside() {
-        let points = [(0.0, 5.0), (1.0, 10.0), (3.0, 30.0)];
-        assert_eq!(eval_curve(&points, -1.0), 0.0);
-        assert_eq!(eval_curve(&points, 0.0), 5.0);
-        assert_eq!(eval_curve(&points, 1.0), 10.0);
-        assert_eq!(eval_curve(&points, 2.0), 20.0);
-        assert_eq!(eval_curve(&points, 3.0), 30.0);
-        assert_eq!(eval_curve(&points, 9.0), 0.0);
-        assert_eq!(eval_curve(&[(0.0, 5.0)], 0.0), 0.0);
-        assert_eq!(eval_curve(&[], 1.0), 0.0);
+    fn curve_rejects_an_undefined_weight_and_skips_non_points() {
+        use Value::{Array, Float, Struct};
+        let curve = |points| Struct(vec![Array(points)]);
+        let point = |x, y| Struct(vec![Float(x), Float(y)]);
+        let duplicate = curve(vec![point(1.0, 3.0), point(1.0, 4.0)]);
+        assert!(matches!(eval_curve(Some(&duplicate), 1.0), Err(Error::AssertFailed { line: 520, .. })));
+        let gaps = curve(vec![Value::Map, point(0.0, 3.0), Value::Map, point(2.0, 5.0), Value::Map]);
+        assert_eq!(eval_curve(Some(&gaps), 1.0).unwrap(), 4.0);
+        assert_eq!(eval_curve(None, 1.0).unwrap(), 0.0);
     }
 
     #[test]
@@ -807,31 +809,76 @@ mod tests {
     }
 
     #[test]
-    fn floor_save_and_localize_follow_retail() {
-        let empty = std::env::temp_dir();
-        let loader = p2_package::Loader::new(&empty, &[]).unwrap();
+    fn localize_reads_the_configured_language_then_international_then_reports_a_miss() {
+        let dir = crate::test_dir::TestDir::new("localize-fallback");
+        std::fs::write(dir.join("Pkg.det"), "[Sec]\nBoth=Localized\n").unwrap();
+        std::fs::write(dir.join("Pkg.int"), "[Sec]\nBoth=International\nQuoted=\"\"Word\"\"\n").unwrap();
+        let loader = p2_package::Loader::new(&dir, &[]).unwrap();
         let mut vm = Vm::new(&loader);
-        let call = |vm: &mut Vm<_>, name: &str, args: &mut [Value]| vm.call_native(name, None, args).unwrap();
-        assert_eq!(call(&mut vm, "Floor", &mut [Value::Float(-1.5)]), Some(Value::Float(-2.0)));
-        assert_eq!(call(&mut vm, "Floor", &mut [Value::Float(1e10)]), Some(Value::Float(-2_147_483_648.0)));
-        assert_eq!(call(&mut vm, "Floor", &mut [Value::Float(f32::NAN)]), Some(Value::Float(-2_147_483_648.0)));
-        assert_eq!(call(&mut vm, "SaveStringToFile", &mut [Value::Str("".into()), Value::Str("p2-empty.txt".into())]), Some(Value::Bool(false)));
         let mut system = Ini::default();
         system.set(ENGINE_SECTION, LANGUAGE_KEY, "det");
         vm.add_config("System", system);
-        let text = |text: &str| Value::Str(text.into());
-        assert_eq!(call(&mut vm, "Localize", &mut [text("Sec"), text("Key"), text("Pkg")]), Some(text("<?int?Pkg.Sec.Key?>")));
+        let before = vm.diagnostics.log.len();
+        for (key, expected) in [("Both", "Localized"), ("Quoted", "\"Word\""), ("Unknown", "<?int?Pkg.Sec.Unknown?>")] {
+            let input = ["Sec", key, "Pkg"].map(|s| Value::Str(s.into()));
+            let mut args = input.clone();
+            assert_eq!(vm.call_native("Localize", None, &mut args).unwrap(), Some(Value::Str(expected.into())));
+            assert_eq!(args, input);
+        }
+        assert_eq!(vm.diagnostics.log[before..], ["No localization: Pkg.Sec.Unknown (int)"]);
     }
 
     #[test]
-    fn localize_returns_the_value_as_the_ini_reads_it() {
-        let dir = crate::test_dir::TestDir::new("localize-quotes");
-        std::fs::write(dir.join("Engine.u"), b"").unwrap();
-        std::fs::write(dir.join("Pkg.int"), "[Sec]\nKey=\"\"Word\"\"\n").unwrap();
-        let loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+    fn file_natives_measure_the_same_bytes_they_read() {
+        use Value::{Array, Bool, Int, Str};
+        let root = crate::test_dir::TestDir::new("native-files");
+        let system = root.join("System");
+        let folder = system.join("Notes");
+        std::fs::create_dir_all(folder.join("Subdir")).unwrap();
+        let note = "Journal.txt";
+        let path = format!("Notes\\{note}");
+        let other = "Other.txt";
+        std::fs::write(folder.join(note), b"old").unwrap();
+        std::fs::write(folder.join(other), [0xfe, 0xff, 0x03, 0x94]).unwrap();
+        let loader = p2_package::Loader::new(&system, &[]).unwrap();
         let mut vm = Vm::new(&loader);
-        assert_eq!(vm.localize("Sec", "Key", "Pkg"), "\"Word\"");
+        vm.options.data_dir = Some(root.join("Data"));
+        let text = |s: &str| Str(s.into());
+        let size = |vm: &mut Vm<_>, file: &str| vm.call_native("FileSize", None, &mut [text(file)]).unwrap();
+        let load = |vm: &mut Vm<_>, file: &str| {
+            let mut args = [text("Previous"), text(file)];
+            let loaded = vm.call_native("LoadFileToString", None, &mut args).unwrap();
+            assert_eq!(args[1], text(file));
+            (loaded, args[0].clone())
+        };
+        assert_eq!(size(&mut vm, &path), Some(Int(3)));
+        assert_eq!(load(&mut vm, &format!("Notes/{other}")), (Some(Bool(true)), text("\u{394}")));
+        let missing = "Notes/Missing.txt";
+        assert_eq!(load(&mut vm, missing), (Some(Bool(false)), text("")));
+        assert_eq!(size(&mut vm, missing), Some(Int(-1)));
+        for (source, bytes) in [("caf\u{e9}", 4), ("\u{394}\u{1f9ed}", 8)] {
+            let input = [text(source), text(&path)];
+            let mut args = input.clone();
+            assert_eq!(vm.call_native(SAVE_TEXT, None, &mut args).unwrap(), Some(Bool(true)));
+            assert_eq!(args, input);
+            assert_eq!(load(&mut vm, &path), (Some(Bool(true)), text(source)));
+            assert_eq!(size(&mut vm, &path), Some(Int(bytes)));
+            assert_eq!(std::fs::read(folder.join(note)).unwrap(), b"old");
+        }
+        assert_eq!(vm.call_native(SAVE_TEXT, None, &mut [text(""), text(&path)]).unwrap(), Some(Bool(false)));
+        assert_eq!(size(&mut vm, &path), Some(Int(8)));
+        for (mask, files, dirs, names) in [
+            ("Notes\\*.TXT", true, false, vec![note, other]),
+            ("Notes/*.*", false, true, vec!["Subdir"]),
+            ("Notes/*", false, false, vec![]),
+        ] {
+            let mut args = [text(mask), Bool(files), Bool(dirs)];
+            let result = vm.call_native("FindFiles", None, &mut args).unwrap();
+            assert_eq!(result, Some(Array(names.into_iter().map(text).collect())));
+        }
     }
+
+    const SAVE_TEXT: &str = "SaveStringToFile";
 
     #[test]
     fn kill_message_names_killer_and_victim() {
@@ -848,7 +895,7 @@ mod tests {
         std::fs::create_dir_all(&system).expect("making the test folder");
         let loader = p2_package::Loader::new(&system, &[]).expect("an empty loader");
         let mut vm = Vm::new(&loader);
-        let saved = vm.call_native("SaveStringToFile", None, &mut [Value::Str("hi".into()), Value::Str("Note.txt".into())]).expect("the native runs");
+        let saved = vm.call_native(SAVE_TEXT, None, &mut [Value::Str("hi".into()), Value::Str("Note.txt".into())]).expect("the native runs");
         assert_eq!(saved, Some(Value::Bool(false)));
         assert!(!system.join("Note.txt").exists());
         vm.options.data_dir = Some(data.clone());

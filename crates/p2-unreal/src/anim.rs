@@ -20,6 +20,8 @@ mod root;
 #[cfg(test)]
 mod completion;
 #[cfg(test)]
+mod channels;
+#[cfg(test)]
 mod weapon_switch;
 
 const MAX_CHANNEL: i32 = 256;
@@ -98,18 +100,19 @@ pub struct BoneDirection {
     pub alpha: f32,
 }
 
-fn control_slot<T>(list: &mut Vec<T>, matches: impl Fn(&T) -> bool, new: impl FnOnce() -> T) -> Option<&mut T> {
+// An alias and its target can each own a control on the same bone.
+fn control_slot<T>(list: &mut Vec<(NameId, T)>, requested: NameId, new: impl FnOnce() -> T) -> Option<&mut T> {
     if list.len() >= MAX_BONE_CONTROLS {
         return None;
     }
-    let at = match list.iter().position(matches) {
+    let at = match list.iter().position(|(name, _)| *name == requested) {
         Some(at) => at,
         None => {
-            list.push(new());
+            list.push((requested, new()));
             list.len() - 1
         }
     };
-    list.get_mut(at)
+    Some(&mut list[at].1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,11 +137,11 @@ struct Instance {
     linked: Vec<ObjectId>,
     channels: Vec<AnimChannel>,
     bone_scales: Vec<(NameId, f32)>,
-    bone_controls: Vec<BoneControl>,
-    bone_directions: Vec<BoneDirection>,
+    bone_controls: Vec<(NameId, BoneControl)>,
+    bone_directions: Vec<(NameId, BoneDirection)>,
     rates: Vec<(NameId, f32)>,
     notify_channel: i32,
-    root_lock: Option<root::RootLock>,
+    root_lock: Option<Box<root::RootLock>>,
 }
 
 impl Instance {
@@ -151,8 +154,7 @@ impl Instance {
         (self.kind == MeshKind::Skeletal || slot == 0).then_some(slot)
     }
 
-    fn retarget(&mut self, mesh: ObjectId) {
-        self.mesh = mesh;
+    fn clear_mesh_pose(&mut self) {
         self.bone_scales.clear();
         self.bone_controls.clear();
         self.bone_directions.clear();
@@ -201,18 +203,18 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn bone_controls(&self, actor: ObjectId) -> impl Iterator<Item = &BoneControl> + '_ {
-        self.instance(actor).into_iter().flat_map(|instance| &instance.bone_controls).filter(|control| control.rotation_alpha > 0.0 || control.location_alpha > 0.0)
+        self.instance(actor).into_iter().flat_map(|instance| &instance.bone_controls).map(|(_, control)| control)
+            .filter(|control| control.rotation_alpha > 0.0 || control.location_alpha > 0.0)
     }
 
     pub(crate) fn bone_directions(&self, actor: ObjectId) -> impl Iterator<Item = &BoneDirection> + '_ {
-        self.instance(actor).into_iter().flat_map(|instance| &instance.bone_directions).filter(|direction| direction.alpha > 0.0)
+        self.instance(actor).into_iter().flat_map(|instance| &instance.bone_directions).map(|(_, direction)| direction).filter(|direction| direction.alpha > 0.0)
     }
 
     pub(crate) fn bone_control(&mut self, actor: ObjectId, bone: NameId) -> Option<&mut BoneControl> {
-        if !self.mesh_has_bone(actor, bone) {
-            return None;
-        }
-        control_slot(&mut self.instance_mut(actor)?.bone_controls, |control| control.bone == bone, || BoneControl::new(bone))
+        let mesh = self.requested_skeleton(actor)?;
+        let target = self.control_target(mesh, bone)?;
+        control_slot(&mut self.media.anims.instances.get_mut(actor)?.bone_controls, bone, || BoneControl::new(target))
     }
 
     pub(crate) fn set_bone_rotation(&mut self, actor: ObjectId, bone: NameId, turn: Rotator, space: i32, alpha: f32) {
@@ -221,13 +223,13 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    pub(crate) fn set_bone_direction(&mut self, actor: ObjectId, direction: BoneDirection) {
+    pub(crate) fn set_bone_direction(&mut self, actor: ObjectId, mut direction: BoneDirection) {
         let bone = direction.bone;
-        if !self.mesh_has_bone(actor, bone) {
-            return;
-        }
-        let Some(instance) = self.instance_mut(actor) else { return };
-        if let Some(slot) = control_slot(&mut instance.bone_directions, |entry| entry.bone == bone, || direction.clone()) {
+        let Some(mesh) = self.requested_skeleton(actor) else { return };
+        let Some(target) = self.control_target(mesh, bone) else { return };
+        direction.bone = target;
+        let Some(instance) = self.media.anims.instances.get_mut(actor) else { return };
+        if let Some(slot) = control_slot(&mut instance.bone_directions, bone, || direction.clone()) {
             *slot = direction;
         }
     }
@@ -244,6 +246,12 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn ensure_instance(&mut self, actor: ObjectId) -> bool {
         self.instance_mut(actor).is_some()
+    }
+
+    pub(crate) fn requested_skeleton(&mut self, actor: ObjectId) -> Option<ObjectId> {
+        let mesh = self.skeletal_mesh(actor)?;
+        self.instance_mut(actor)?;
+        Some(mesh)
     }
 
     fn instance(&self, actor: ObjectId) -> Option<&Instance> {
@@ -266,11 +274,16 @@ impl<L: LoaderRef> Vm<L> {
         Some(instance)
     }
 
-    pub(crate) fn keep_anim_on_new_mesh(&mut self, actor: ObjectId) {
-        let Some((mesh, MeshKind::Skeletal)) = self.animated_mesh_kept(actor) else { return };
-        if let Some(instance) = self.media.anims.instances.get_mut(actor).filter(|instance| instance.kind == MeshKind::Skeletal) {
-            instance.retarget(mesh);
+    pub(crate) fn apply_kept_mesh(&mut self, actor: ObjectId) {
+        if self.skeletal_mesh(actor).is_some() && let Some(instance) = self.instance_mut(actor) {
+            instance.clear_mesh_pose();
         }
+    }
+
+    fn requested_channel(&mut self, actor: ObjectId, channel: i32) -> Option<&mut AnimChannel> {
+        let instance = self.instance_mut(actor)?;
+        let slot = instance.slot(channel)?;
+        instance.channels.get_mut(slot)
     }
 
     pub(crate) fn channel(&self, actor: ObjectId, channel: i32) -> Option<&AnimChannel> {
@@ -346,22 +359,22 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_mesh_swap_keeps_channels_and_drops_bone_overrides() {
+    fn resetting_the_pose_on_a_reused_instance_keeps_channels_and_drops_bone_overrides() {
         let mut instance = Instance::new(ObjectId(1), MeshKind::Skeletal);
         instance.linked.push(ObjectId(7));
         let channel = AnimChannel { sequence: NameId(5), rate: 1.5, frame: 0.4, looping: true, blend_alpha: 0.5, ..AnimChannel::default() };
         instance.channels.push(AnimChannel { tween_from: Some(Arc::new([([0.0, 0.0, 0.0, 1.0], [0.0; 3])])), ..channel });
         instance.bone_scales.push((NameId(3), 2.0));
-        instance.bone_controls.push(BoneControl::new(NameId(3)));
-        instance.retarget(ObjectId(2));
-        assert_eq!(instance.mesh, ObjectId(2));
+        instance.bone_controls.push((NameId(3), BoneControl::new(NameId(3))));
+        instance.clear_mesh_pose();
+        assert_eq!(instance.mesh, ObjectId(1));
         assert_eq!(instance.linked, [ObjectId(7)]);
         assert_eq!(instance.channels, [channel]);
         assert!(instance.bone_scales.is_empty() && instance.bone_controls.is_empty());
     }
 
     #[test]
-    fn a_kept_relink_keeps_only_a_skeletal_animation() {
+    fn a_kept_relink_selects_the_new_instance_only_for_skeletal_meshes() {
         use crate::Value;
         use p2_test_package::{PackageBuilder, PropertyType};
         let mut package = PackageBuilder::new("Fixture");
@@ -378,11 +391,14 @@ mod tests {
                 vm.media.anims.mesh_kinds.insert(mesh, Some(kind));
             }
             vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(old)));
-            assert!(vm.ensure_instance(pawn));
+            vm.valid_channel(pawn, 0).unwrap().rate = 1.0;
             vm.store.set(pawn, classes::Actor::Mesh, Value::Object(Some(new)));
-            vm.keep_anim_on_new_mesh(pawn);
-            let kept = vm.media.anims.instances.get(pawn).map(|instance| instance.mesh);
-            assert_eq!(kept, Some(if kind == MeshKind::Skeletal { new } else { old }));
+            vm.apply_kept_mesh(pawn);
+            let instance = vm.media.anims.instances.get(pawn).unwrap();
+            match kind {
+                MeshKind::Skeletal => assert!(instance.mesh == new && instance.channels.is_empty()),
+                MeshKind::Vertex => assert!(instance.mesh == old && instance.channels[0].rate == 1.0),
+            }
         }
     }
 
@@ -448,15 +464,25 @@ mod control_tests {
     use super::*;
 
     #[test]
+    fn full_control_lists_reject_edits_before_searching_for_a_name() {
+        let mut entries = Vec::new();
+        for id in 1..=256 {
+            assert!(control_slot(&mut entries, NameId(id), || id).is_some());
+        }
+        assert!(control_slot(&mut entries, NameId(1), || 0).is_none());
+        assert!(control_slot(&mut entries, NameId(257), || 0).is_none());
+    }
+
+    #[test]
     fn twist_and_script_rotation_on_one_bone_share_one_entry() {
         let bone = NameId(3);
         let mut controls = Vec::new();
         for (yaw, alpha) in [(-1200, 1.0), (3000, 0.5)] {
-            if let Some(entry) = control_slot(&mut controls, |control: &BoneControl| control.bone == bone, || BoneControl::new(bone)) {
+            if let Some(entry) = control_slot(&mut controls, bone, || BoneControl::new(bone)) {
                 (entry.rotation, entry.rotation_alpha) = (Rotator::from([0, yaw, 0]), alpha);
             }
         }
         assert_eq!(controls.len(), 1);
-        assert_eq!((controls[0].rotation, controls[0].rotation_alpha), (Rotator::from([0, 3000, 0]), 0.5));
+        assert_eq!((controls[0].1.rotation, controls[0].1.rotation_alpha), (Rotator::from([0, 3000, 0]), 0.5));
     }
 }

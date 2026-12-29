@@ -275,6 +275,12 @@ impl PackageBuilder {
         self.declare(class, 0, 0, name, Kind::Struct)
     }
 
+    pub fn derived_struct(&mut self, name: &str, parent: i32) -> i32 {
+        let index = self.struct_type(name);
+        self.exports[index as usize - 1].super_field = parent;
+        index
+    }
+
     pub fn ignore(&mut self, state: i32, bit: u32) {
         self.exports[state as usize - 1].ignored |= 1 << bit;
     }

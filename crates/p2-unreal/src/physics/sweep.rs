@@ -143,18 +143,17 @@ impl<L: LoaderRef> Vm<L> {
         if self.immovable(actor) {
             return Ok(MoveOutcome { hit: MoveHit::NONE, moved: false });
         }
-        let start = self.store.vector(actor, classes::Actor::Location);
         let old_rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
         let turning = rotation != old_rotation;
-        if nearly_zero(delta) && !(turning && self.store.array_words(actor, classes::Actor::Attached).is_some_and(|words| !words.is_empty())) {
-            self.store.set_vector(actor, classes::Actor::Location, start + delta);
-            if turning {
-                self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));
+        if nearly_zero(delta) {
+            // Even relinking at the same position changes CollidingActors order.
+            let moved = !turning || self.turn_actor(actor, rotation)?;
+            if turning && moved {
+                self.update_relative_rotation(actor);
             }
-            self.relocate(actor);
-            self.volume_moved(actor);
-            return Ok(MoveOutcome { hit: MoveHit::NONE, moved: true });
+            return Ok(MoveOutcome { hit: MoveHit::NONE, moved });
         }
+        let start = self.store.vector(actor, classes::Actor::Location);
         if self.is_encroacher(actor) {
             let moved = self.move_encroacher(actor, start + delta, rotation)?;
             return Ok(MoveOutcome { hit: MoveHit::NONE, moved });
@@ -163,7 +162,7 @@ impl<L: LoaderRef> Vm<L> {
         let world = self.store.read_or(actor, classes::Actor::bCollideWorld, false);
         let mut touches = Vec::new();
         let against = SweepAgainst { world, actors: SweepActors::All, ignore_bases: bases == Bases::Ignore };
-        let (moved, hit) = if nearly_zero(delta) { (Vector::ZERO, MoveHit::NONE) } else { self.adjusted_sweep(actor, start, delta, against, collides.then_some(&mut touches)) };
+        let (moved, hit) = self.adjusted_sweep(actor, start, delta, against, collides.then_some(&mut touches));
         self.store.set_vector(actor, classes::Actor::Location, start + moved);
         if turning {
             self.store.set(actor, classes::Actor::Rotation, Value::Rotator(rotation));

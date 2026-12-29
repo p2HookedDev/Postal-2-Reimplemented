@@ -269,7 +269,7 @@ impl<L: LoaderRef> Vm<L> {
             self.set_collision_size(pawn, (radius, height));
             return Ok(None);
         }
-        self.far_move_attached(pawn, lowered, crate::Encroachment::Checked)?;
+        self.far_move_actor(pawn, lowered, crate::Encroachment::Checked, crate::actors::FarMove::KeepBase)?;
         Ok(Some(adjust))
     }
 
@@ -278,7 +278,7 @@ impl<L: LoaderRef> Vm<L> {
         let adjust = standing.1 - self.store.read_or(pawn, classes::Actor::CollisionHeight, 0.0);
         self.set_collision_size(pawn, standing);
         let raised = self.store.vector(pawn, classes::Actor::Location) + Vector::new(0.0, 0.0, adjust);
-        if self.blocked_at(pawn, raised) || !self.far_move_attached(pawn, raised, crate::Encroachment::Checked)? {
+        if self.blocked_at(pawn, raised) || !self.far_move_actor(pawn, raised, crate::Encroachment::Checked, crate::actors::FarMove::KeepBase)? {
             let size = fallback(self);
             self.set_collision_size(pawn, size);
             return Ok(None);

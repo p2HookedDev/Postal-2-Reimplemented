@@ -151,15 +151,17 @@ fn same_members(before: impl Iterator<Item = ObjectId> + Clone, now: &[ObjectId]
     before.clone().all(|old| now.contains(&old)) && now.iter().all(|&new| before.clone().any(|old| old == new))
 }
 
-fn far_move_tests(encroachment: Encroachment, [collide_world, collide_when_placing, skip_encroachment]: [bool; 3]) -> (bool, bool) {
-    let checked = encroachment == Encroachment::Checked;
-    (checked && (collide_world || collide_when_placing), checked && !skip_encroachment)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encroachment {
     Checked,
     Ignored,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FarMove {
+    Detach,
+    KeepBase,
+    AlreadyChecked,
 }
 
 #[cfg(test)]
@@ -212,14 +214,6 @@ mod tests {
         assert!(vm.destroy(temporary).unwrap());
         assert!(vm.destroy(owned).unwrap());
         assert!(vm.store.is_deleted(owned));
-    }
-
-    #[test]
-    fn far_move_test_gate() {
-        assert_eq!(super::far_move_tests(super::Encroachment::Ignored, [true, true, false]), (false, false));
-        assert_eq!(super::far_move_tests(super::Encroachment::Checked, [false, false, false]), (false, true));
-        assert_eq!(super::far_move_tests(super::Encroachment::Checked, [true, false, false]), (true, true));
-        assert_eq!(super::far_move_tests(super::Encroachment::Checked, [false, true, true]), (true, false));
     }
 
     #[test]

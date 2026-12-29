@@ -8,7 +8,11 @@ const FREEZE_MIN_FRAMES: f32 = 1e-4;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn update_animation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
-        let vertex = self.instance(actor).is_some_and(|instance| instance.kind == MeshKind::Vertex);
+        let instance = self.instance(actor);
+        let vertex = instance.is_some_and(|instance| instance.kind == MeshKind::Vertex);
+        if instance.is_some_and(|instance| instance.root_lock.is_some()) && let Some(lock) = self.root_lock_mut(actor) {
+            lock.sample = None;
+        }
         let mut index = 0;
         loop {
             // Script may change the mesh only in a notify or AnimEnd, so it is read again after each.
@@ -94,7 +98,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     /// Retail's end test is inverted for a vertex mesh, so its `FinishAnim` returns mid one-shot; ours waits.
-    pub(crate) fn anim_finished(&self, waiter: ObjectId, channel: i32) -> bool {
+    pub(crate) fn anim_finished(&mut self, waiter: ObjectId, channel: i32) -> bool {
         let Some(actor) = self.anim_poll_target(waiter) else { return true };
         self.animated_mesh(actor).is_none()
             || !self.is_animating(actor, channel)
@@ -108,7 +112,7 @@ impl<L: LoaderRef> Vm<L> {
     pub(super) fn finish_anim(&mut self, this: ObjectId, channel: i32) {
         self.store.set_undrawn(this, classes::Actor::LatentFloat, Value::Float(channel as f32));
         let Some(target) = self.anim_poll_target(this) else { return };
-        if let Some(state) = self.channel_mut(target, channel) {
+        if let Some(state) = self.requested_channel(target, channel) {
             state.looping = false;
         }
         if !self.anim_finished(this, channel) {
@@ -118,7 +122,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(super) fn set_anim_frame(&mut self, actor: ObjectId, channel: i32, frame: f32) {
         let vertex = self.animated_mesh(actor).is_some_and(|(_, kind)| kind == MeshKind::Vertex);
-        let state = if vertex { self.valid_channel(actor, 0) } else { self.channel_mut(actor, channel) };
+        let state = if vertex { self.valid_channel(actor, 0) } else { self.requested_channel(actor, channel) };
         if let Some(state) = state {
             state.frame = frame;
         }
@@ -139,10 +143,10 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn freeze_anim_at(&mut self, actor: ObjectId, time: f32, channel: i32) {
+        let Some(sequence) = self.requested_channel(actor, channel).map(|state| state.sequence) else { return };
         if self.skeletal_mesh(actor).is_none() {
             return;
         }
-        let Some(sequence) = self.channel(actor, channel).map(|state| state.sequence) else { return };
         let frames = self.find_sequence_with(actor, sequence, |s| s.frames).map_or(0.0, |(_, frames)| frames);
         let at = if frames > FREEZE_MIN_FRAMES { time / frames } else { time };
         if let Some(state) = self.channel_mut(actor, channel) {
@@ -154,18 +158,31 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn play(&mut self, actor: ObjectId, channel: i32, sequence: NameId, rate: f32, tween: f32, playback: Playback) -> bool {
         let looping = playback == Playback::Looping;
-        let Some((_, kind)) = self.animated_mesh(actor).filter(|_| sequence != NameId::NONE) else { return false };
-        let channel = if kind == MeshKind::Vertex { 0 } else { channel };
+        let Some(instance) = self.instance_mut(actor) else { return false };
+        if sequence == NameId::NONE {
+            return false;
+        }
+        let animated @ (_, kind) = (instance.mesh, instance.kind);
+        // PlayAnimAt can write a frame even when the sequence lookup fails.
+        let channel = match kind {
+            MeshKind::Skeletal if self.valid_channel(actor, channel).is_none() => return false,
+            MeshKind::Skeletal => channel,
+            MeshKind::Vertex => 0,
+        };
         let Some((animation, (frames, own_rate, has_notifies))) = self.find_sequence_with(actor, sequence, |s| (s.frames, s.rate, s.has_notifies)) else {
             let mesh = self.store.read_or(actor, classes::Actor::Mesh, None).map_or_else(String::new, |mesh| self.store.object(mesh).path.clone());
             self.diagnostics.log.push(format!("PlayAnim: Sequence '{}' not found for mesh '{mesh}'", self.store.name(sequence)));
             return false;
         };
-        let animating = self.is_animating(actor, channel);
+        let animating = self.is_animating_with(actor, Some(animated), channel);
         let velocity = self.store.vector(actor, classes::Actor::Velocity);
         let keeps_looping = looping && animating && self.channel(actor, channel).is_some_and(|state| state.looping && state.sequence == sequence);
         let from = if !keeps_looping && (tween > 0.0 || tween == -1.0 || frames <= 1.0) { self.kept_pose(actor) } else { None };
-        let Some(state) = self.valid_channel(actor, channel) else { return false };
+        let state = match kind {
+            MeshKind::Skeletal => self.channel_mut_with(actor, Some(animated), channel),
+            MeshKind::Vertex => self.valid_channel(actor, channel),
+        };
+        let Some(state) = state else { return false };
         state.animation = animation;
         if frames <= 0.0 || (!looping && rate < 0.0) {
             return false;
@@ -243,8 +260,8 @@ impl<L: LoaderRef> Vm<L> {
         Ok(())
     }
 
-    pub(super) fn is_animating(&self, actor: ObjectId, channel: i32) -> bool {
-        self.draw_type_of(actor) == Some(EDrawType::Mesh) && self.channel(actor, channel).is_some_and(channel_animating)
+    pub(super) fn is_animating(&mut self, actor: ObjectId, channel: i32) -> bool {
+        self.draw_type_of(actor) == Some(EDrawType::Mesh) && self.requested_channel(actor, channel).is_some_and(|state| channel_animating(state))
     }
 
     fn is_animating_with(&self, actor: ObjectId, animated: Option<(ObjectId, MeshKind)>, channel: i32) -> bool {

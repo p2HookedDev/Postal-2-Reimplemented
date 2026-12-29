@@ -8,31 +8,23 @@ use crate::natives::orthogonal_rotation;
 use crate::{LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
-const RELOCK_MODE: i32 = 1;
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct RootLock {
     locked: Frame,
     last: [f32; 3],
     mode: i32,
     pinned: [f32; 3],
-    sampled: f32,
-    relock: bool,
+    pub(super) sample: Option<Frame>,
 }
 
 impl RootLock {
     fn new(locked: Frame, root: LocalBone, mode: i32) -> Self {
-        let last = locked.then(&reference_frame(0, root.0, root.1)).origin;
-        Self { locked, last, mode, pinned: root.1, sampled: 0.0, relock: false }
+        let frame = locked.then(&reference_frame(0, root.0, root.1));
+        Self { locked, last: frame.origin, mode, pinned: root.1, sample: Some(frame) }
     }
 
     fn root(&self, (orientation, position): LocalBone) -> Frame {
         self.locked.then(&reference_frame(0, orientation, position))
-    }
-
-    fn sample(&mut self, time: f32) {
-        self.relock |= time < self.sampled;
-        self.sampled = time;
     }
 
     fn take_delta(&mut self, root: [f32; 3]) -> [f32; 3] {
@@ -48,27 +40,22 @@ impl RootLock {
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn lock_root_motion(&mut self, actor: ObjectId, mode: i32) {
-        let Some(mesh) = self.store.read_or(actor, classes::Actor::Mesh, None).and_then(|mesh| self.posed_mesh(mesh)) else { return };
+        let Some(mesh) = self.requested_skeleton(actor).and_then(|mesh| self.posed_mesh(mesh)) else { return };
         let Placement { location, rotation, scale, pre_pivot } = self.drawn_placement(actor);
         let locked = mesh_to_world(location, rotation, scale, pre_pivot, mesh.mesh.scale, [0.0; 3].into(), mesh.mesh.rot_origin);
         let Some(root) = self.root_bone(actor) else { return };
-        if let Some(instance) = self.instance_mut(actor) {
-            instance.root_lock = Some(RootLock::new(locked, root, mode));
+        if let Some(instance) = self.media.anims.instances.get_mut(actor) {
+            instance.root_lock = Some(Box::new(RootLock::new(locked, root, mode)));
         }
         self.media.bone_data.forget_pose(actor);
     }
 
     pub fn root_pin(&self, actor: ObjectId) -> Option<[f32; 3]> {
-        self.instance(actor)?.root_lock?.pin()
+        self.instance(actor)?.root_lock.as_ref()?.pin()
     }
 
     pub(crate) fn root_motion(&mut self, native: group::Mesh, actor: ObjectId) -> Value {
-        let time = self.anim_channel(actor, 0).map(|(channel, _)| channel.frame);
-        if let (Some(time), Some(lock)) = (time, self.root_lock_mut(actor)) {
-            lock.sample(time);
-        }
-        let lock = self.instance(actor).and_then(|instance| instance.root_lock);
-        let root = lock.and_then(|lock| Some(lock.root(self.root_bone(actor)?)));
+        let root = self.sampled_root(actor);
         match native {
             group::Mesh::GetRootLocation => Value::Vector(root.map_or([0.0; 3], |root| root.origin).into()),
             group::Mesh::GetRootRotation => Value::Rotator(root.map_or(Rotator::from([0; 3]), |root| {
@@ -77,18 +64,26 @@ impl<L: LoaderRef> Vm<L> {
             })),
             group::Mesh::GetRootLocationDelta => {
                 let (Some(root), Some(kept)) = (root, self.root_lock_mut(actor)) else { return Value::Vector([0.0; 3].into()) };
-                let (delta, relock) = (kept.take_delta(root.origin), kept.relock);
-                if relock {
-                    self.lock_root_motion(actor, RELOCK_MODE);
-                }
-                Value::Vector(delta.into())
+                Value::Vector(kept.take_delta(root.origin).into())
             }
             _ => Value::Rotator(Rotator::from([0; 3])),
         }
     }
 
-    fn root_lock_mut(&mut self, actor: ObjectId) -> Option<&mut RootLock> {
-        self.media.anims.instances.get_mut(actor)?.root_lock.as_mut()
+    fn sampled_root(&mut self, actor: ObjectId) -> Option<Frame> {
+        self.requested_skeleton(actor)?;
+        if let Some(frame) = self.root_lock_mut(actor)?.sample {
+            return Some(frame);
+        }
+        let bone = self.root_bone(actor)?;
+        let lock = self.root_lock_mut(actor)?;
+        let frame = lock.root(bone);
+        lock.sample = Some(frame);
+        Some(frame)
+    }
+
+    pub(super) fn root_lock_mut(&mut self, actor: ObjectId) -> Option<&mut RootLock> {
+        self.media.anims.instances.get_mut(actor)?.root_lock.as_deref_mut()
     }
 
     fn root_bone(&mut self, actor: ObjectId) -> Option<LocalBone> {
@@ -120,16 +115,6 @@ mod tests {
         let moved = lock.root(([0.0, 0.0, 0.0, 1.0], [4.0, 2.0, 3.0])).origin;
         assert_eq!(lock.take_delta(moved), [3.0, 0.0, 0.0]);
         assert_eq!(lock.take_delta(moved), [0.0, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn an_earlier_root_sample_asks_for_a_relock() {
-        let mut lock = lock(0);
-        lock.sample(0.2);
-        lock.sample(0.7);
-        assert!(!lock.relock);
-        lock.sample(0.1);
-        assert!(lock.relock);
     }
 
     #[test]

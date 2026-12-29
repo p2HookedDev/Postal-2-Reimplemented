@@ -41,7 +41,8 @@ impl<L: LoaderRef> Vm<L> {
             && !values.get(2).is_some_and(natives::is_struct_value)
             && let Some(target) = target
         {
-            values.truncate(2);
+            // VisibleActors can omit both. The centre stays in slot two so a moving caller keeps its sight lines.
+            values.resize(2, Value::Map);
             values.push(Value::Vector(self.store.vector(target, classes::Actor::Location)));
         }
         Some(ListWalk { native, target, args: values, first_new })

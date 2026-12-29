@@ -9,11 +9,13 @@ impl Rng {
         Self(seed)
     }
 
+    #[inline]
     pub fn rand(&mut self) -> i32 {
         self.0 = self.0.wrapping_mul(214_013).wrapping_add(2_531_011);
         ((self.0 >> 16) & 0x7fff) as i32
     }
 
+    #[inline]
     pub fn frand(&mut self) -> f32 {
         self.rand() as f32 / 32767.0
     }

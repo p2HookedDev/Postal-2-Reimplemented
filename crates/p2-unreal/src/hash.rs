@@ -74,6 +74,7 @@ impl Grid {
 #[derive(Debug, Default)]
 pub(crate) struct CollisionHash {
     radius: radius::RadiusOrder,
+    unlinked: Vec<ObjectId>,
     traced: Grid,
     static_world: Grid,
     placed: FxHashMap<ObjectId, (Layer, Place)>,
@@ -178,7 +179,7 @@ impl CollisionHash {
 
 impl<L: LoaderRef> Vm<L> {
     fn hash_read(&self, actor: ObjectId) -> Option<(ObjectId, Vector, Option<f32>, Layer)> {
-        if self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false) {
+        if self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false) || self.hash.unlinked.contains(&actor) {
             return None;
         }
         let world = self.world.cached(actor, crate::world::cached::LINE) && self.world.cached(actor, crate::world::cached::BOX);
@@ -202,6 +203,7 @@ impl<L: LoaderRef> Vm<L> {
                 let radius = reach.unwrap_or_else(|| self.collision_reach(actor));
                 hash.insert(actor, location, radius, layer);
             }
+            hash.unlinked = std::mem::take(&mut self.hash.unlinked);
             hash.built = true;
             self.hash = hash;
             self.profile_phase("collision hash", phase);
@@ -213,6 +215,23 @@ impl<L: LoaderRef> Vm<L> {
         let hash = &self.hash;
         let stale = hash.placed.keys().filter(|&&actor| self.store.is_deleted(actor) || !self.store.read_or(actor, classes::Actor::bCollideActors, false)).count();
         (hash.placed.len(), hash.traced.always.len() + hash.static_world.always.len(), stale)
+    }
+
+    // Retail unlinks around placement, including the script calls it makes.
+    pub(crate) fn while_unlinked<T>(&mut self, actor: ObjectId, place: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.store.read_or(actor, classes::Actor::bCollideActors, false) {
+            let result = place(self);
+            if self.store.read_or(actor, classes::Actor::bCollideActors, false) {
+                self.relocate(actor);
+            }
+            return result;
+        }
+        self.hash.remove(actor);
+        self.hash.unlinked.push(actor);
+        let result = place(self);
+        self.hash.unlinked.pop();
+        self.relocate(actor);
+        result
     }
 
     pub(crate) fn relocate(&mut self, actor: ObjectId) {

@@ -127,6 +127,7 @@ natives! {
         Acos,
         Atan2,
         Log10,
+        Floor,
         Ceil,
         Smerp,
     ],
@@ -443,7 +444,6 @@ natives! {
         SpawnParticleLength,
     ],
     Util: [
-        Floor,
         Localize,
         InterpCurveEval,
         LoadFileToString,

@@ -29,8 +29,8 @@ impl<L: LoaderRef> Vm<L> {
         object
     }
 
-    pub(crate) fn notify_channel(&self, actor: ObjectId) -> i32 {
-        self.instance(actor).map_or(0, |instance| instance.notify_channel)
+    pub(crate) fn notify_channel(&mut self, actor: ObjectId) -> i32 {
+        self.skeletal_mesh(actor).and_then(|_| self.instance_mut(actor)).map_or(0, |instance| instance.notify_channel)
     }
 
     fn attach_sub_action(&mut self, notify: ObjectId) {

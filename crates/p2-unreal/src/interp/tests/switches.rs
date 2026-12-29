@@ -48,19 +48,12 @@ fn text_cases_fold_ascii_before_nul_and_preserve_non_ascii_units() {
 fn aggregate_cases_compare_only_the_requested_little_endian_bytes() {
     let mut p = PackageBuilder::new(PACKAGE);
     let class = p.class(CLASS, None);
-    let mut structure = |name, fields: &[&str], ty| {
-        let id = p.struct_type(name);
-        for &field in fields {
-            p.property(id, field, ty, 0);
-        }
-        PropertyType::Struct(id)
-    };
     let axes = ["X", "Y", "Z"];
-    let v = structure("Vector", &axes, PropertyType::Float);
-    let r = structure("Rotator", &["Pitch", "Yaw", "Roll"], PropertyType::Int);
-    let color = structure("Color", &["B", "G", "R", "A"], PropertyType::Byte);
-    let range = structure("Range", &["Min", "Max"], PropertyType::Float);
-    let ranges = structure("RangeVector", &axes, range);
+    let v = structure(&mut p, "Vector", &axes, PropertyType::Float);
+    let r = structure(&mut p, "Rotator", &["Pitch", "Yaw", "Roll"], PropertyType::Int);
+    let color = structure(&mut p, "Color", &["B", "G", "R", "A"], PropertyType::Byte);
+    let range = structure(&mut p, "Range", &["Min", "Max"], PropertyType::Float);
+    let ranges = structure(&mut p, "RangeVector", &axes, range);
     let nan = f32::from_bits(0x7fc0_0001);
     let pair = |x, y| Struct(vec![Float(x), Float(y)]);
     let nested = |y, z| Struct(vec![pair(0.0, 1.0), pair(0.0, y), pair(0.0, z)]);

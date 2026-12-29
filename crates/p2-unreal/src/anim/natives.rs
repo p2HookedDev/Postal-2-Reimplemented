@@ -26,11 +26,18 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Anim::IsAnimating => Value::Bool(self.is_animating(this, int_arg(args, 0))),
             group::Anim::IsTweening => Value::Bool(
-                self.skeletal_mesh(this).is_some() && self.channel(this, int_arg(args, 0)).is_some_and(|state| state.frame < 0.0 && channel_animating(state)),
+                self.requested_channel(this, int_arg(args, 0)).is_some_and(|state| state.frame < 0.0 && channel_animating(state))
+                    && self.skeletal_mesh(this).is_some(),
             ),
-            group::Anim::HasAnim => Value::Bool(self.find_sequence_with(this, name_arg(args, 0), |_| ()).is_some()),
+            group::Anim::HasAnim => {
+                if self.store.read_or(this, crate::classes::Actor::Mesh, None).is_none() {
+                    self.diagnostics.log.push("HasAnim: No mesh".to_owned());
+                    return Ok(None);
+                }
+                Value::Bool(self.find_sequence_with(this, name_arg(args, 0), |_| ()).is_some())
+            }
             group::Anim::AnimIsInGroup => {
-                let sequence = self.channel(this, int_arg(args, 0)).map_or(NameId::NONE, |state| state.sequence);
+                let sequence = self.requested_channel(this, int_arg(args, 0)).map_or(NameId::NONE, |state| state.sequence);
                 let group = name_arg(args, 1);
                 Value::Bool(
                     sequence != NameId::NONE
@@ -39,8 +46,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Anim::GetAnimParams => {
                 let vertex = self.animated_mesh(this).is_some_and(|(_, kind)| kind == MeshKind::Vertex);
-                let state = self.channel(this, int_arg(args, 0)).cloned();
-                let (sequence, frame, rate) = match state {
+                let (sequence, frame, rate) = match self.requested_channel(this, int_arg(args, 0)) {
                     Some(s) if vertex => (s.sequence, s.frame, s.rate),
                     Some(s) => (s.sequence, s.frame, if s.orig_rate == 0.0 { 1.0 } else { s.rate / s.orig_rate }),
                     None => (NameId::NONE, 0.0, 0.0),
@@ -63,8 +69,9 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Anim::LinkSkelAnim => {
-                if let (Some(animation), Some(instance)) = (object_arg(args, 0), self.instance_mut(this))
-                    && instance.kind == MeshKind::Skeletal
+                if self.skeletal_mesh(this).is_some()
+                    && let Some(instance) = self.instance_mut(this)
+                    && let Some(animation) = object_arg(args, 0)
                     && !instance.linked.contains(&animation)
                 {
                     instance.linked.push(animation);
@@ -75,40 +82,40 @@ impl<L: LoaderRef> Vm<L> {
             group::Anim::GetDefaultAnim => Value::Object(object_arg(args, 0).and_then(|mesh| self.default_anim(mesh))),
             group::Anim::AnimBlendParams => {
                 let stage = int_arg(args, 0);
-                let (alpha, bone, global) = (optional_float(args, 1, 0.0), name_arg(args, 4), bool_arg(args, 5));
-                let (blend_in, blend_out) = (optional_float(args, 2, 0.0).min(1.0), optional_float(args, 3, 0.0).min(1.0));
-                let skeletal = self.animated_mesh(this).is_some_and(|(_, kind)| kind == MeshKind::Skeletal);
-                if skeletal && stage == 0 {
+                let Some(state) = self.skeletal_mesh(this).and_then(|_| self.valid_channel(this, stage)) else { return Ok(None) };
+                if stage == 0 {
                     self.diagnostics.log.push("Warning: attempt to set blending parameters for base stage".to_owned());
-                } else if skeletal && let Some(state) = self.valid_channel(this, stage) {
-                    state.blend_alpha = alpha;
-                    state.blend_in_time = blend_in;
-                    state.blend_out_time = blend_out;
-                    state.blend_bone = bone;
-                    state.global_pose = global;
+                } else {
+                    state.blend_alpha = float_arg(args, 1);
+                    state.blend_in_time = float_arg(args, 2).min(1.0);
+                    state.blend_out_time = float_arg(args, 3).min(1.0);
+                    state.blend_bone = name_arg(args, 4);
+                    state.global_pose = bool_arg(args, 5);
                 }
                 return Ok(None);
             }
             group::Anim::AnimBlendToAlpha => {
                 let (target, time) = (optional_float(args, 1, 0.0), optional_float(args, 2, 0.0));
-                if let Some(state) = self.skeletal_mesh(this).and_then(|_| self.channel_mut(this, int_arg(args, 0))) {
+                if let Some(state) = self.skeletal_mesh(this).and_then(|_| self.requested_channel(this, int_arg(args, 0))) {
                     state.blending = Some((target, time));
                 }
                 return Ok(None);
             }
             group::Anim::SetBoneScale => {
                 let (slot, scale, bone) = (int_arg(args, 0), optional_float(args, 1, 1.0), name_arg(args, 2));
-                let scaled = scale != 1.0 && bone != NameId::NONE;
-                let known = !scaled || self.mesh_has_bone(this, bone);
-                if self.skeletal_mesh(this).is_some()
-                    && let (Ok(slot @ 0..=256), Some(instance)) = (usize::try_from(slot), self.instance_mut(this))
-                {
-                    if instance.bone_scales.len() <= slot {
-                        instance.bone_scales.resize(slot + 1, (NameId::NONE, 1.0));
-                    }
-                    if known {
-                        instance.bone_scales[slot] = if scaled { (bone, scale) } else { (NameId::NONE, 1.0) };
-                    }
+                let Some(mesh) = self.requested_skeleton(this) else { return Ok(None) };
+                let Ok(slot @ 0..=256) = usize::try_from(slot) else { return Ok(None) };
+                let entry = if scale == 1.0 || bone == NameId::NONE {
+                    Some((NameId::NONE, 1.0))
+                } else {
+                    self.control_target(mesh, bone).map(|target| (target, scale))
+                };
+                let Some(instance) = self.media.anims.instances.get_mut(this) else { return Ok(None) };
+                if instance.bone_scales.len() <= slot {
+                    instance.bone_scales.resize(slot + 1, (NameId::NONE, 1.0));
+                }
+                if let Some(entry) = entry {
+                    instance.bone_scales[slot] = entry;
                 }
                 return Ok(None);
             }

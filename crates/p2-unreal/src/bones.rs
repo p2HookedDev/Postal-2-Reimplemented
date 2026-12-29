@@ -152,6 +152,9 @@ fn transform_sphere(frame: &Frame, [x, y, z, radius]: [f32; 4]) -> [f32; 4] {
     [x, y, z, longest.sqrt() * radius]
 }
 
+#[cfg(test)]
+mod controls;
+
 const UNIT: Frame = Frame::IDENTITY;
 
 impl BoneData {
@@ -172,6 +175,9 @@ impl BoneData {
     }
 
     fn ref_bone(&mut self, store: &ObjectStore, mesh_object: ObjectId, mesh: &PosedMesh, bone: NameId) -> Option<usize> {
+        if bone == NameId::NONE {
+            return None;
+        }
         *self.ref_bones.entry((mesh_object, bone)).or_insert_with(|| mesh.match_ref_bone(&store.name(bone).to_ascii_lowercase()))
     }
 
@@ -260,7 +266,7 @@ impl<L: LoaderRef> Vm<L> {
         if self.store.is_deleted(actor) {
             return coords(UNIT);
         }
-        match self.bone_frame(actor, bone) {
+        match self.requested_skeleton(actor).and_then(|_| self.bone_frame(actor, bone)) {
             Some(Some(frame)) => coords(frame),
             Some(None) => coords(UNIT),
             None => Value::Struct(vec![Value::Vector([0.0; 3].into()); 4]),
@@ -268,7 +274,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn get_bone_rotation(&mut self, actor: ObjectId, bone: NameId) -> Value {
-        let Some(Some(frame)) = self.bone_frame(actor, bone) else { return Value::Rotator([0; 3].into()) };
+        let Some(Some(frame)) = self.requested_skeleton(actor).and_then(|_| self.bone_frame(actor, bone)) else { return Value::Rotator([0; 3].into()) };
         let [x, y, z] = frame.axes.map(Vector::from);
         Value::Rotator(crate::natives::orthogonal_rotation(x, y, z))
     }
@@ -378,6 +384,12 @@ impl<L: LoaderRef> Vm<L> {
         self.bone_directions(actor).map(|direction| (direction.bone, mesh_direction(world, direction.turn.into(), direction.translation.into(), direction.alpha))).collect()
     }
 
+    pub(crate) fn control_target(&mut self, mesh_object: ObjectId, bone: NameId) -> Option<NameId> {
+        let mesh = self.posed_mesh(mesh_object)?;
+        let index = self.media.bone_data.ref_bone(&self.store, mesh_object, &mesh, bone)?;
+        Some(self.intern(&mesh.names[index]))
+    }
+
     pub(crate) fn mesh_has_bone(&mut self, actor: ObjectId, bone: NameId) -> bool {
         let Some(mesh_object) = self.store.read_or(actor, classes::Actor::Mesh, None) else { return false };
         let Some(mesh) = self.posed_mesh(mesh_object) else { return false };
@@ -402,6 +414,12 @@ impl<L: LoaderRef> Vm<L> {
         let mesh = self.store.read_or(actor, classes::Actor::Mesh, None);
         let kind = self.animated_mesh(actor).map(|(_, kind)| kind);
         let drawn_mesh = mesh.zip(kind).filter(|_| self.draw_type_of(actor) == Some(EDrawType::Mesh));
+        let collision_bounds = self.store.is_a(actor, Kind::Brush) || self.store.is_a(actor, Kind::Projector);
+        let fluid = self.store.is_a(actor, Kind::FluidSurfaceInfo);
+        // The mesh primitive also requests its instance when the actor supplies the matrix.
+        if drawn_mesh.is_some() || (kind.is_some() && !collision_bounds && !fluid) {
+            self.ensure_instance(actor);
+        }
         let mesh_frame = match drawn_mesh {
             Some((mesh, MeshKind::Skeletal)) => self.posed_mesh(mesh).map(|posed| (posed.mesh.scale, posed.mesh.origin, posed.mesh.rot_origin)),
             Some((mesh, MeshKind::Vertex)) => self.media.bone_data.vertex_frame(&self.store, &self.loader, mesh),
@@ -411,9 +429,9 @@ impl<L: LoaderRef> Vm<L> {
             Some((mesh_scale, origin, rot_origin)) => mesh_to_world(location, rotation, scale, pre_pivot, mesh_scale, origin, rot_origin),
             None => actor_to_world(location, rotation, scale, pre_pivot),
         };
-        let saved = if self.store.is_a(actor, Kind::Brush) || self.store.is_a(actor, Kind::Projector) {
+        let saved = if collision_bounds {
             None
-        } else if self.store.is_a(actor, Kind::FluidSurfaceInfo) {
+        } else if fluid {
             let [min, max] = self.fluid_bounds(actor);
             let [x, y, z, radius] = box_sphere(min, max);
             Some([x - location.x, y - location.y, z - location.z, radius])
