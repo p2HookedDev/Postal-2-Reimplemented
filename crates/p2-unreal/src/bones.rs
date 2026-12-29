@@ -49,7 +49,7 @@ pub(crate) struct BoneData {
 }
 
 const POSE_CACHE_LIMIT: usize = 256;
-pub(crate) const MESH_ANIMATION: &str = "MeshAnimation";
+pub(crate) const MESH_ANIMATION: &str = MeshAnimation::CLASS;
 pub(crate) const STATIC_MESH: &str = "StaticMesh";
 pub(crate) const MODEL: &str = "Model";
 
@@ -66,7 +66,8 @@ struct PoseKey {
 }
 
 fn channel_key(&(c, a): &(&AnimChannel, Option<ObjectId>)) -> (NameId, NameId, Option<ObjectId>, [u32; 2], Option<usize>) {
-    (c.sequence, c.blend_bone, a, [c.frame.to_bits(), c.blend_alpha.to_bits()], c.tween().map(|(from, _)| Arc::as_ptr(from).addr()))
+    let weight = channel_weight(c.blend_alpha, c.frame, c.blend_in_time);
+    (c.sequence, c.blend_bone, a, [c.frame.to_bits(), weight.to_bits()], c.tween().map(|(from, _)| Arc::as_ptr(from).addr()))
 }
 
 fn scale_key((bone, scale): (NameId, f32)) -> (NameId, u32) {
@@ -240,7 +241,7 @@ impl BoneData {
             .filter_map(|name| loader.loaded_id(name))
             .flat_map(|id| {
                 let pkg = &loader.package(id).package;
-                (0..pkg.exports.len()).filter(move |&e| pkg.object_name(pkg.exports[e].class_index) == Some(MESH_ANIMATION)).map(move |e| (id, e))
+                MeshAnimation::exports(pkg).map(move |(e, _)| (id, e))
             })
             .filter(|key| !self.parsed.0.contains_key(key))
             .collect();
@@ -324,7 +325,7 @@ impl<L: LoaderRef> Vm<L> {
         for channel in 0.. {
             let Some((state, animation)) = self.anim_channel(actor, channel).map(|(s, a)| (s.clone(), a)) else { break };
             let weight = channel_weight(state.blend_alpha, state.frame, state.blend_in_time);
-            if channel > 0 && weight <= 0.0 {
+            if state.sequence == NameId::NONE || (channel > 0 && weight <= 0.0) {
                 continue;
             }
             let Some(animation_object) = animation else { continue };

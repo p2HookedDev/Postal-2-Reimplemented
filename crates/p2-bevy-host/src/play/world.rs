@@ -378,7 +378,7 @@ impl PlayedAnimation {
     pub(super) fn load(vm: &mut Vm<Arc<Loader>>, object: ObjectId, path: &str) -> Option<Arc<Self>> {
         let animation = vm.mesh_animation(object)?;
         let loader = vm.loader();
-        let (package, _) = loader.loaded_export_by_path_of_class(path, "MeshAnimation")?;
+        let (package, _) = loader.loaded_export_by_path_of_class(path, MeshAnimation::CLASS)?;
         let pkg = &loader.package(package).package;
         let bone_names = animation.bones.iter().map(|b| pkg.name(b.name).to_ascii_lowercase()).collect();
         let sequences = animation.sequences.iter().enumerate().rev().map(|(i, s)| (pkg.name(s.name).to_ascii_lowercase(), i)).collect();

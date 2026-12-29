@@ -2,11 +2,15 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use p2_assets::{AnalogTrack, AnimSequence, MeshAnimation, NamedBone, SKELETAL_MESH_CLASS, VERT_MESH_CLASS};
+use p2_script::flags::{CPF_PARM, FUNC_EVENT};
+use p2_test_package::{Script, token::Token};
 
-use super::{QUARTER, ROOT, Rig};
-use crate::Value::{Float, Int, Name, Object, Rotator, Vector};
+use super::{QUARTER, ROOT, Rig, Ty};
+use crate::FunctionProfiling::{Off, On};
+use crate::Value::{Byte, Float, Int, Name, Object, Rotator, Vector};
 use crate::bones::{MESH_ANIMATION, PosedAnimation};
 use crate::classes::Actor;
+use crate::enums::EPhysics;
 
 const LOCK: &str = "LockRootMotion";
 const LOCATION: &str = "GetRootLocation";
@@ -43,6 +47,20 @@ impl Rig {
     fn check_root(&mut self, query: &str, expected: [f32; 3]) {
         let Some(Vector(actual)) = self.call(query, &mut []) else { panic!() };
         assert!((actual - expected.into()).size() < 0.001, "{query} gave {actual:?}, expected {expected:?}");
+    }
+}
+
+#[test]
+fn changing_the_blend_ramp_reposes_a_stationary_movement_channel() {
+    let mut rig = Rig::moving("pose-movement-weight");
+    let name = rig.vm.channel(rig.actor, 0).unwrap().sequence;
+    rig.call("PlayAnimAt", &mut [Name(name), Float(1.0), Float(0.0), Int(2), Float(0.5)]);
+    for (ramp, weight, y) in [(0.0, 1.0, 10.0), (1.0, 0.5, 6.0), (0.25, 1.0, 10.0)] {
+        rig.call("AnimBlendParams", &mut [Int(2), Float(1.0), Float(ramp)]);
+        let sample = rig.vm.pose_sample(rig.actor).unwrap();
+        assert_eq!(sample.blends[0].1, weight);
+        let (_, frames) = rig.vm.world_bone_frames(rig.actor).unwrap();
+        assert!((frames[0].origin[1] - y).abs() < 0.001, "ramp {ramp}, origin {:?}", frames[0].origin);
     }
 }
 
@@ -129,4 +147,49 @@ fn root_physics_rejects_vertex_meshes_without_selecting_their_instances() {
     }
     assert!(rig.vm.store.set(rig.actor, Actor::Mesh, Object(Some(rig.mesh))));
     assert!(rig.vm.root_pin(rig.actor).is_some());
+}
+
+#[test]
+fn physics_started_by_base_change_decides_the_stop_and_the_root_lock() {
+    const PHYSICS: &str = "SetPhysics";
+    const SET_PHYSICS: u16 = 3970;
+    const EVENT: &str = "BaseChange";
+    let mut rig = Rig::with_fields("root-reentrant", |p, actor, _| {
+        p.property(actor, "Physics", Ty::Byte, 0);
+        p.property(actor, "Base", Ty::Object, 0);
+        p.array_property(actor, "Attached", Ty::Object, 0);
+        let native = p.native_function(actor, PHYSICS, SET_PHYSICS);
+        p.property(native, "newPhysics", Ty::Byte, CPF_PARM);
+        p.probe(actor, crate::states::probe_bit(EVENT).unwrap());
+        let callback = p.function(actor, EVENT, FUNC_EVENT);
+        p.script(callback, Script::new().native(SET_PHYSICS).token(Token::ByteConst).byte(EPhysics::Falling as u8)
+            .token(Token::EndFunctionParms).return_void());
+    });
+    let actor = rig.actor;
+    let class = rig.vm.store.object(actor).class.unwrap();
+    let base = rig.vm.new_object(class, None);
+    let [velocity, acceleration] = [[10.0, 20.0, 30.0], [-4.0, 5.0, -6.0]].map(p2_math::Vector::from);
+    let motion = |rig: &Rig| [Actor::Velocity, Actor::Acceleration].map(|field| rig.vm.store.vector(actor, field));
+    for mode in [Off, On] {
+        rig.vm.profile_functions(mode);
+        assert!(rig.vm.store.set(actor, Actor::Physics, Byte(EPhysics::Falling as u8)));
+        for physics in [EPhysics::None, EPhysics::Rotating, EPhysics::RootMotion] {
+            rig.vm.set_base(actor, Some(base), [0.0, 0.0, 1.0].into()).unwrap();
+            assert_eq!(rig.vm.store.object_list(base, Actor::Attached), [actor]);
+            rig.vm.store.set_vector(actor, Actor::Velocity, velocity);
+            rig.vm.store.set_vector(actor, Actor::Acceleration, acceleration);
+            rig.call(PHYSICS, &mut [Byte(physics as u8)]);
+            assert!(rig.vm.store.object_list(base, Actor::Attached).is_empty());
+            assert_eq!(rig.vm.store.get(actor, Actor::Base), Some(Object(None)));
+            assert_eq!(rig.vm.store.physics_of(actor), Some(EPhysics::Falling), "{physics:?}");
+            assert_eq!(motion(&rig), [velocity, acceleration], "{physics:?}");
+            assert_eq!(rig.vm.root_pin(actor), None, "{physics:?}");
+        }
+        rig.call(PHYSICS, &mut [Byte(EPhysics::RootMotion as u8)]);
+        assert!(rig.vm.root_pin(actor).is_some());
+        rig.call(PHYSICS, &mut [Byte(EPhysics::None as u8)]);
+        assert_eq!(rig.vm.store.physics_of(actor), Some(EPhysics::None));
+        assert_eq!(motion(&rig), [p2_math::Vector::ZERO; 2]);
+        assert_eq!(rig.vm.root_pin(actor), None);
+    }
 }

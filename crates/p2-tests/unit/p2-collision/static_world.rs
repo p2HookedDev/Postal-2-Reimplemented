@@ -54,6 +54,53 @@ fn lines_see_only_the_line_shapes_and_boxes_only_the_box_shapes() {
 }
 
 #[test]
+fn a_cached_line_takes_the_earliest_face_after_each_primitive_pulls_back() {
+    let shape = |&(z, primitive, owner): &(f32, Primitive, u32)| {
+        let face = |z: f32| [[-50.0, -50.0, z], [50.0, -50.0, z], [0.0, 50.0, z]];
+        let mesh = MeshCollision::placed([face(z - 20.0), face(z)], Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
+        StaticShape { shape: Arc::new(mesh.with_slots(vec![99, owner + 10])), primitive, owner }
+    };
+    let contact = |half: f32, faces: [(f32, Primitive, u32); 2], skipped: u32| {
+        let world = StaticWorld::new(None, Vec::new(), None).with_shapes(faces.iter().map(shape).collect(), Vec::new());
+        let (from, to) = (Vector::new(0.0, 0.0, half), Vector::new(0.0, 0.0, -half));
+        let (owner, hit, surface) = world.mesh_contact(from, to, Vector::ZERO, |owner| owner != skipped).expect("a face");
+        let overlay = LineOverlay::new([skipped].into_iter().collect(), Vec::new(), FxHashMap::default());
+        assert_eq!(world.line_now(from, to, &overlay, None), Some(hit));
+        assert_eq!(hit.normal, Vector::new(0.0, 0.0, 1.0));
+        (owner, surface, hit.location.z)
+    };
+    let struck = |owner: u32, z: f32| (owner, Some(HitSurface::Mesh(owner + 10)), z);
+    let (brush, mesh) = ((0.25, Primitive::Brush, 3), (0.0, Primitive::StaticMesh, 4));
+    for faces in [[brush, mesh], [mesh, brush]] {
+        assert_eq!(contact(64.0, faces, 0), struck(4, 1.0));
+        assert_eq!(contact(64.0, faces, 4), struck(3, 0.75));
+        assert_eq!(contact(64.0, faces, 3), struck(4, 1.0));
+    }
+    let level = (0.5, Primitive::Brush, 3);
+    assert_eq!(contact(64.0, [level, mesh], 0), struck(3, 1.0));
+    assert_eq!(contact(64.0, [mesh, level], 0), struck(4, 1.0));
+    let touching = [(63.5, Primitive::StaticMesh, 5), (63.75, Primitive::StaticMesh, 6)];
+    assert_eq!(contact(64.0, touching, 0), struck(5, 64.0));
+    let (close, far) = ((0.1, Primitive::StaticMesh, 4), (0.0, Primitive::Brush, 3));
+    for faces in [[close, far], [far, close]] {
+        assert_eq!(contact(1.0, faces, 0), struck(3, 0.5));
+    }
+    let (behind, ahead) = ((0.0, Primitive::Brush, 3), (1e-7, Primitive::StaticMesh, 4));
+    for faces in [[behind, ahead], [ahead, behind]] {
+        assert_eq!(contact(2.5e-7, faces, 0).0, 4);
+    }
+    let world = StaticWorld::new(None, Vec::new(), None).with_shapes([brush, mesh].iter().map(shape).collect(), Vec::new());
+    let (above, asked) = (Vector::new(0.0, 0.0, 64.0), Cell::new(0));
+    let keep = |_| {
+        asked.set(asked.get() + 1);
+        true
+    };
+    assert!(world.mesh_contact(above, -above, Vector::ZERO, keep).is_some());
+    assert_eq!(asked.get(), 2);
+    assert!(world.mesh_contact(above, above, Vector::ZERO, |_| true).is_none());
+}
+
+#[test]
 fn the_particle_line_follows_the_overlay_and_pulls_back_from_a_brush_half_a_unit() {
     let brush = StaticShape { shape: slab(0.0, 0.0, -5.0), primitive: Primitive::Brush, owner: 3 };
     let post = StaticCylinder { owner: 6, location: Vector::new(0.0, 0.0, -30.0), radius: 10.0, height: 5.0 };

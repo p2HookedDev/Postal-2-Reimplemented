@@ -29,6 +29,9 @@ impl<L: LoaderRef> Vm<L> {
     pub fn pose_sample(&mut self, actor: ObjectId) -> Option<PoseSample> {
         let instance = self.instance(actor)?;
         let sample = |channel: &AnimChannel| {
+            if channel.sequence == NameId::NONE {
+                return None;
+            }
             Some(PoseChannel {
                 animation: *instance.linked.get(channel.animation)?,
                 sequence: channel.sequence,

@@ -83,6 +83,69 @@ fn a_ladder_is_reached_only_along_the_ladder_the_pawn_climbs() {
 }
 
 #[test]
+fn walking_levels_the_possession_focal_pitch_except_toward_a_pawn() {
+    use crate::classes::{Actor, Controller, Pawn};
+    use p2_math::Rotator;
+    use p2_test_package::PropertyType;
+    let mut vm = fixture("possession-focal-pitch", |package, vector| {
+        let rotator = package.struct_type("Rotator");
+        for member in ["Pitch", "Yaw", "Roll"] {
+            package.property(rotator, member, PropertyType::Int, 0);
+        }
+        let actor = package.class("Actor", None);
+        package.property(actor, Actor::Location.declared().name, PropertyType::Struct(vector), 0);
+        for field in [Actor::Rotation, Actor::DesiredRotation] {
+            package.property(actor, field.declared().name, PropertyType::Struct(rotator), 0);
+        }
+        package.property(actor, Actor::Physics.declared().name, PropertyType::Byte, 0);
+        package.property(actor, Actor::bRotateToDesired.declared().name, PropertyType::Bool, 0);
+        let pawn = package.class("Pawn", Some(actor));
+        package.property(pawn, Pawn::Controller.declared().name, PropertyType::Object, 0);
+        let controller = package.class("Controller", Some(actor));
+        package.property(controller, Controller::FocalPoint.declared().name, PropertyType::Struct(vector), 0);
+        for field in [Controller::Pawn, Controller::Focus, Controller::MoveTarget] {
+            package.property(controller, field.declared().name, PropertyType::Object, 0);
+        }
+    });
+    let [pawn, other_pawn, other_actor, controller] = ["Pawn", "Pawn", "Actor", "Controller"].map(|name| {
+        let class = vm.find_class("Fixture", name).unwrap();
+        vm.new_object(class, None)
+    });
+    assert!(vm.store.set(pawn, Pawn::Controller, Value::Object(Some(controller))));
+    assert!(vm.store.set(pawn, Actor::bRotateToDesired, Value::Bool(true)));
+    assert!(vm.store.set(controller, Controller::Pawn, Value::Object(Some(pawn))));
+    assert!(vm.store.set(controller, Controller::Focus, Value::Object(None)));
+
+    let start = Vector::new(0.0, 0.0, -1664.0);
+    let yaws = [(0, 0), (32768, 32767), (48888, 48889), (15872, 15871), (16152, 16151), (45716, 45717)];
+    let drops = [(3.09, 62), (3.42, 69), (3.60, 73), (22.34, 454), (22.15, 450)];
+    for ((yaw, desired_yaw), (drop, pitch)) in yaws.into_iter().flat_map(|yaw| drops.map(|drop| (yaw, drop))) {
+        let rotation = Rotator::new(0, yaw, 0);
+        let focal_point = start + crate::operators::axes(rotation)[0] * 512.0;
+        let lowered = start - Vector::new(0.0, 0.0, drop);
+        assert!(vm.store.set(pawn, Actor::Rotation, Value::Rotator(rotation)));
+        assert!(vm.store.set(pawn, Actor::Location, Value::Vector(lowered)));
+        assert!(vm.store.set(controller, Controller::FocalPoint, Value::Vector(focal_point)));
+        for (physics, move_target, desired_pitch) in [
+            (EPhysics::None, None, pitch),
+            (EPhysics::Walking, None, 0),
+            (EPhysics::Walking, Some(other_actor), 0),
+            (EPhysics::Walking, Some(other_pawn), pitch),
+        ] {
+            let case = format!("yaw {yaw}, drop {drop}, {physics:?}, move target {move_target:?}");
+            assert!(vm.store.set(pawn, Actor::Physics, Value::Byte(physics as u8)));
+            assert!(vm.store.set(controller, Controller::MoveTarget, Value::Object(move_target)));
+            assert!(vm.store.set(pawn, Actor::DesiredRotation, Value::Rotator(Rotator::new(1, 2, 3))));
+            vm.controller_tick(controller, 0.1).unwrap();
+            let desired = Rotator::new(desired_pitch, desired_yaw, 0);
+            assert_eq!(vm.store.rotator_of(pawn, Actor::DesiredRotation), desired, "{case}");
+            assert_eq!(vm.store.rotator_of(pawn, Actor::Rotation), rotation, "{case}");
+            assert_eq!(vm.store.vector(controller, Controller::FocalPoint), focal_point, "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_goal_off_the_height_limit_counts_only_on_a_walkable_slope() {
     assert!(!slope_reaches(-60.0, 1.0, 20.0, 50.0, 40.0));
     assert!(!slope_reaches(-60.0, 0.5, 20.0, 50.0, 40.0));

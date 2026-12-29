@@ -344,6 +344,7 @@ impl<L: LoaderRef> Vm<L> {
             memory::object_word(object)
         };
         let name = |word: u32| names.get(word as usize).copied().unwrap_or(NameId::NONE);
+        let mut animals = Vec::new();
         for (saved, &id) in save.objects.iter().zip(&ids) {
             let Some(id) = id else { continue };
             let Some(class) = self.store.object(id).class else { continue };
@@ -368,6 +369,9 @@ impl<L: LoaderRef> Vm<L> {
             }
             if let Some((_, slot)) = self.store.mem_mut(id, Stamp::Drawn) {
                 *slot = mem;
+            }
+            if self.store.is_a(id, Kind::AnimalPawn) {
+                animals.push(id);
             }
             if self.store.is_a(id, Kind::SceneManager) {
                 self.construct_scene_manager(id);
@@ -411,7 +415,7 @@ impl<L: LoaderRef> Vm<L> {
         self.level_url.portal.clear();
         self.level_address = Some(self.parse_level_address(""));
         let load = crate::TravelUrl::parse("?load").resolve(&self.last_url.options, crate::ETravelType::Partial);
-        self.pending_load = Some(crate::travel::PendingLoad::Save(load));
+        self.pending_load = Some(crate::travel::PendingLoad::Save { url: load, animals });
         Ok(())
     }
 

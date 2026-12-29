@@ -147,10 +147,7 @@ pub(super) fn build_skeletal_model<S: SceneAssets>(
         return vertex_model(game, t, materials, path, skins).map(|model| SpawnModel::Vertex(Arc::new(model)));
     };
     let mesh = Arc::new(mesh);
-    let animated = vm_animations
-        .animate(animations, game, mesh_id, handles.clone(), &mesh, &[IDLE_ANIMATION])
-        .map(|(item, _)| item)
-        .unwrap_or_else(|| scene::still_mesh(game.data(mesh_id).0, handles, &mesh));
+    let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION]);
     Some(SpawnModel::Skeletal { mesh, sections, animated })
 }
 

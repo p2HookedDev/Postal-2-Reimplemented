@@ -159,8 +159,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.store.set(actor, classes::Actor::Physics, Value::Byte(physics));
         self.karma_physics_changed(actor, EPhysics::from_byte(old));
-        let mode = EPhysics::from_byte(physics);
-        if mode.is_some_and(keeps_base) {
+        let uses_base = EPhysics::from_byte(physics).is_some_and(keeps_base);
+        if uses_base {
             match floor {
                 Some((Some(base), normal)) => {
                     if self.store.read_or(actor, classes::Actor::Base, None) != Some(base) {
@@ -169,13 +169,14 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 _ => self.find_base(actor)?,
             }
-            if mode == Some(EPhysics::RootMotion) {
-                self.lock_root_motion(actor, ROOT_LOCKED);
-            }
         } else if self.store.read_or(actor, classes::Actor::Base, None).is_some() {
             self.set_base(actor, None, [0.0, 0.0, 1.0].into())?;
         }
-        if mode.is_some_and(stops) {
+        let current = self.store.physics_of(actor);
+        if uses_base && current == Some(EPhysics::RootMotion) {
+            self.lock_root_motion(actor, ROOT_LOCKED);
+        }
+        if current.is_some_and(stops) {
             self.store.set_vector(actor, classes::Actor::Velocity, Vector::ZERO);
             self.store.set_vector(actor, classes::Actor::Acceleration, Vector::ZERO);
         }

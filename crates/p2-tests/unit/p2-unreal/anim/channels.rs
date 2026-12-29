@@ -11,6 +11,10 @@ use crate::{FunctionProfiling, NameId, ObjectId, Value, Vm};
 use Value::{Bool, Byte, Float, Int, Name, Object};
 
 mod dual_draw;
+#[path = "channels/locomotion.rs"]
+mod locomotion;
+#[path = "channels/strike.rs"]
+mod strike;
 
 const PACKAGE: &str = "Fixture";
 const CLASS: &str = "Actor";
@@ -113,18 +117,26 @@ fn channel_fixture(tag: &str) -> (Vm<Arc<Loader>>, ObjectId, ObjectId, ObjectId)
     let channel = p.int_property(end, "Channel", CPF_PARM);
     p.script(end, Script::new().token(Token::Let).token(Token::InstanceVariable).object(ended)
         .token(Token::LocalVariable).object(channel).return_void());
+    let cue = add_cue(&mut p, REPLACE);
+    load_animated(&p, tag, CLASS, cue)
+}
+
+fn add_cue(p: &mut PackageBuilder, function: &str) -> i32 {
     let script = p.class("AnimNotify_Script", None);
     let field = crate::classes::AnimNotify_Script::NotifyName.declared().name;
     p.property(script, field, Ty::Name, 0);
-    let callback = p.name(REPLACE);
+    let callback = p.name(function);
     p.default_value(script, field, DefaultValue::Name(callback));
-    let object = p.object(script, "Cue");
+    p.object(script, "Cue")
+}
+
+fn load_animated(p: &PackageBuilder, tag: &str, class: &str, cue: i32) -> (Vm<Arc<Loader>>, ObjectId, ObjectId, ObjectId) {
     let dir = p.write_to_temp(tag).unwrap();
     let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
     loader.load_scripts().unwrap();
-    let cue = (loader.loaded_id(PACKAGE).unwrap(), object as usize - 1);
+    let cue = (loader.loaded_id(PACKAGE).unwrap(), cue as usize - 1);
     let mut vm = Vm::new(Arc::new(loader));
-    let class = vm.find_class(PACKAGE, CLASS).unwrap();
+    let class = vm.find_class(PACKAGE, class).unwrap();
     let actor = vm.new_object(class, None);
     let mesh = vm.stub("Meshes.Body", p2_assets::SKELETAL_MESH_CLASS);
     let animation = vm.stub("Moves.Default", crate::bones::MESH_ANIMATION);

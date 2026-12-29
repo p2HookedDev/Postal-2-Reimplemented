@@ -391,7 +391,7 @@ impl Game {
     pub fn add_map(mut loader: Loader, map: &str, progress: &LoadProgress) -> Result<(Arc<Loader>, PackageId), ResolveError> {
         let id = loader.load(map)?;
         loader.load_imports_with(id, |done, known| progress.set(0.02 * done as f32 / known as f32))?;
-        loader.load_imported(&["MeshAnimation", p2_assets::SKELETAL_MESH_CLASS, "Texture"])?;
+        loader.load_imported(&[p2_assets::MeshAnimation::CLASS, p2_assets::SKELETAL_MESH_CLASS, "Texture"])?;
         progress.set(0.02);
         Ok((Arc::new(loader), id))
     }

@@ -31,14 +31,7 @@ pub(super) fn pawn_models(
         };
         let mesh = Arc::new(mesh);
         let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION, "stand"]);
-        let pose = match &animated {
-            Some((item, _)) => item.bone_pose(0.0),
-            None => {
-                let parents: Vec<usize> = mesh.bones.iter().map(|b| b.parent).collect();
-                let local: Vec<_> = mesh.bones.iter().map(|b| (b.orientation, b.position)).collect();
-                bone_matrices(&parents, &local)
-            }
-        };
+        let pose = animated.bone_pose(0.0);
         let attached = actors.iter().any(|a| attachments.contains_key(&a.object));
         let bone_names: Vec<String> = if attached {
             let (pkg, _) = game.data(mesh_id);
@@ -48,11 +41,9 @@ pub(super) fn pawn_models(
         };
         for a in &actors {
             let own_sections = sections.clone();
-            if let Some((item, _)) = &animated {
-                let mut item = item.clone();
-                item.actor = Some(a.object);
-                parts.animated.push(item);
-            }
+            let mut item = animated.clone();
+            item.actor = Some(a.object);
+            parts.animated.push(item);
             let body = unreal_mesh_matrix(
                 a.location,
                 rotator_matrix(a.rotation),
@@ -96,10 +87,7 @@ pub(super) fn pawn_models(
     for ((mesh_path, skins), followers) in attached_instances {
         let Some((mesh, mesh_id, sections, handles)) = skeletal_sections(game, t, cache, &mesh_path, &skins) else { continue };
         let mesh = Arc::new(mesh);
-        let animated = vm_animations
-            .animate(animations, game, mesh_id, handles.clone(), &mesh, &[IDLE_ANIMATION])
-            .map(|(item, _)| item)
-            .unwrap_or_else(|| still_mesh(game.data(mesh_id).0, handles, &mesh));
+        let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION]);
         for (follow, bone, lighting) in followers {
             let mut item = animated.clone();
             item.actor = Some(follow.actor);

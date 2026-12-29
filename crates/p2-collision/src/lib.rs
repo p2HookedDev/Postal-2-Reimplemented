@@ -337,12 +337,17 @@ pub enum MeshTrace {
     Box,
 }
 
+impl MeshTrace {
+    pub fn simple_model<'a>(self, mesh: &StaticMesh, model: Option<&'a Model>) -> Option<&'a Model> {
+        model.filter(|_| match self {
+            Self::Line => mesh.use_simple_line_collision,
+            Self::Box => mesh.use_simple_box_collision,
+        })
+    }
+}
+
 pub fn static_mesh_collision(mesh: &StaticMesh, collision_model: Option<&Model>, trace: MeshTrace) -> (Vec<[[f32; 3]; 3]>, Vec<u32>) {
-    let simple = match trace {
-        MeshTrace::Line => mesh.use_simple_line_collision,
-        MeshTrace::Box => mesh.use_simple_box_collision,
-    };
-    if let Some(model) = collision_model.filter(|_| simple) {
+    if let Some(model) = trace.simple_model(mesh, collision_model) {
         return (model_triangles(model), Vec::new());
     }
     if mesh.collision_nodes == 0 {
@@ -471,7 +476,7 @@ impl MeshSet {
     pub fn line_check_at<M: Borrow<MeshCollision>>(&self, meshes: &[M], start: Vector, end: Vector) -> Option<(Hit, usize, usize)> {
         let mut best = None;
         self.tree.along(start, end, 1.0, |index| earliest_in(Borrow::<MeshCollision>::borrow(&meshes[index]), index, start, end, &mut best));
-        found(best, start, end)
+        best
     }
 }
 
@@ -484,24 +489,32 @@ pub fn mesh_line_check_at<'a>(meshes: impl IntoIterator<Item = &'a MeshCollision
     for (index, mesh) in meshes.into_iter().enumerate() {
         earliest_in(mesh, index, start, end, &mut best);
     }
-    found(best, start, end)
+    best
 }
 
-fn earliest_in(mesh: &MeshCollision, index: usize, start: Vector, end: Vector, best: &mut Option<(f32, usize, usize, Vector)>) -> f32 {
-    mesh.tree.along(start, end, best.map_or(1.0, |(time, ..)| time), |triangle| {
+fn earliest_in(mesh: &MeshCollision, index: usize, start: Vector, end: Vector, best: &mut Option<(Hit, usize, usize)>) -> f32 {
+    let limit = best.map_or(1.0, |(first, ..)| first.time);
+    if let Some((hit, triangle)) = nearest_triangle(mesh, start, end, limit)
+        && best.is_none_or(|(first, first_mesh, _)| (hit.time, index) < (first.time, first_mesh))
+    {
+        *best = Some((hit, index, triangle));
+    }
+    best.map_or(1.0, |(first, ..)| first.time)
+}
+
+fn nearest_triangle(mesh: &MeshCollision, start: Vector, end: Vector, mut limit: f32) -> Option<(Hit, usize)> {
+    let mut best: Option<(usize, Vector)> = None;
+    mesh.tree.along(start, end, limit, |triangle| {
         let [a, b, c] = mesh.triangles[triangle].map(Vector::from);
         if let Some(t) = segment_triangle(start, end, a, b, c)
-            && best.is_none_or(|(time, first_mesh, first, _)| (t, index, triangle) < (time, first_mesh, first))
+            && (t < limit || t == limit && best.is_none_or(|(first, _)| triangle < first))
         {
-            *best = Some((t, index, triangle, facing(triangle_normal(a, b, c), start, end)));
+            limit = t;
+            best = Some((triangle, facing(triangle_normal(a, b, c), start, end)));
         }
-        best.map_or(1.0, |(time, ..)| time)
+        limit
     });
-    best.map_or(1.0, |(time, ..)| time)
-}
-
-fn found(best: Option<(f32, usize, usize, Vector)>, start: Vector, end: Vector) -> Option<(Hit, usize, usize)> {
-    best.map(|(time, index, triangle, normal)| (Hit { time, location: start.lerp(end, time), normal }, index, triangle))
+    best.map(|(triangle, normal)| (Hit { time: limit, location: start.lerp(end, limit), normal }, triangle))
 }
 
 #[cfg(test)]

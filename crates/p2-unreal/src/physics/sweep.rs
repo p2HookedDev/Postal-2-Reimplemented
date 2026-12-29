@@ -1,4 +1,4 @@
-use p2_collision::{Primitive, mesh_box_check, pull_back_units, segment_cylinder};
+use p2_collision::{line_pull_back_units, mesh_box_check, mesh_line_check, pull_back_units, segment_cylinder};
 use p2_math::{Rotator, Vector};
 use crate::hash::Gather;
 use crate::volumes::{OldZone, ZoneEvents};
@@ -31,30 +31,36 @@ impl<L: LoaderRef> Vm<L> {
         }
         let end = start + delta;
         let extent = Vector::new(radius, radius, height);
-        let level = self.level;
-        let phase = self.profile_start();
-        let bsp = if world { self.trace_bsp(start, end, extent) } else { None };
-        self.profile_phase("sweep: bsp", phase);
-        let phase = self.profile_start();
-        let boxes = if world { self.trace_boxes(start, end, extent) } else { None };
-        self.profile_phase("sweep: meshes and terrain", phase);
-        let phase = self.profile_start();
+        let zero_extent = extent == Vector::ZERO;
         let mut consider = |time: f32, normal: Vector, actor: Option<ObjectId>| {
             if time < best.time {
                 best = MoveHit { time, normal, actor };
             }
         };
-        if let Some(hit) = bsp {
-            consider(hit.time, hit.normal, level);
+        if world && zero_extent {
+            let phase = self.profile_start();
+            if let Some((actor, hit, _)) = self.trace_static_world_actor(start, end, extent) {
+                consider(hit.time, hit.normal, actor);
+            }
+            self.profile_phase("sweep: world line", phase);
+        } else if world {
+            let phase = self.profile_start();
+            if let Some(hit) = self.trace_bsp(start, end, extent) {
+                consider(hit.time, hit.normal, self.level);
+            }
+            self.profile_phase("sweep: bsp", phase);
+            let phase = self.profile_start();
+            if let Some((actor, hit)) = self.trace_boxes(start, end, extent) {
+                consider(hit.time, hit.normal, actor);
+            }
+            self.profile_phase("sweep: meshes and terrain", phase);
         }
-        if let Some((actor, hit)) = boxes {
-            consider(hit.time, hit.normal, actor);
-        }
+        let phase = self.profile_start();
         let mut flags = move_trace_flags(self.store.read_or(mover, classes::Actor::bCollideActors, false), world);
         if actors == SweepActors::AllButPawns {
             flags &= !trace::PAWNS;
         }
-        let blocks_traces = if extent == Vector::ZERO { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
+        let blocks_traces = if zero_extent { classes::Actor::bBlockZeroExtentTraces } else { classes::Actor::bBlockNonZeroExtentTraces };
         if actors != SweepActors::None && flags != 0 {
             let (low, high) = ([0, 1, 2].map(|i| start[i].min(end[i])), [0, 1, 2].map(|i| start[i].max(end[i])));
             let nearby = self.entries_near([low[0], low[1]], [high[0], high[1]], radius, Gather::Traced);
@@ -67,7 +73,7 @@ impl<L: LoaderRef> Vm<L> {
                     continue;
                 }
                 let placed = self.primitive_placement(other);
-                let bounds = placed.and_then(|found| self.placed_bounds_at(other, found));
+                let bounds = placed.and_then(|found| if zero_extent { self.shape_reach_at(other, found) } else { self.placed_bounds_at(other, found) });
                 let cylinder_of = |vm: &Self| (vm.store.vector(other, classes::Actor::Location), vm.store.read_or(other, classes::Actor::CollisionRadius, 0.0), vm.store.read_or(other, classes::Actor::CollisionHeight, 0.0));
                 let (min, max, cylinder) = if let Some((min, max)) = bounds {
                     let grow = Vector::new(radius + 1.0, radius + 1.0, height + 1.0);
@@ -87,23 +93,25 @@ impl<L: LoaderRef> Vm<L> {
                     || !self.store.read_or(other, classes::Actor::bCollideActors, false)
                     || !self.store.read_or(other, blocks_traces, false)
                     || !self.should_trace(other, Some(mover), flags)
-                    || (ignore_bases && self.is_based_on(mover, other))
                 {
                     continue;
                 }
-                let blocks = self.blocked_by_actor(blocking, other) && self.class_blocks(other, mover);
-                if blocks && self.is_based_on(other, mover) {
-                    continue;
-                }
+                let blocks = self.blocked_by_actor(blocking, other)
+                    && self.class_blocks(other, mover)
+                    && !self.is_based_on(other, mover)
+                    && !(ignore_bases && self.is_based_on(mover, other));
                 if !blocks && touches.is_none() {
                     continue;
                 }
                 self.count(crate::profiling::Work::SweepTested);
                 let shape = bounds.and(placed).and_then(|found| self.fill_shape_at(other, found)).and_then(|placement| self.placed_shape(other, &placement));
                 let hit = if let Some(shape) = shape {
-                    let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
-                    let back = pull_back_units(primitive, length) / length;
-                    mesh_box_check([&*shape.boxes], start, end, extent).map(|hit| ((hit.time - back).clamp(0.0, 1.0), hit.normal))
+                    let (hit, units) = if zero_extent {
+                        (mesh_line_check([&*shape.lines], start, end), line_pull_back_units(shape.line_primitive, length))
+                    } else {
+                        (mesh_box_check([&*shape.boxes], start, end, extent), pull_back_units(shape.box_primitive, length))
+                    };
+                    hit.map(|hit| ((hit.time - units / length).clamp(0.0, 1.0), hit.normal))
                 } else {
                     let (centre, other_radius, other_height) = cylinder.unwrap_or_else(|| cylinder_of(self));
                     let (r, h) = (radius + other_radius, height + other_height);
@@ -112,9 +120,7 @@ impl<L: LoaderRef> Vm<L> {
                 let Some((time, normal)) = hit else { continue };
                 if blocks {
                     consider(time, normal, Some(other));
-                } else if let Some(touches) = touches.as_deref_mut()
-                    && !(ignore_bases && self.is_joined_to(mover, other))
-                {
+                } else if let Some(touches) = touches.as_deref_mut() {
                     touches.push(MoveHit { time, normal, actor: Some(other) });
                 }
             }
@@ -189,7 +195,11 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_deleted(actor) {
                 break;
             }
-            if let Some(other) = touch.actor {
+            // A bump or an earlier touch can join or block a later contact.
+            if let Some(other) = touch.actor
+                && !(bases == Bases::Ignore && self.is_joined_to(actor, other))
+                && !self.is_blocked_by(actor, other)
+            {
                 self.begin_touch(actor, other)?;
             }
         }

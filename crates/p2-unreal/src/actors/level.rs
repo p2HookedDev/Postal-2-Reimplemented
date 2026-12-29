@@ -53,7 +53,7 @@ impl<L: LoaderRef> Vm<L> {
         let Some(login) = self.find_object_function(game, "Login")? else { return Ok(None) };
         let mut request = TravelUrl::parse(options);
         let url = match &self.pending_load {
-            Some(PendingLoad::New(url) | PendingLoad::Save(url)) => url,
+            Some(PendingLoad::New(url) | PendingLoad::Save { url, .. }) => url,
             Some(PendingLoad::Begun) => &self.level_url,
             None if request.loads_save() => {
                 self.add_default_player_options(&mut request);

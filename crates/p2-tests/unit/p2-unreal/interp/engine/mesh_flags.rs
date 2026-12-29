@@ -28,7 +28,7 @@ impl Panel {
         let (mut p, actor, class, _) = mesh_trace_package();
         let rotation = structure(&mut p, "Rotator", &["Pitch", "Yaw", "Roll"], Ty::Int);
         p.property(actor, Actor::Rotation.declared().name, rotation, 0);
-        for field in [Actor::bHidden, Actor::bBlockPlayers, Actor::bBlockActors] {
+        for field in [Actor::bHidden, Actor::bBlockPlayers, Actor::bBlockActors, Actor::bCollideWorld, Actor::bMovable] {
             p.property(actor, field.declared().name, Ty::Bool, 0);
         }
         p.property(actor, "DrawType", Ty::Byte, 0);
@@ -108,6 +108,40 @@ impl Panel {
         let hits = self.vm.line_check(at + self.up, at - self.up, EXT, None, crate::world::trace::WORLD);
         assert_eq!(hits.iter().filter_map(|hit| hit.0).collect::<Vec<_>>(), expected.as_slice(), "sweep at {x}");
         assert_eq!(self.vm.world_encroached(at, EXT, None), expected.is_some(), "overlap at {x}");
+    }
+
+    fn mover(&mut self) -> ObjectId {
+        let mover = self.vm.new_object(self.class, None);
+        for flag in [Actor::bCollideActors, Actor::bCollideWorld, Actor::bMovable] {
+            assert!(self.vm.store.set(mover, flag, Bool(true)));
+        }
+        mover
+    }
+
+    fn check_move(&mut self, mover: ObjectId, x: f32, extent: Vector, pull_back: Option<f32>, case: &str) {
+        let case = format!("{case}, size {extent:?} at {x}");
+        let at = Vector::new(x, 0.0, 0.0);
+        let (start, end) = (at + self.up, at - self.up);
+        self.vm.set_collision_size(mover, (extent.x, extent.z));
+        let moved = self.vm.move_check(mover, start, end - start);
+        let traced = self.vm.line_check(start, end, extent, None, crate::world::trace::WORLD);
+        assert_eq!(traced.len(), usize::from(pull_back.is_some()), "{case}: trace hits");
+        let traced = traced.first().map(|(actor, hit)| (hit.time, hit.normal, *actor));
+        let expected = pull_back.map(|_| (Vector::new(0.0, 0.0, 1.0), Some(self.wall)));
+        for (query, found) in [("trace", traced), ("move", moved)] {
+            assert_eq!(found.map(|(_, normal, actor)| (normal, actor)), expected, "{case}: {query}");
+            if let (Some((time, ..)), Some(units)) = (found, pull_back) {
+                let actual = start.lerp(end, time).z - extent.z;
+                assert!((actual - units).abs() < 0.001, "{case}: {query} pulled back {actual}, expected {units} (time {time})");
+            }
+        }
+        assert!(self.vm.store.set(mover, Actor::Location, Value::Vector(start)));
+        self.vm.relocate(mover);
+        let hit = self.vm.move_actor(mover, end - start, crate::physics::Bases::Block).unwrap();
+        assert_eq!(hit.actor.map(|actor| (hit.normal, Some(actor))), expected, "{case}: actor");
+        let stop = self.vm.store.vector(mover, Actor::Location);
+        let rest = Vector::new(x, 0.0, pull_back.map_or(end.z, |units| 2.0 + units + extent.z));
+        assert!((stop - rest).size() < 0.001, "{case}: actor stopped at {stop:?}, expected {rest:?}");
     }
 }
 
@@ -297,4 +331,88 @@ fn mesh_flags_draw_type_and_mesh_lifetime_choose_the_live_primitive() {
     p.set(SWAP, [Object(None)]);
     p.line(768.0, None);
     p.sweep(512.0, None);
+}
+
+#[test]
+fn simple_collision_uses_the_model_pull_back_for_lines_and_boxes_independently() {
+    let model = crate::collision::floor_model();
+    let choices = [(false, false), (false, true), (true, false), (true, true)];
+    for fixed in [false, true] {
+        for collision_model in [Some(&model), None] {
+            for (simple_box, simple_line) in choices {
+                let case = format!("fixed={fixed} model={} box={simple_box} line={simple_line}", collision_model.is_some());
+                let mut p = Panel::new("panel-pull-back");
+                assert!(p.vm.store.set(p.wall, Actor::bStatic, Bool(fixed)));
+                p.vm.world.primitives.seed_saved_mesh(p.mesh, &crate::collision::floor_mesh(&model, simple_box, simple_line), collision_model);
+                let mover = p.mover();
+                p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+                assert_eq!(p.vm.static_line_cached(p.wall), fixed, "{case}");
+                let line = if collision_model.is_some() && simple_line { 0.5 } else { 1.0 };
+                let boxed = if collision_model.is_some() && simple_box { 4.0 } else { 1.0 };
+                for (extent, units) in [(Vector::ZERO, line), (EXT, boxed)] {
+                    p.check_move(mover, 0.0, extent, Some(units), &case);
+                    p.check_move(mover, 32.0, extent, None, &case);
+                }
+                let live = if fixed { None } else { p.vm.line_shape(p.wall) };
+                let overlay = p2_collision::LineOverlay::new(Default::default(), live.into_iter().collect(), Default::default());
+                let hit = p.vm.static_world().line_now(p.up, -p.up, &overlay, None).unwrap();
+                assert_eq!(hit.normal, Vector::new(0.0, 0.0, 1.0), "{case}: overlay");
+                assert!((hit.location.z - line).abs() < 0.001, "{case}: overlay pulled back {}, expected {line}", hit.location.z);
+                let placement = p.vm.placement(p.wall);
+                let shape = p.vm.placed_shape(p.wall, &placement).unwrap();
+                assert_eq!(Arc::ptr_eq(&shape.lines, &shape.boxes), collision_model.is_none() || simple_box == simple_line, "{case}");
+
+                let replacement = p.vm.stub("OtherFloor", crate::bones::STATIC_MESH);
+                let swapped = crate::collision::floor_mesh(&model, !simple_box, !simple_line);
+                p.vm.world.primitives.seed_saved_mesh(replacement, &swapped, Some(&model));
+                p.set(SWAP, [Object(Some(replacement))]);
+                for (extent, units) in [(Vector::ZERO, if simple_line { 1.0 } else { 0.5 }), (EXT, if simple_box { 1.0 } else { 4.0 })] {
+                    p.check_move(mover, 0.0, extent, Some(units), &case);
+                }
+                assert!(p.vm.store.set(p.wall, Actor::Rotation, rot(0, 16384, 0)));
+                p.set(RESIZE, [Float(-2.0)]);
+                p.set(SWAP, [Object(Some(p.mesh))]);
+                p.check_move(mover, 0.0, Vector::ZERO, Some(line), &case);
+                p.check_move(mover, 0.0, EXT, Some(boxed), &case);
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_size_moves_hit_the_line_shape_and_sized_moves_the_box() {
+    let swapped = [512.0, 768.0];
+    let mirrored = swapped.map(|x: f32| -x);
+    let everywhere = [SECTIONS, swapped, mirrored].concat();
+    for fixed in [false, true] {
+        for sizes in [[Vector::ZERO, EXT], [EXT, Vector::ZERO]] {
+            let mut p = Panel::new("panel-move");
+            assert!(p.vm.store.set(p.wall, Actor::bStatic, Bool(fixed)));
+            assert!(p.vm.store.set(p.wall, Actor::Skins, Value::Array(vec![Object(Some(p.paint[0]))])));
+            let replacement = p.vm.stub("SecondPanel", crate::bones::STATIC_MESH);
+            p.vm.world.primitives.seed_mesh(replacement, swapped[0], swapped[1], 0);
+            let mover = p.mover();
+            let case = format!("fixed={fixed}, first size {:?}", sizes[0]);
+            p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+            for (change, shown) in [
+                (None, Some((SECTIONS, p.paint[1]))),
+                (Some((SWAP, Object(Some(replacement)))), Some((swapped, p.paint[0]))),
+                (Some((RESIZE, Float(-1.0))), Some((mirrored, p.paint[0]))),
+                (Some((SWAP, Object(None))), None),
+            ] {
+                if let Some((name, value)) = change {
+                    p.set(name, [value]);
+                }
+                for extent in sizes.into_iter().chain([Vector::new(1.0, 1.0, 0.0), Vector::new(0.0, 0.0, 1.0)]) {
+                    let target = shown.map(|([bx, lx], _)| if extent == Vector::ZERO { lx } else { bx });
+                    for x in target.into_iter().chain(everywhere.iter().copied().filter(|&x| Some(x) != target)) {
+                        p.check_move(mover, x, extent, (Some(x) == target).then_some(1.0), &case);
+                    }
+                }
+                for &x in &everywhere {
+                    p.line(x, shown.filter(|([_, lx], _)| *lx == x).map(|(_, paint)| paint));
+                }
+            }
+        }
+    }
 }

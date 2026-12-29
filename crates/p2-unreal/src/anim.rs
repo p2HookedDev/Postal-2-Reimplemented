@@ -204,6 +204,29 @@ pub(crate) enum Playback {
 }
 
 impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn needs_movement_after_load(&mut self, pawn: ObjectId) -> bool {
+        if self.store.is_deleted(pawn)
+            || !self.store.read_or(pawn, classes::FPSPawn::bPostLoadCalled, false)
+            || self.store.read_or(pawn, classes::Pawn::Health, 0) <= 0
+            || self.store.read_or(pawn, classes::Pawn::bPhysicsAnimUpdate, false)
+            || self.draw_type_of(pawn) != Some(crate::enums::EDrawType::Mesh)
+            || self.skeletal_mesh(pawn).is_none()
+            || self.store.read_or(pawn, classes::Pawn::Controller, None).is_some_and(|c| self.store.read_or(c, classes::Controller::bControlAnimations, false))
+        {
+            return false;
+        }
+        let saved = self.store.read_or(pawn, classes::Actor::SaveAnim, NameId::NONE);
+        let channels = self.instance(pawn).map_or(&[][..], |instance| instance.channels.as_slice());
+        if channels.iter().skip(1).any(|c| c.sequence != NameId::NONE) {
+            return false;
+        }
+        let Some(base) = channels.first().filter(|c| c.sequence != NameId::NONE) else { return saved == NameId::NONE };
+        let frame = base.frame;
+        base.sequence == saved && !base.looping && base.rate == 0.0 && base.tween_rate == 0.0
+            && frame > 0.0 && self.store.read_or(pawn, classes::Actor::SaveRate, 1.0) == 0.0
+            && self.store.read_or(pawn, classes::Actor::SaveFrame, 0.0) == frame
+            && self.find_sequence_with(pawn, saved, |s| s.frames > 1.0 && frame == 1.0 - 1.0 / s.frames).is_some_and(|(_, at_end)| at_end)
+    }
     pub fn anim_channel(&self, actor: ObjectId, channel: usize) -> Option<(&AnimChannel, Option<ObjectId>)> {
         let instance = self.instance(actor)?;
         let state = instance.channels.get(channel)?;

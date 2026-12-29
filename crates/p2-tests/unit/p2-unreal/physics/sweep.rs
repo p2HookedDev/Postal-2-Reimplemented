@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "sweep/contact.rs"]
+mod contact;
+
 #[test]
 fn movers_and_world_geometry_follow_collide_world_alone() {
     for collide_actors in [false, true] {

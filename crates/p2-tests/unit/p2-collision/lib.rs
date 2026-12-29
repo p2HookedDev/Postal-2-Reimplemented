@@ -148,6 +148,33 @@ fn line_walk_finds_the_first_hit_of_a_scan() {
 }
 
 #[test]
+fn cached_lines_agree_with_a_scan_of_each_owners_triangles() {
+    let faces = test_mesh_triangles();
+    let shapes = [
+        (1, Primitive::Brush, 0.25, Rotator::ZERO),
+        (2, Primitive::StaticMesh, 0.0, Rotator::ZERO),
+        (3, Primitive::Brush, 8.0, Rotator::new(1500, 6000, -900)),
+    ].map(|(owner, primitive, z, turn)| {
+        let placed = MeshCollision::placed(&faces, Vector::new(0.0, 0.0, z), turn, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
+        let shape = placed.with_slots((0..faces.len() as u32).collect::<Vec<_>>());
+        StaticShape { shape: std::sync::Arc::new(shape), primitive, owner }
+    });
+    let world = StaticWorld::default().with_shapes(shapes.to_vec(), Vec::new());
+    let mut winners = [0; 4];
+    for (start, end) in test_segments(1024) {
+        let scan = shapes.iter().filter_map(|s| {
+            let (raw, _, triangle) = mesh_line_check_scan(std::slice::from_ref(&s.shape), start, end)?;
+            let units = line_pull_back_units(s.primitive, (end - start).size());
+            Some((s.owner, pull_back(start, end, raw, units), Some(HitSurface::Mesh(triangle as u32))))
+        }).min_by(|a, b| a.1.time.total_cmp(&b.1.time));
+        let cached = world.mesh_contact(start, end, Vector::ZERO, |_| true);
+        assert_eq!(cached, scan, "{start:?} to {end:?}");
+        winners[cached.map_or(0, |(owner, ..)| owner as usize)] += 1;
+    }
+    assert!(winners.iter().all(|&count| count > 0), "{winners:?}");
+}
+
+#[test]
 fn a_shape_placed_again_finds_what_a_new_one_finds() {
     let (one, local) = (Vector::new(1.0, 1.0, 1.0), test_mesh_triangles());
     let (location, rotation, extent) = (Vector::new(30.0, -20.0, 10.0), Rotator::new(1500, 6000, -900), Vector::new(8.0, 8.0, 12.0));

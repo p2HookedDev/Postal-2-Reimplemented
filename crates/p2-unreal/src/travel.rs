@@ -48,7 +48,7 @@ impl TravelItems {
 pub(crate) enum PendingLoad {
     New(TravelUrl),
     Begun,
-    Save(TravelUrl),
+    Save { url: TravelUrl, animals: Vec<ObjectId> },
 }
 
 impl<L: LoaderRef> Vm<L> {
@@ -60,13 +60,24 @@ impl<L: LoaderRef> Vm<L> {
             let event = crate::states::Event::PostLoadGame;
             errors.extend(self.save_callback_errors(event).map(|(actor, error)| (actor, crate::states::EVENT_NAMES[event as usize], error)));
         }
+        if let PendingLoad::Save { animals, .. } = &load {
+            // A movement loop can be the only clip, but the save script records just the base.
+            let event = crate::states::Event::ChangeAnimation;
+            for &pawn in animals {
+                if self.needs_movement_after_load(pawn)
+                    && let Err(error) = self.event(pawn, event, [])
+                {
+                    errors.push((self.store.object(pawn).path.clone(), crate::states::EVENT_NAMES[event as usize], error));
+                }
+            }
+        }
         if let Err(error) = self.detail_change() {
             errors.push(error);
         }
         // A slot load saves defaults from the temporary URL before restoring the level URL.
-        let restoring = matches!(load, PendingLoad::Save(_));
+        let restoring = matches!(load, PendingLoad::Save { .. });
         let url = match load {
-            PendingLoad::New(url) | PendingLoad::Save(url) => url,
+            PendingLoad::New(url) | PendingLoad::Save { url, .. } => url,
             PendingLoad::Begun => self.level_url.clone(),
         };
         let game = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::Game, None));

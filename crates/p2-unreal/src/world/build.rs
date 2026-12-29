@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use p2_assets::{fan_triangles, read_level, read_model, read_terrain, read_texture, texture_heights};
-use p2_collision::{LineShape, Primitive, StaticShape, StaticWorld};
+use p2_collision::{LineShape, StaticShape, StaticWorld};
 use p2_package::PackageId;
 use p2_script::{Objects, Source};
 use crate::{Kind, LoaderRef, ObjectId, Vm};
@@ -98,13 +98,12 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 continue;
             };
-            let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
             if blocks_boxes {
-                boxes.push(StaticShape { shape: shape.boxes, primitive, owner: actor.0 });
+                boxes.push(StaticShape { shape: shape.boxes, primitive: shape.box_primitive, owner: actor.0 });
                 *actor_slot(&mut self.world.static_actors, actor) |= cached::BOX;
             }
             if blocks_lines {
-                lines.push(StaticShape { shape: shape.lines, primitive, owner: actor.0 });
+                lines.push(StaticShape { shape: shape.lines, primitive: shape.line_primitive, owner: actor.0 });
                 *actor_slot(&mut self.world.static_actors, actor) |= cached::LINE;
             }
         }

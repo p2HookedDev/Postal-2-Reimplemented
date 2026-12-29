@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use p2_assets::{layer_alpha, read_palette, read_static_mesh_materials, read_texture};
-use p2_collision::{Hit, HitSurface, LineShape, Primitive, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check_at, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
+use p2_collision::{Hit, HitSurface, LineShape, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check_at, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
 use p2_math::Vector;
 use p2_script::{Objects, Source};
 use crate::native_id::group;
@@ -197,8 +197,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn line_shape(&mut self, actor: ObjectId) -> Option<LineShape> {
         if let Some(shape) = self.fill_shape(actor).and_then(|placement| self.placed_shape(actor, &placement)) {
-            let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
-            return Some(LineShape::Mesh(StaticShape { shape: Arc::clone(&shape.lines), primitive, owner: actor.0 }));
+            return Some(LineShape::Mesh(StaticShape { shape: Arc::clone(&shape.lines), primitive: shape.line_primitive, owner: actor.0 }));
         }
         if self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info) {
             return None;
@@ -385,8 +384,7 @@ impl<L: LoaderRef> Vm<L> {
             {
                 let near = segment_near_box(start, end, min - extent, max + extent);
                 near.then(|| self.fill_shape_at(actor, found).and_then(|placement| self.placed_shape(actor, &placement))).flatten().and_then(|shape| {
-                    let primitive = if shape.model { Primitive::Brush } else { Primitive::StaticMesh };
-                    let units = if zero_extent { line_pull_back_units(primitive, length) } else { pull_back_units(primitive, length) };
+                    let units = if zero_extent { line_pull_back_units(shape.line_primitive, length) } else { pull_back_units(shape.box_primitive, length) };
                     let hit = if zero_extent {
                         let (hit, _, triangle) = mesh_line_check_at([&*shape.lines], start, end)?;
                         surface = shape.lines.slot(triangle).map(HitSurface::Mesh);

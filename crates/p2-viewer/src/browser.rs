@@ -26,7 +26,7 @@ use p2_bevy_host::animation::{Animated, AnimationSystems, FreeRunPoses};
 use p2_host::game_dir_form::GameDirForm;
 use p2_bevy_assets::library::Library;
 use p2_bevy_host::map::{
-    CanvasArea, MapSystems, SceneTargets, Session, animate_mesh_with, map_package, travel_map,
+    CanvasArea, MapSystems, SceneTargets, Session, map_package, preview_mesh, travel_map,
 };
 use p2_render::world::level::{MaterialCache, SectionChunks, Skinning, sections_of_static_mesh, skeletal_mesh_sections};
 use p2_render::world::scene::{ModelView, Scene, SectionView};
@@ -391,11 +391,7 @@ fn show_skeletal_mesh(open: &OpenPackage, index: usize, library: &mut Library, r
         let cache = MaterialCache::default();
         (sections, handles) = skeletal_mesh_sections(game, &mut t.scene.assets, &cache, &mesh, id, &[], Skinning::Cpu);
     }
-    let animations: Vec<_> = (pkg.exports.iter())
-        .filter(|e| pkg.object_name(e.class_index) == Some("MeshAnimation"))
-        .filter_map(|e| p2_assets::read_mesh_animation(pkg, &open.data, e).ok().map(std::sync::Arc::new))
-        .collect();
-    let playing = match animate_mesh_with(pkg, &animations, handles, &std::sync::Arc::new(mesh), &["walk", "idle"]) {
+    let playing = match preview_mesh(pkg, &open.data, handles, &std::sync::Arc::new(mesh), &["walk", "idle"]) {
         Some((item, sequence)) => {
             t.scene.animated.0.push(item);
             format!(", playing {sequence}")

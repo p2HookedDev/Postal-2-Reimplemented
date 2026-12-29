@@ -446,3 +446,44 @@ fn textureless_invisible_shader_hides_its_section() {
     let drawn = game.material_texture(package, export_reference(export), TextureDecode::Keep).expect("invisible section");
     assert_eq!(drawn.state.blending, Some(Blending::Invisible));
 }
+
+#[test]
+fn the_mesh_default_wins_when_two_sets_share_every_bone() {
+    use p2_assets::{AnalogTrack, AnimSequence, NamedBone};
+    use p2_test_package::PackageBuilder;
+
+    let mut p = PackageBuilder::new("Preview");
+    let class = p.class("MeshAnimation", None);
+    let preferred = p.object(class, "DefaultSet");
+    let later = p.object(class, "AnotherSet");
+    let root = p.name("Root");
+    let tip = p.name("Tip");
+    let idle = p.name("Idle");
+    let other = p.name("Other");
+    let pkg = Package::parse(&p.bytes()).unwrap();
+    let mut mesh = AnimatedMesh::two_bones().mesh;
+    let body = Arc::get_mut(&mut mesh).unwrap();
+    body.default_animation = preferred;
+    body.bones[0].name = root;
+    body.bones[1].name = tip;
+    let set = |name| Arc::new(MeshAnimation {
+        version: 1,
+        bones: vec![NamedBone { name: root, flags: 0, parent: 0 }, NamedBone { name: tip, flags: 0, parent: 0 }],
+        sequences: vec![AnimSequence {
+            name, groups: Vec::new(), start_frame: 0, num_frames: 2, rate: 1.0, notifies: Vec::new(), root_speed: Vector::ZERO,
+            track_time: 2.0, start_bone: 0, flags: 0, bone_indices: Vec::new(), tracks: Vec::new(), root_track: AnalogTrack::default(),
+        }],
+    });
+    let sets = [(preferred, set(idle)), (later, set(other))];
+    let item = mesh_sections::bind_mesh(&pkg, &sets, Vec::new(), &mesh, &["idle"]);
+    assert!(Arc::ptr_eq(&item.animation, &sets[0].1));
+    assert_eq!(item.bone_pose(0.0).len(), 2);
+
+    let mut mesh = Arc::clone(&item.mesh);
+    Arc::make_mut(&mut mesh).default_animation = 0;
+    let fallback = mesh_sections::bind_mesh(&pkg, &sets[1..], Vec::new(), &mesh, &["idle"]);
+    assert!(Arc::ptr_eq(&fallback.animation, &sets[1].1));
+    let unlinked = mesh_sections::bind_mesh(&pkg, &[], Vec::new(), &mesh, &["idle"]);
+    assert!(unlinked.animation.sequences.is_empty());
+    assert_eq!(unlinked.bone_pose(0.0), item.bone_pose(0.0));
+}

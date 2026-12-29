@@ -4,6 +4,12 @@ use bevy::math::Mat4;
 use super::*;
 use crate::animation::{Animated, AnimatedMesh, AnimationPlugin, AnimationSystems};
 
+#[path = "shown_channels.rs"]
+mod shown_channels;
+#[path = "shown_walk.rs"]
+mod shown_walk;
+
+const FRAME_RATES: [u64; 4] = [30, 60, 144, 267];
 const SECOND: u64 = 1_000_000_000;
 const LENGTH: Duration = Duration::from_secs(4);
 const WARM_UP: f32 = 1.0;
@@ -87,10 +93,22 @@ impl Route {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Moment {
+    now: Duration,
+    delta: Duration,
+    report_cost: Option<Duration>,
+}
+
+trait Journey {
+    fn stage(&mut self, input: &mut PlayerInput, now: Duration);
+    fn show(&mut self, app: &App, entities: [Entity; 2], moment: Moment);
+    fn answer(&mut self, job: &Job, report: &mut VmFrame, now: Duration);
+}
+
 struct Sample {
     now: f32,
     delta: f32,
-    report_cost: Option<Duration>,
     mover: f32,
     newest: f32,
     camera: f32,
@@ -141,7 +159,7 @@ fn host(ticks: Ticks, worker: Worker, route: &Route) -> (App, [Entity; 2]) {
     (app, [camera, hat])
 }
 
-fn sample(app: &App, route: &Route, [camera, hat]: [Entity; 2], now: Duration, delta: Duration, report_cost: Option<Duration>) -> Sample {
+fn sample(app: &App, route: &Route, [camera, hat]: [Entity; 2], moment: Moment) -> Sample {
     let world = app.world().resource::<Play>().world().expect("the route plays");
     let (location, heading) = world.place(route.mover).expect("the mover is placed");
     let camera = app.world().get::<SceneView>(camera).expect("the camera stays");
@@ -151,9 +169,8 @@ fn sample(app: &App, route: &Route, [camera, hat]: [Entity; 2], now: Duration, d
     let draw = world.canvas_draw((route.hands, 0)).expect("the weapon is drawn");
     let channel = draw.pose.as_ref().and_then(|pose| pose.base.as_ref()).expect("the weapon is posed");
     Sample {
-        now: now.as_secs_f32(),
-        delta: delta.as_secs_f32(),
-        report_cost,
+        now: moment.now.as_secs_f32(),
+        delta: moment.delta.as_secs_f32(),
         mover: location.x,
         newest: world.tick_place(route.mover).expect("the mover is placed").0.x,
         camera: camera.position.x,
@@ -221,14 +238,41 @@ impl Taps {
     }
 }
 
-fn play_route(fps: u64, ticks: Ticks, stall: Stall) -> (Vec<Sample>, Taps) {
+struct Ride<'a> {
+    route: &'a Route,
+    simulated: f32,
+    samples: Vec<Sample>,
+    taps: Taps,
+}
+
+impl Journey for Ride<'_> {
+    fn stage(&mut self, input: &mut PlayerInput, now: Duration) {
+        self.taps.stage(input, now);
+    }
+
+    fn show(&mut self, app: &App, entities: [Entity; 2], moment: Moment) {
+        let (now, fresh) = (moment.now, moment.report_cost.is_some());
+        let shown = sample(app, self.route, entities, moment);
+        assert!(!fresh || shown.newest == SPEED * self.simulated, "the report that arrived is the one shown, at {now:?}");
+        self.samples.push(shown);
+        self.taps.show(app.world().resource::<Play>().world().expect("the route plays"), self.route.marker, now);
+        assert!(!fresh || self.taps.returned.len() == self.taps.submitted.len(), "a report answers every tap its job took, at {now:?}");
+    }
+
+    fn answer(&mut self, job: &Job, report: &mut VmFrame, now: Duration) {
+        self.simulated += report.step;
+        let taps_heard = self.taps.hear(&job.key_events, now);
+        self.route.fill(report, self.simulated, taps_heard);
+    }
+}
+
+fn play_journey(fps: u64, ticks: Ticks, stall: Stall, route: &Route, journey: &mut impl Journey, run: &str) -> Duration {
     let (jobs, inbox) = std::sync::mpsc::channel();
     let (outbox, done) = std::sync::mpsc::channel();
-    let route = Route::new();
-    let (mut app, entities) = host(ticks, Worker { jobs, done: Mutex::new(done) }, &route);
-    let (mut now, mut simulated, mut stalled) = (Duration::ZERO, 0.0f32, false);
+    let (mut app, entities) = host(ticks, Worker { jobs, done: Mutex::new(done) }, route);
+    let (mut now, mut stalled) = (Duration::ZERO, false);
     let mut running: Option<Away> = None;
-    let (mut samples, mut taps) = (Vec::new(), Taps::default());
+    let mut moments: Vec<Moment> = Vec::new();
     let since_start = |frame: u64| Duration::from_nanos(frame * SECOND / fps);
     let frames_away = (VM_COST.as_nanos() as u64 * fps).div_ceil(SECOND);
     for frame in 0.. {
@@ -245,30 +289,25 @@ fn play_route(fps: u64, ticks: Ticks, stall: Stall) -> (Vec<Sample>, Taps) {
             away.cost
         });
         app.world_mut().resource_mut::<Time>().advance_by(delta);
-        taps.stage(&mut app.world_mut().resource_mut::<PlayerInput>(), now);
+        journey.stage(&mut app.world_mut().resource_mut::<PlayerInput>(), now);
         app.world_mut().run_schedule(Update);
         let fresh = app.world().resource::<Play>().world().is_some_and(PlayWorld::fresh_tick);
         assert_eq!(fresh, report_cost.is_some(), "a report is shown in the frame it arrives and no other, at {now:?}");
-        if fresh || !samples.is_empty() {
-            let shown = sample(&app, &route, entities, now, delta, report_cost);
-            assert!(!fresh || shown.newest == SPEED * simulated, "the report that arrived is the one shown, at {now:?}");
-            samples.push(shown);
-            taps.show(app.world().resource::<Play>().world().expect("the route plays"), route.marker, now);
-            assert!(!fresh || taps.returned.len() == taps.submitted.len(), "a report answers every tap its job took, at {now:?}");
+        if fresh || !moments.is_empty() {
+            let moment = Moment { now, delta, report_cost };
+            journey.show(&app, entities, moment);
+            moments.push(moment);
         }
-        if let Ok((sim, job)) = inbox.try_recv() {
+        if let Ok((sim, mut job)) = inbox.try_recv() {
             let stall_job = stall == Stall::Vm && !stalled && now >= STALL_AT;
             stalled |= stall_job;
-            let step = job.batch.step * job.batch.count as f32;
-            simulated += step;
-            let taps_heard = taps.hear(&job.key_events, now);
-            let mut report = job.frame.recycle(step);
+            let mut report = std::mem::take(&mut job.frame).recycle(job.batch.step * job.batch.count as f32);
             report.steps = job.batch.count;
-            route.fill(&mut report, simulated, taps_heard);
+            journey.answer(&job, &mut report, now);
             running = Some(Away { sent_at: now, sent_frame: frame, cost: if stall_job { STALL } else { VM_COST }, sim, report });
         }
     }
-    (samples, taps)
+    check_coverage(&moments, stall, run)
 }
 
 fn check_taps(taps: &Taps, stall: Stall, run: &str) -> Duration {
@@ -295,47 +334,64 @@ fn delay(sample: &Sample) -> f32 {
     sample.now - sample.mover / SPEED
 }
 
-fn check_coverage(samples: &[Sample], stall: Stall, run: &str) -> f32 {
-    let (first, last) = (&samples[0], &samples[samples.len() - 1]);
-    assert!(first.now < WARM_UP && last.now >= LENGTH.as_secs_f32(), "{run}: sampled only {}..{}", first.now, last.now);
-    let stalled = STALL.as_secs_f32();
-    let frame_stalls = samples.iter().filter(|sample| sample.delta >= stalled).count();
-    let vm_stalls = samples.iter().filter(|sample| sample.report_cost == Some(STALL)).count();
+fn check_coverage(moments: &[Moment], stall: Stall, run: &str) -> Duration {
+    let (first, last) = (moments[0].now, moments[moments.len() - 1].now);
+    assert!(first.as_secs_f32() < WARM_UP && last >= LENGTH, "{run}: sampled only {first:?}..{last:?}");
+    let frame_stalls = moments.iter().filter(|moment| moment.delta >= STALL).count();
+    let vm_stalls = moments.iter().filter(|moment| moment.report_cost == Some(STALL)).count();
     let expected = (usize::from(stall == Stall::Frame), usize::from(stall == Stall::Vm));
     assert_eq!((frame_stalls, vm_stalls), expected, "{run}: stalled frames and stalled reports shown");
-    let reports: Vec<f32> = samples.iter().filter(|sample| sample.report_cost.is_some()).map(|sample| sample.now).collect();
-    let longest_gap = reports.windows(2).map(|pair| pair[1] - pair[0]).fold(0.0, f32::max);
-    assert!(stall != Stall::Vm || longest_gap >= stalled, "{run}: reports are never more than {longest_gap} s apart");
+    let reports: Vec<Duration> = moments.iter().filter(|moment| moment.report_cost.is_some()).map(|moment| moment.now).collect();
+    let longest_gap = reports.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap_or_default();
+    assert!(stall != Stall::Vm || longest_gap >= STALL, "{run}: reports are never more than {longest_gap:?} apart");
     longest_gap
 }
 
-fn check(samples: &[Sample], stall: Stall, run: &str) -> f32 {
-    let longest_gap = check_coverage(samples, stall, run);
-    let settling = STALL_AT.as_secs_f32()..(STALL_AT + SETTLE).as_secs_f32();
+fn settling() -> std::ops::Range<f32> {
+    STALL_AT.as_secs_f32()..(STALL_AT + SETTLE).as_secs_f32()
+}
+
+struct Motion {
+    longest_hold: f32,
+    furthest: f32,
+    pace: [f32; 2],
+}
+
+fn check_motion(path: &[[f32; 3]], stall: Stall, run: &str) -> Motion {
     let (mut held, mut longest_hold, mut furthest) = (0.0f32, 0.0f32, 0.0f32);
     let mut pace = [f32::MAX, 0.0];
-    for pair in samples.windows(2) {
-        let [before, after] = pair else { unreachable!() };
-        let (at, moved) = (after.now, after.mover - before.mover);
-        assert!(moved >= -ROUNDING, "{run}: the mover steps back {moved} at {at}");
-        assert!(after.camera - before.camera >= -ROUNDING, "{run}: the camera steps back at {at}");
-        assert!(shortest_turn(before.yaw, after.yaw) >= 0, "{run}: the turn steps back at {at}");
-        assert!(after.rifle || !before.rifle, "{run}: the old weapon returns at {at}");
-        assert!(before.rifle != after.rifle || after.weapon_time >= before.weapon_time, "{run}: the weapon's animation steps back at {at}");
+    for pair in path.windows(2) {
+        let [[.., before], [at, delta, after]] = *pair else { unreachable!() };
+        let moved = after - before;
+        assert!(moved >= -ROUNDING, "{run}: the motion steps back {moved} at {at}");
         if at <= WARM_UP {
             continue;
         }
-        held = if moved <= ROUNDING { held + after.delta } else { 0.0 };
+        held = if moved <= ROUNDING { held + delta } else { 0.0 };
         longest_hold = longest_hold.max(held);
         furthest = furthest.max(moved);
-        let of_real = moved / (SPEED * after.delta);
+        let of_real = moved / (SPEED * delta);
         pace = [pace[0].min(of_real), pace[1].max(of_real)];
-        if stall == Stall::None || !settling.contains(&at) {
+        if stall == Stall::None || !settling().contains(&at) {
             assert!((0.8..1.25).contains(&of_real), "{run}: {of_real} of real speed at {at}");
         }
     }
     let stalled = STALL.as_secs_f32();
     assert!(longest_hold <= stalled && furthest <= SPEED * (stalled + 1.0 / 60.0), "{run}: held {longest_hold} s, then moved {furthest}");
+    Motion { longest_hold, furthest, pace }
+}
+
+fn check(samples: &[Sample], stall: Stall, longest_gap: Duration, run: &str) -> f32 {
+    let path: Vec<_> = samples.iter().map(|sample| [sample.now, sample.delta, sample.mover]).collect();
+    let Motion { longest_hold, furthest, pace } = check_motion(&path, stall, run);
+    for pair in samples.windows(2) {
+        let [before, after] = pair else { unreachable!() };
+        let at = after.now;
+        assert!(after.camera - before.camera >= -ROUNDING, "{run}: the camera steps back at {at}");
+        assert!(shortest_turn(before.yaw, after.yaw) >= 0, "{run}: the turn steps back at {at}");
+        assert!(after.rifle || !before.rifle, "{run}: the old weapon returns at {at}");
+        assert!(before.rifle != after.rifle || after.weapon_time >= before.weapon_time, "{run}: the weapon's animation steps back at {at}");
+    }
 
     let worst = |of: fn(&Sample) -> f32| samples.iter().map(of).fold(0.0, f32::max);
     let (camera_drift, body_drift) = (worst(|sample| sample.camera_drift), worst(|sample| sample.body_drift));
@@ -347,7 +403,7 @@ fn check(samples: &[Sample], stall: Stall, run: &str) -> f32 {
     assert!(pistol.iter().all(|sample| sample.weapon_time < RIFLE_TIME), "{run}: the pistol takes the rifle's time");
     assert!(rifle.iter().all(|sample| sample.weapon_time >= RIFLE_TIME + SWITCH_AT), "{run}: the rifle blends from the pistol");
     let first = &rifle[0];
-    assert!(settling.contains(&first.now), "{run}: the switch shows at {}, away from the stall", first.now);
+    assert!(settling().contains(&first.now), "{run}: the switch shows at {}, away from the stall", first.now);
     let moves = rifle.iter().find(|sample| sample.weapon_time > first.weapon_time).expect("the rifle animates");
 
     let steady: Vec<f32> = samples.iter().filter(|sample| sample.now > WARM_UP).map(delay).collect();
@@ -359,7 +415,7 @@ fn check(samples: &[Sample], stall: Stall, run: &str) -> f32 {
         mean(&steady) * 1e3,
         steady.iter().copied().fold(0.0, f32::max) * 1e3,
         recovered * 1e3,
-        longest_gap * 1e3,
+        longest_gap.as_secs_f32() * 1e3,
         longest_hold * 1e3,
         pace[0],
         pace[1],
@@ -372,11 +428,13 @@ fn check(samples: &[Sample], stall: Stall, run: &str) -> f32 {
 #[test]
 fn a_ride_stays_aligned_and_never_steps_back_at_any_frame_rate_or_stall() {
     for ticks in [Ticks::PerFrame, Ticks::Fixed] {
-        for fps in [30, 60, 144, 267] {
+        for fps in FRAME_RATES {
             let [(unstalled, slowest_tap), stalled @ ..] = [Stall::None, Stall::Frame, Stall::Vm].map(|stall| {
                 let run = format!("{fps} FPS, {ticks:?} ticks, {stall:?} stall");
-                let (samples, taps) = play_route(fps, ticks, stall);
-                (check(&samples, stall, &run), check_taps(&taps, stall, &run))
+                let route = Route::new();
+                let mut ride = Ride { route: &route, simulated: 0.0, samples: Vec::new(), taps: Taps::default() };
+                let longest_gap = play_journey(fps, ticks, stall, &route, &mut ride, &run);
+                (check(&ride.samples, stall, longest_gap, &run), check_taps(&ride.taps, stall, &run))
             });
             for (end, tap) in stalled {
                 assert!((end - unstalled).abs() < 1.0 / 60.0, "{fps} FPS, {ticks:?} ticks: a stall leaves the delay at {end} s against {unstalled} s");

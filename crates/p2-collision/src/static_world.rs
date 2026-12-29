@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     BspHulls, CYLINDER_PULL_BACK, Hit, MeshCollision, Primitive, Sides, box_check, fast_line_check, line_check_node, line_pull_back_units, mesh_box_check_at, mesh_box_overlaps, mesh_line_check,
-    mesh_line_check_at, point_check, point_zone, pull_back, pull_back_units, segment_cylinder, sweep::terrain_box_contact, terrain_box_check, terrain_line_contact, zone_hops,
+    nearest_triangle, point_check, point_zone, pull_back, pull_back_units, segment_cylinder, sweep::terrain_box_contact, terrain_box_check, terrain_line_contact, zone_hops,
 };
 
 const GRID_CELL: f32 = 512.0;
@@ -285,12 +285,25 @@ impl StaticWorld {
             return self.mesh_boxes(start, end, extent, keep);
         }
         let length = (end - start).size();
-        let keep = &keep;
+        let [brush, mesh] = [Primitive::Brush, Primitive::StaticMesh].map(|kind| {
+            crate::primitive::pull_back_fraction(length, line_pull_back_units(kind, length))
+        });
         self.line_grid.with_near(start, end, 0.0, |near| {
-            let kept = || near.iter().map(move |&i| &self.lines[i]).filter(move |shape| keep(shape.owner));
-            let (hit, index, triangle) = mesh_line_check_at(kept().map(|shape| &*shape.shape), start, end)?;
-            let shape = kept().nth(index)?;
-            Some((shape.owner, pull_back(start, end, hit, line_pull_back_units(shape.primitive, length)), shape.shape.slot(triangle).map(HitSurface::Mesh)))
+            let mut best: Option<(&StaticShape, usize, Hit)> = None;
+            for shape in near.iter().map(|&i| &self.lines[i]).filter(|shape| keep(shape.owner)) {
+                let back = match shape.primitive {
+                    Primitive::Brush => brush,
+                    Primitive::StaticMesh => mesh,
+                };
+                // A farther face can win after its own pullback.
+                let limit = best.map_or(1.0, |(.., first)| (first.time + back).min(1.0));
+                let Some((hit, triangle)) = nearest_triangle(&shape.shape, start, end, limit) else { continue };
+                let time = (hit.time - back).max(0.0);
+                if best.is_none_or(|(.., first)| time < first.time) {
+                    best = Some((shape, triangle, Hit { time, location: start.lerp(end, time), ..hit }));
+                }
+            }
+            best.map(|(shape, triangle, hit)| (shape.owner, hit, shape.shape.slot(triangle).map(HitSurface::Mesh)))
         })
     }
 

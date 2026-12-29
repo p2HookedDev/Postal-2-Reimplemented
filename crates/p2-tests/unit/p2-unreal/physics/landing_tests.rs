@@ -12,6 +12,21 @@ const PAWN: &str = "Pawn";
 const CONTROLLER: &str = "Controller";
 const LEVEL: &str = "LevelInfo";
 
+#[path = "landing_tests/release.rs"]
+mod release;
+
+struct PawnPackage {
+    package: PackageBuilder,
+    vector: i32,
+    actor: i32,
+    physics: i32,
+    base: i32,
+    pawn: i32,
+    fps_pawn: i32,
+    owner: i32,
+    controller: i32,
+}
+
 fn floor() -> Model {
     let node = BspNode {
         plane: [0.0, 0.0, 1.0, GROUND], node_flags: 0, vert_pool: 0, surface: 0, back: None, front: None,
@@ -23,7 +38,7 @@ fn floor() -> Model {
     Model { nodes: vec![node], leaf_hulls, ..Model::default() }
 }
 
-fn pawn_loader(tag: &str) -> Loader {
+fn pawn_package() -> PawnPackage {
     let mut p = PackageBuilder::new(ENGINE);
     let vec = p.struct_type("Vector");
     for axis in ["X", "Y", "Z"] {
@@ -36,19 +51,24 @@ fn pawn_loader(tag: &str) -> Loader {
     for field in ["CollisionRadius", "CollisionHeight"] {
         p.property(actor, field, Ty::Float, 0);
     }
-    p.property(actor, "Physics", Ty::Byte, 0);
-    p.property(actor, "Base", Ty::Object, 0);
+    let physics = p.property(actor, "Physics", Ty::Byte, 0);
+    let base = p.property(actor, "Base", Ty::Object, 0);
     p.property(actor, "bCollideWorld", Ty::Bool, 0);
     p.property(actor, "bMovable", Ty::Bool, 0);
-    for flag in [Actor::bStasis, Actor::bCollideActors, Actor::bBlockNonZeroExtentTraces] {
+    for flag in [Actor::bStasis, Actor::bCollideActors, Actor::bBlockNonZeroExtentTraces, Actor::bJustTeleported] {
         p.property(actor, flag.declared().name, Ty::Bool, 0);
     }
     let pawn = p.class(PAWN, Some(actor));
-    p.property(pawn, CONTROLLER, Ty::Object, 0);
+    let owner = p.property(pawn, CONTROLLER, Ty::Object, 0);
     p.property(pawn, "Floor", Ty::Struct(vec), 0);
-    p.class(FPS_PAWN, Some(pawn));
-    p.class(CONTROLLER, Some(actor));
-    p.class(LEVEL, Some(actor));
+    let fps_pawn = p.class(FPS_PAWN, Some(pawn));
+    let controller = p.class(CONTROLLER, Some(actor));
+    let level = p.class(LEVEL, Some(actor));
+    p.property(level, crate::classes::ZoneInfo::KillZ.declared().name, Ty::Float, 0);
+    PawnPackage { package: p, vector: vec, actor, physics, base, pawn, fps_pawn, owner, controller }
+}
+
+fn load(p: &PackageBuilder, tag: &str) -> Loader {
     let dir = p.write_to_temp(tag).unwrap();
     let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
     loader.load_scripts().unwrap();
@@ -74,7 +94,7 @@ fn landing_pawn<'a>(loader: &'a Loader, kind: &str) -> (Vm<&'a Loader>, ObjectId
 
 #[test]
 fn pawn_sweeps_measure_slope_normals_and_step_onto_a_tread() {
-    let loader = pawn_loader("pawn-steps");
+    let loader = load(&pawn_package().package, "pawn-steps");
     for slope in [0.0, 0.5, 1.5] {
         let (mut vm, pawn, _, _) = landing_pawn(&loader, PAWN);
         let class = vm.find_class(ENGINE, ACTOR).unwrap();
@@ -103,8 +123,56 @@ fn pawn_sweeps_measure_slope_normals_and_step_onto_a_tread() {
 }
 
 #[test]
+fn zero_size_projectile_reports_the_level_and_stops_clear_of_the_floor() {
+    use p2_script::flags::{CPF_PARM, FUNC_EVENT};
+    use p2_test_package::{Script, token::Token};
+
+    const PROJECTILE: &str = "Projectile";
+    const HIT: &str = "HitWall";
+    const CONTACT: &str = "Contact";
+    const NORMAL: &str = "Normal";
+
+    let PawnPackage { package: mut p, vector, actor, .. } = pawn_package();
+    let projectile = p.class(PROJECTILE, Some(actor));
+    p.property(projectile, crate::classes::Projectile::MaxSpeed.declared().name, Ty::Float, 0);
+    let contact = p.property(projectile, CONTACT, Ty::Object, 0);
+    let normal = p.property(projectile, NORMAL, Ty::Struct(vector), 0);
+    p.probe(projectile, crate::states::probe_bit(HIT).unwrap());
+    let hit = p.function(projectile, HIT, FUNC_EVENT);
+    let direction = p.property(hit, "HitNormal", Ty::Struct(vector), CPF_PARM);
+    let wall = p.property(hit, "Wall", Ty::Object, CPF_PARM);
+    p.script(hit, Script::new()
+        .token(Token::Let).token(Token::InstanceVariable).object(contact).token(Token::LocalVariable).object(wall)
+        .token(Token::Let).token(Token::InstanceVariable).object(normal).token(Token::LocalVariable).object(direction)
+        .return_void());
+    let loader = load(&p, "projectile-floor");
+    let mut vm = Vm::new(&loader);
+    let [level, projectile] = [LEVEL, PROJECTILE].map(|name| vm.find_class(ENGINE, name).unwrap());
+    let level = vm.new_object(level, None);
+    vm.level = Some(level);
+    assert!(vm.store.set(level, crate::classes::ZoneInfo::KillZ, Value::Float(GROUND - 128.0)));
+    vm.cache_world_shapes(p2_collision::StaticWorld::new(Some(floor()), Vec::new(), Some(level.0)));
+    let up = Vector::new(0.0, 0.0, 1.0);
+    for collides in [true, false] {
+        let shot = vm.new_object(projectile, None);
+        assert!(vm.store.set(shot, Actor::bMovable, Value::Bool(true)));
+        assert!(vm.store.set(shot, Actor::bCollideWorld, Value::Bool(collides)));
+        assert!(vm.store.set(shot, Actor::Physics, Value::Byte(EPhysics::Projectile as u8)));
+        assert!(vm.store.set(shot, crate::classes::Projectile::MaxSpeed, Value::Float(2048.0)));
+        vm.store.set_vector(shot, Actor::Location, up * (GROUND + 64.0));
+        vm.store.set_vector(shot, Actor::Velocity, up * -2048.0);
+        vm.tick_actor(shot, 1.0 / 16.0).unwrap();
+        let height = vm.store.location(shot).z - GROUND;
+        let expected = if collides { 2.5 } else { -64.0 };
+        assert!((height - expected).abs() < 0.001, "projectile stopped at {height} above the floor");
+        assert_eq!(vm.store.get(shot, CONTACT), Some(Value::Object(collides.then_some(level))));
+        assert_eq!(vm.store.vector(shot, NORMAL), if collides { up } else { Vector::ZERO });
+    }
+}
+
+#[test]
 fn landing_on_bsp_settles_before_the_next_tick() {
-    let loader = pawn_loader("bsp-landing");
+    let loader = load(&pawn_package().package, "bsp-landing");
     for (kind, hz) in [PAWN, FPS_PAWN].into_iter().flat_map(|kind| [20, 60, 120, 240, 267].map(|hz| (kind, hz))) {
         let (mut vm, pawn, level, controller) = landing_pawn(&loader, kind);
         let sleeper = if kind == FPS_PAWN { controller } else { pawn };

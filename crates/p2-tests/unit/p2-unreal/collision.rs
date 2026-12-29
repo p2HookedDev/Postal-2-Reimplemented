@@ -7,27 +7,13 @@ const UNROTATED: [Vector; 3] = [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0
 
 #[test]
 fn matching_mesh_triangles_keep_the_line_and_box_materials_after_moving() {
-    let model = Model {
-        points: vec![[-2.0, -2.0, 0.0], [2.0, -2.0, 0.0], [0.0, 2.0, 0.0]],
-        verts: (0..3).map(|point| p2_assets::Vert { point, side: None }).collect(),
-        nodes: vec![p2_assets::BspNode {
-            plane: [0.0, 0.0, 1.0, 0.0], node_flags: 0, vert_pool: 0, surface: 0, back: None, front: None,
-            coplanar: None, collision_bound: None, render_bound: None, zones: [0; 2], num_vertices: 3,
-            leaves: [-1; 2], section: None, first_vertex: 0, light_map: None,
-        }],
-        ..Model::default()
-    };
+    let model = floor_model();
     let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
     let mut vm = Vm::new(&loader);
     for (i, (simple_box, simple_line)) in [(true, false), (false, true), (true, true), (false, false)].into_iter().enumerate() {
-        let mesh = p2_assets::StaticMesh {
-            positions: model.points.clone(), collision_nodes: 1, collision_triangles: vec![[0, 1, 2]], collision_materials: vec![3],
-            use_simple_box_collision: simple_box, use_simple_line_collision: simple_line, ..p2_assets::StaticMesh::default()
-        };
         let primitive = vm.stub(&format!("Test.Mesh{i}"), crate::bones::STATIC_MESH);
         let actor = vm.stub(&format!("Test.Floor{i}"), "StaticMeshActor");
-        let local = LocalShape::from_mesh(&mesh, Some(&model));
-        vm.world.primitives.local.insert(primitive, Some(Arc::new(local)));
+        vm.world.primitives.seed_saved_mesh(primitive, &floor_mesh(&model, simple_box, simple_line), Some(&model));
         for x in [0.0, 64.0] {
             let location = Vector::new(x, 0.0, 0.0);
             let at = Placement { location, rotation: Rotator::ZERO, scale: Vector::new(1.0, 1.0, 1.0), pre_pivot: Vector::ZERO };

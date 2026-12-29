@@ -2,9 +2,13 @@ use p2_math::Vector;
 
 use crate::Hit;
 
+pub(super) fn pull_back_fraction(length: f32, units: f32) -> f32 {
+    if length > 1e-6 { units / length } else { 0.0 }
+}
+
 pub fn pull_back(start: Vector, end: Vector, hit: Hit, units: f32) -> Hit {
-    let length = (end - start).size();
-    let time = if length > 1e-6 { (hit.time - units / length).clamp(0.0, 1.0) } else { hit.time };
+    let back = pull_back_fraction((end - start).size(), units);
+    let time = (hit.time - back).clamp(0.0, 1.0);
     Hit { time, location: start.lerp(end, time), ..hit }
 }
 

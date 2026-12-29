@@ -17,7 +17,7 @@ use bevy_egui::{EguiContexts, EguiGlobalSettings, PrimaryEguiContext, egui};
 use rustc_hash::{FxHashMap, FxHashSet};
 use p2_assets::{MeshAnimation, Model, SkeletalMesh, StaticMesh, read_font, read_level, read_mesh_animation, read_model, read_static_mesh, read_static_mesh_materials, read_terrain};
 use p2_render_cpu::MeshPlacement;
-use p2_bevy_assets::{bone_matrices, rotator_matrix, to_bevy, unreal_mesh_matrix, unreal_to_bevy, unreal_transform};
+use p2_bevy_assets::{rotator_matrix, to_bevy, unreal_mesh_matrix, unreal_to_bevy, unreal_transform};
 use p2_package::{LoadedPackage, Loader, Package, PackageId};
 use p2_particles::{Emitter, SpriteParticle};
 use p2_unreal::{CanvasItem, Kind, ObjectId, ParticleCommand, ProjectorEvent, Vm};
@@ -68,7 +68,7 @@ use spawned::SpawnTargets;
 use hud::canvas_actors::HudParams;
 pub use fluids::Fluids;
 pub(crate) use crate::actors::{FluidActor, fluid_actor};
-pub use scene::animate_mesh_with;
+pub use scene::preview_mesh;
 use scene::{bsp_only, gradient_column, gradient_image, projector_shape, projector_spans, projector_tag, scene_preparer, texture_rgba};
 pub use scene::projector_box;
 

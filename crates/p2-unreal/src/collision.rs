@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use p2_assets::{Model, read_model, read_static_mesh};
-use p2_collision::{BspHulls, Hit, MeshCollision, MeshTrace, model_triangles, static_mesh_collision};
+use p2_collision::{BspHulls, Hit, MeshCollision, MeshTrace, Primitive, model_triangles, static_mesh_collision};
 
 use p2_math::{Bounds, HEX_ROW_SPACING, Rotator, Vector};
 use crate::enums::EPhysics;
@@ -16,6 +16,8 @@ type Triangles = Vec<[[f32; 3]; 3]>;
 struct LocalShape {
     boxes: Triangles,
     lines: Option<Triangles>,
+    box_primitive: Primitive,
+    line_primitive: Primitive,
     box_slots: Arc<[u32]>,
     line_slots: Arc<[u32]>,
     box_and_line_bounds: Option<([f32; 3], [f32; 3])>,
@@ -30,18 +32,22 @@ fn bounds_of<'a>(triangles: impl IntoIterator<Item = &'a [[f32; 3]; 3]>) -> Opti
 
 impl LocalShape {
     fn from_mesh(mesh: &p2_assets::StaticMesh, model: Option<&Model>) -> Self {
+        let primitives = [MeshTrace::Box, MeshTrace::Line].map(|trace| {
+            if trace.simple_model(mesh, model).is_some() { Primitive::Brush } else { Primitive::StaticMesh }
+        });
         let (boxes, box_slots) = static_mesh_collision(mesh, model, MeshTrace::Box);
-        if model.is_none() || mesh.use_simple_line_collision == mesh.use_simple_box_collision {
-            Self::new(boxes, None, box_slots.into(), Arc::default())
+        let (lines, line_slots) = if primitives[0] == primitives[1] {
+            (None, Arc::default())
         } else {
-            let (lines, line_slots) = static_mesh_collision(mesh, model, MeshTrace::Line);
-            Self::new(boxes, Some(lines), box_slots.into(), line_slots.into())
-        }
+            let (lines, slots) = static_mesh_collision(mesh, model, MeshTrace::Line);
+            (Some(lines), slots.into())
+        };
+        Self::new(boxes, lines, box_slots.into(), line_slots, primitives)
     }
 
-    fn new(boxes: Triangles, lines: Option<Triangles>, box_slots: Arc<[u32]>, line_slots: Arc<[u32]>) -> Self {
+    fn new(boxes: Triangles, lines: Option<Triangles>, box_slots: Arc<[u32]>, line_slots: Arc<[u32]>, [box_primitive, line_primitive]: [Primitive; 2]) -> Self {
         let box_and_line_bounds = bounds_of(boxes.iter().chain(lines.iter().flatten()));
-        Self { boxes, lines, box_slots, line_slots, box_and_line_bounds }
+        Self { boxes, lines, box_primitive, line_primitive, box_slots, line_slots, box_and_line_bounds }
     }
 }
 
@@ -70,7 +76,8 @@ pub(crate) fn box_corners(min: Vector, max: Vector) -> [Vector; 8] {
 pub(crate) struct PlacedShape {
     pub boxes: Arc<MeshCollision>,
     pub lines: Arc<MeshCollision>,
-    pub model: bool,
+    pub box_primitive: Primitive,
+    pub line_primitive: Primitive,
     local: Arc<LocalShape>,
 }
 
@@ -126,7 +133,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let boxes = place(&local.boxes, &local.box_slots, old_boxes);
         let lines = local.lines.as_ref().map_or_else(|| boxes.clone(), |lines| place(lines, &local.line_slots, old_lines));
-        let shape = PlacedShape { boxes, lines, model: brush, local };
+        let shape = PlacedShape { boxes, lines, box_primitive: local.box_primitive, line_primitive: local.line_primitive, local };
         self.world.primitives.placed.insert(actor, (placement, shape));
         if phase.is_some() {
             let class = self.store.names[self.store.object(actor).class_name.0 as usize].as_str();
@@ -310,7 +317,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let phase = self.profile_start();
         let read = if model {
-            self.brush_model(primitive).map(|model| LocalShape::new(model_triangles(&model), None, Arc::default(), Arc::default()))
+            self.brush_model(primitive).map(|model| LocalShape::new(model_triangles(&model), None, Arc::default(), Arc::default(), [Primitive::Brush; 2]))
         } else {
             let loader = self.loader.clone();
             let path = &self.store.object(primitive).path;

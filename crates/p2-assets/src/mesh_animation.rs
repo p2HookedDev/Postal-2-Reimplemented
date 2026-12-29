@@ -66,6 +66,12 @@ impl PoseAt<'_> {
 }
 
 impl MeshAnimation {
+    pub const CLASS: &str = "MeshAnimation";
+
+    pub fn exports(pkg: &Package) -> impl Iterator<Item = (usize, &Export)> {
+        pkg.exports.iter().enumerate().filter(|(_, entry)| pkg.object_name(entry.class_index).is_some_and(|c| c.eq_ignore_ascii_case(Self::CLASS)))
+    }
+
     pub fn pose(&self, sequence: usize, time: f32) -> Vec<LocalBone> {
         let at = self.pose_at(sequence, time);
         at.tracks.iter().map(|track| track.sample(at.track_time, at.time)).collect()

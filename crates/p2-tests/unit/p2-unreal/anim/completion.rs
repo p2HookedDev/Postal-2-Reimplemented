@@ -9,6 +9,9 @@ use crate::classes::{Actor, Controller, Pawn};
 use crate::enums::{EDrawType, EProbe};
 use crate::{FunctionProfiling, NameId, ObjectId, Value, Vm};
 
+#[path = "completion/restore.rs"]
+mod restore;
+
 const PACKAGE: &str = "Fixture";
 const PAWN: &str = "Pawn";
 const CONTROLLER: &str = "Controller";
