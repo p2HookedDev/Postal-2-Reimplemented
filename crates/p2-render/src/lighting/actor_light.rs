@@ -962,4 +962,5 @@ pub fn relit_sections(meshes: &mut Assets<Mesh>, sections: &[SectionView]) -> Ve
 }
 
 #[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-render/lighting/actor_light.rs"]
 mod tests;

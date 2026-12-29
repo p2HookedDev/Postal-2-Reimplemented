@@ -226,16 +226,5 @@ impl<L: LoaderRef> Vm<L> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::class_check_pieces;
-
-    #[test]
-    fn class_check_splits_as_retail() {
-        assert_eq!(class_check_pieces("Kumquat,Fanatic"), ["Kumquat", "Fanatic"]);
-        assert_eq!(class_check_pieces("A, B"), ["A", " B"]);
-        assert_eq!(class_check_pieces("A,,B"), ["A", ",B"]);
-        assert_eq!(class_check_pieces(",A"), [",A"]);
-        assert_eq!(class_check_pieces("A,"), ["A", ""]);
-    }
-}
-
+#[path = "../../p2-tests/unit/p2-unreal/damage.rs"]
+mod tests;

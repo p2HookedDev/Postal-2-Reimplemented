@@ -22,6 +22,7 @@ pub use enums::{
 };
 mod lookup;
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-particles/props.rs"]
 mod tests;
 
 /// Structs are positional in declaration order; `Color` is (B, G, R, A).

@@ -1,5 +1,6 @@
 pub(crate) mod shaders;
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-render/gpu/shader_layouts.rs"]
 pub(crate) mod shader_layouts;
 pub(crate) mod screen_pass;
 pub(crate) mod stage_encoder;

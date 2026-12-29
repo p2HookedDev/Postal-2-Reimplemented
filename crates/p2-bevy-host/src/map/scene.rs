@@ -473,4 +473,5 @@ impl PreparedScene {
 
 
 #[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-bevy-host/map/scene.rs"]
 mod tests;

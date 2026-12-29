@@ -110,18 +110,5 @@ fn loading_frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, p
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{backdrop, LoadingBackdrop::*};
-
-    #[test]
-    fn keep_the_same_backdrop_until_reveal() {
-        for (map, expected) in [(None, Black), (Some("old"), Travel)] {
-            let mode = backdrop(Live, true, map, false);
-            assert!(mode == expected);
-            let mode = backdrop(mode, false, Some("new"), true);
-            assert!(mode == expected);
-            assert!(backdrop(mode, false, Some("new"), false) == Live);
-        }
-        assert!(backdrop(Travel, false, None, false) == Live);
-    }
-}
+#[path = "../../../../p2-tests/unit/p2-bevy-host/map/hud/canvas.rs"]
+mod tests;

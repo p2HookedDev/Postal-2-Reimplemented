@@ -52,4 +52,5 @@ pub fn bake_lamps(scene: &mut Scene) -> Option<crate::lighting::lamps::LoadBake>
 }
 
 #[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-render/world/level.rs"]
 mod tests;

@@ -1,0 +1,183 @@
+use p2_assets::Mip;
+
+use super::*;
+
+fn mip(width: u32, height: u32, data: Vec<u8>) -> Mip {
+    Mip { width, height, data }
+}
+
+#[test]
+fn opacity_replaces_alpha() {
+    let rgba8 = |width, height, data| Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(width, height, data)], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
+    let texture = rgba8(2, 2, [[0, 0, 200, 255], [0, 0, 100, 255], [0, 0, 200, 255], [0, 0, 100, 255]].concat());
+    let opacity = rgba8(1, 1, vec![9, 9, 9, 40]);
+    let image = texture_with_opacity(&texture, None, &opacity, None).unwrap();
+    assert_eq!(image.texture_descriptor.mip_level_count, 2);
+    let data = image.data.unwrap();
+    assert_eq!(&data[..8], [200, 0, 0, 40, 100, 0, 0, 40]);
+    assert_eq!(&data[16..], [150, 0, 0, 40]);
+}
+
+#[test]
+fn constant_alpha_replaces_alpha() {
+    let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(1, 1, vec![10, 20, 30, 77])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
+    assert_eq!(texture_with_constant_alpha(&texture, None, 128).unwrap().data.unwrap(), [30, 20, 10, 128]);
+}
+
+#[test]
+fn alpha_on_black() {
+    let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(1, 1, vec![10, 20, 30, 77])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
+    assert_eq!(alpha_on_black_image(&texture, None).unwrap().data.unwrap(), [0, 0, 0, 77]);
+}
+
+#[test]
+fn glow_splits_by_mask() {
+    assert_eq!(glow_texel([200, 100, 50, 255], [10, 20, 30, 0], 0), ([200, 100, 50, 0], [0, 0, 0, 0]));
+    assert_eq!(glow_texel([200, 100, 50, 255], [10, 20, 30, 0], 255), ([0, 0, 0, 255], [10, 20, 30, 255]));
+    assert_eq!(glow_texel([200, 0, 0, 255], [100, 0, 0, 0], 128), ([100, 0, 0, 128], [50, 0, 0, 128]));
+    let (base, glow) = texture_glow((1, 1, &[[200, 0, 0, 255]]), (2, 1, &[[0, 0, 0, 0], [255, 0, 0, 0]]), (1, 1, &[[0, 0, 0, 255]]));
+    assert_eq!(base.data.unwrap()[..8], [0, 0, 0, 255, 0, 0, 0, 255]);
+    assert_eq!(glow.data.unwrap()[..8], [0, 0, 0, 255, 255, 0, 0, 255]);
+}
+
+#[test]
+fn p8_uses_palette() {
+    let mut palette = vec![[0; 4]; 256];
+    palette[1] = [10, 20, 30, 255];
+    let texture = Texture {
+        format: TextureFormat::P8,
+        palette: Some(1),
+        mips: vec![mip(2, 1, vec![1, 0]), mip(1, 1, vec![1])],
+        masked: false,
+        clamp: [false; 2],
+        lod_set: 0,
+        min_lod: 0,
+        animation: None,
+    };
+    let image = texture_image(&texture, Some(&palette), TextureDecode::Keep).unwrap();
+    assert_eq!(image.texture_descriptor.mip_level_count, 2);
+    assert_eq!(image.data.unwrap(), [10, 20, 30, 255, 0, 0, 0, 0, 10, 20, 30, 255]);
+    assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
+}
+
+#[test]
+fn l8_decodes_to_grey() {
+    let texture = Texture { format: TextureFormat::L8, palette: None, mips: vec![mip(2, 1, vec![10, 200]), mip(1, 1, vec![50])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
+    let image = texture_image(&texture, None, TextureDecode::Keep).unwrap();
+    assert_eq!(image.texture_descriptor.format, GpuFormat::Rgba8UnormSrgb);
+    assert_eq!(image.texture_descriptor.mip_level_count, 2);
+    assert_eq!(image.data.unwrap(), [10, 10, 10, 255, 200, 200, 200, 255, 50, 50, 50, 255]);
+}
+
+#[test]
+fn passthrough_copies_only_the_mip_size() {
+    let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(2, 1, vec![1; 12]), mip(1, 1, vec![2; 4])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
+    assert_eq!(texture_image(&texture, None, TextureDecode::Rgba).unwrap().data.unwrap(), [vec![1; 8], vec![2; 4]].concat());
+}
+
+#[test]
+fn section_mips_stop_at_the_first_invalid_level_or_the_single_texel() {
+    let mut texture = Texture {
+        format: TextureFormat::Rgba8,
+        palette: None,
+        mips: vec![mip(4, 2, vec![1; 32]), mip(2, 1, vec![2; 8]), mip(1, 1, vec![3; 4]), mip(1, 1, vec![4; 4])],
+        masked: true,
+        clamp: [false; 2],
+        lod_set: 1,
+        min_lod: 9,
+        animation: None,
+    };
+    for decode in [TextureDecode::Rgba, TextureDecode::Keep] {
+        let image = texture_image(&texture, None, decode).unwrap();
+        assert_eq!(image.texture_descriptor.mip_level_count, 3);
+        let ImageSampler::Descriptor(sampler) = image.sampler else { panic!() };
+        assert_eq!(sampler.lod_min_clamp, 2.0);
+        assert_eq!(image.data.unwrap(), [vec![1; 32], vec![2; 8], vec![3; 4]].concat());
+    }
+    for broken in [mip(2, 1, vec![]), mip(2, 1, vec![2; 7]), mip(1, 2, vec![2; 8])] {
+        texture.mips[1] = broken;
+        let image = texture_image(&texture, None, TextureDecode::Keep).unwrap();
+        assert_eq!(image.texture_descriptor.mip_level_count, 1);
+        let ImageSampler::Descriptor(sampler) = image.sampler else { panic!() };
+        assert_eq!(sampler.lod_min_clamp, 0.0);
+        assert_eq!(image.data.unwrap(), vec![1; 32]);
+    }
+    for broken in [mip(0, 1, vec![0; 4]), mip(4, 2, vec![]), mip(4, 2, vec![0; 31])] {
+        texture.mips[0] = broken;
+        assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
+    }
+    texture.mips.clear();
+    assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
+}
+
+#[test]
+fn dxt_mips_stop_at_empty() {
+    let texture = Texture {
+        format: TextureFormat::Dxt1,
+        palette: None,
+        mips: vec![mip(8, 8, vec![0; 32]), mip(4, 4, vec![0; 8]), mip(2, 2, vec![])],
+        masked: false,
+        clamp: [false; 2],
+        lod_set: 0,
+        min_lod: 0,
+        animation: None,
+    };
+    let image = texture_image(&texture, None, TextureDecode::Keep).unwrap();
+    assert_eq!(image.texture_descriptor.mip_level_count, 2);
+    assert_eq!(image.data.unwrap().len(), 40);
+}
+
+#[test]
+fn dxt_decoded_with_mips() {
+    let block = vec![0x1f, 0x00, 0x00, 0xf8, 0xff, 0xff, 0xff, 0xff];
+    let texture = Texture {
+        format: TextureFormat::Dxt1,
+        palette: None,
+        mips: vec![mip(8, 8, block.repeat(4)), mip(4, 4, block.clone()), mip(2, 2, block.clone()), mip(1, 1, block)],
+        masked: false,
+        clamp: [false; 2],
+        lod_set: 0,
+        min_lod: 0,
+        animation: None,
+    };
+    let image = texture_image(&texture, None, TextureDecode::Rgba).unwrap();
+    assert_eq!(image.texture_descriptor.format, GpuFormat::Rgba8UnormSrgb);
+    assert_eq!(image.texture_descriptor.mip_level_count, 4);
+    let data = image.data.unwrap();
+    assert_eq!(data.len(), (64 + 16 + 4 + 1) * 4);
+    assert!(data.iter().all(|&b| b == 0));
+}
+
+#[test]
+fn combiners_bake_at_the_larger_size() {
+    let ops = p2_assets::CombineOps { color: p2_assets::ColorOperation::Add, alpha: p2_assets::AlphaOperation::Material1, invert_mask: false, modulate: 1 };
+    let small = [[10, 0, 0, 255]];
+    let large = [[0, 20, 0, 0]; 4];
+    let image = texture_combined(&ops, (1, 1, &small), (2, 2, &large), None);
+    assert_eq!((image.width(), image.height()), (2, 2));
+    assert_eq!(image.data.as_deref().map(|d| &d[..4]), Some(&[10, 20, 0, 255][..]));
+}
+
+#[test]
+fn dxt_needs_whole_blocks() {
+    let texture = Texture { format: TextureFormat::Dxt1, palette: None, mips: vec![mip(2, 2, vec![0; 8])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
+    assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
+}
+
+#[test]
+fn ui_image_follows_clamp_modes() {
+    let texture = Texture {
+        format: TextureFormat::Rgba8,
+        palette: None,
+        mips: vec![mip(1, 1, vec![0; 4])],
+        masked: false,
+        clamp: [true, false],
+        lod_set: 0,
+        min_lod: 0,
+        animation: None,
+    };
+    let ImageSampler::Descriptor(sampler) = texture_to_ui_image(&texture, None, false).unwrap().sampler else {
+        panic!("no sampler descriptor")
+    };
+    assert_eq!((sampler.address_mode_u, sampler.address_mode_v), (ImageAddressMode::ClampToEdge, ImageAddressMode::Repeat));
+}

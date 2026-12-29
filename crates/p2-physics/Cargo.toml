@@ -12,8 +12,5 @@ rapier3d.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
-p2-assets.workspace = true
-
 [lints]
 workspace = true

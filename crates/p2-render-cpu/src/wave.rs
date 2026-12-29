@@ -11,42 +11,5 @@ impl WaterSim {
 }
 
 #[cfg(test)]
-mod tests {
-    use p2_assets::WaterDrop;
-
-    use super::*;
-
-    fn params(drops: Vec<WaterDrop>) -> WetParams {
-        WetParams { wave_amp: 128, drops }
-    }
-
-    #[test]
-    fn a_flat_pool_shows_a_flat_picture() {
-        let mut sim = WaterSim::wave(&params(Vec::new()), 16, 16).unwrap();
-        for _ in 0..4 {
-            sim.step();
-        }
-        assert_eq!(sim.rendered().len(), 256);
-        assert!(sim.rendered().iter().all(|&i| i == 0));
-    }
-
-    #[test]
-    fn a_drop_moves_the_water_but_the_empty_render_table_hides_it() {
-        let drop = WaterDrop { kind: 0, x: 3, y: 3, d: 255, ..WaterDrop::default() };
-        let mut wave = WaterSim::wave(&params(vec![drop]), 16, 16).unwrap();
-        let mut lit = WaterSim::with_render_table(16, 16, &params(vec![drop]), std::array::from_fn(|i| i as u8)).unwrap();
-        for _ in 0..6 {
-            wave.step();
-            lit.step();
-        }
-        assert!(wave.rendered().iter().all(|&i| i == 0));
-        assert!(lit.rendered().iter().any(|&i| i != 0));
-    }
-
-    #[test]
-    fn small_or_uneven_sizes_never_draw() {
-        assert!(WaterSim::wave(&params(Vec::new()), 4, 16).is_none());
-        assert!(WaterSim::wave(&params(Vec::new()), 16, 4).is_none());
-        assert!(WaterSim::wave(&params(Vec::new()), 24, 16).is_none());
-    }
-}
+#[path = "../../p2-tests/unit/p2-render-cpu/wave.rs"]
+mod tests;

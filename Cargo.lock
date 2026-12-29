@@ -4128,8 +4128,6 @@ version = "0.7.0"
 dependencies = [
  "p2-assets",
  "p2-math",
- "p2-package",
- "p2-script",
  "rustc-hash 2.1.3",
 ]
 
@@ -4241,18 +4239,13 @@ dependencies = [
 name = "p2-particles"
 version = "0.7.0"
 dependencies = [
- "p2-assets",
  "p2-math",
- "p2-package",
- "p2-script",
- "p2-unreal",
 ]
 
 [[package]]
 name = "p2-physics"
 version = "0.7.0"
 dependencies = [
- "p2-assets",
  "p2-math",
  "rapier3d",
  "rustc-hash 2.1.3",
@@ -4300,8 +4293,6 @@ dependencies = [
  "p2-assets",
  "p2-collision",
  "p2-math",
- "p2-package",
- "p2-script",
 ]
 
 [[package]]
@@ -4320,6 +4311,33 @@ version = "0.7.0"
 dependencies = [
  "p2-package",
  "p2-script",
+]
+
+[[package]]
+name = "p2-tests"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bevy_egui",
+ "naga",
+ "p2-assets",
+ "p2-bevy-assets",
+ "p2-bevy-host",
+ "p2-collision",
+ "p2-handoff",
+ "p2-host",
+ "p2-math",
+ "p2-package",
+ "p2-particles",
+ "p2-physics",
+ "p2-render",
+ "p2-render-cpu",
+ "p2-script",
+ "p2-test-package",
+ "p2-unreal",
+ "rustc-hash 2.1.3",
+ "wesl",
+ "wgpu",
 ]
 
 [[package]]

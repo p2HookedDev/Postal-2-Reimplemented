@@ -4,6 +4,7 @@ mod mesh;
 mod pling;
 mod simulation;
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-particles/fluid.rs"]
 mod tests;
 
 const ROW: f32 = p2_math::HEX_ROW_SPACING;

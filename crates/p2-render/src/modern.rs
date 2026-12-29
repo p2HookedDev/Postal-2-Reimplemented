@@ -526,4 +526,5 @@ fn caster_layers(layers: &RenderLayers, casts: bool, mover: bool) -> RenderLayer
 
 
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-render/modern.rs"]
 mod tests;

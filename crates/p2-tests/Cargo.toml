@@ -1,0 +1,259 @@
+[package]
+name = "p2-tests"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+autotests = false
+
+[dev-dependencies]
+bevy = { workspace = true, features = ["bevy_winit"] }
+bevy_egui.workspace = true
+naga = { workspace = true, features = ["wgsl-in"] }
+p2-assets.workspace = true
+p2-bevy-assets.workspace = true
+p2-bevy-host.workspace = true
+p2-collision.workspace = true
+p2-handoff.workspace = true
+p2-host.workspace = true
+p2-math.workspace = true
+p2-package.workspace = true
+p2-particles.workspace = true
+p2-physics.workspace = true
+p2-render.workspace = true
+p2-render-cpu.workspace = true
+p2-script.workspace = true
+p2-test-package.workspace = true
+p2-unreal.workspace = true
+rustc-hash.workspace = true
+wesl.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "assets_install"
+path = "tests/p2-assets/install.rs"
+
+[[test]]
+name = "review_survey"
+path = "tests/p2-assets/review_survey.rs"
+
+[[test]]
+name = "vert_mesh"
+path = "tests/p2-assets/vert_mesh.rs"
+
+[[test]]
+name = "actor_light"
+path = "tests/p2-bevy-host/actor_light.rs"
+
+[[test]]
+name = "engine_plugins_gpu"
+path = "tests/p2-bevy-host/engine_plugins_gpu.rs"
+
+[[test]]
+name = "bevy_host_fluids"
+path = "tests/p2-bevy-host/fluids.rs"
+
+[[test]]
+name = "fluids_drawn"
+path = "tests/p2-bevy-host/fluids_drawn.rs"
+
+[[test]]
+name = "level_load_rules"
+path = "tests/p2-bevy-host/level_load_rules.rs"
+
+[[test]]
+name = "load_cost"
+path = "tests/p2-bevy-host/load_cost.rs"
+
+[[test]]
+name = "map_suns"
+path = "tests/p2-bevy-host/map_suns.rs"
+
+[[test]]
+name = "modern_menu"
+path = "tests/p2-bevy-host/modern_menu.rs"
+
+[[test]]
+name = "module_order"
+path = "tests/p2-bevy-host/module_order.rs"
+
+[[test]]
+name = "particles_halves_apart"
+path = "tests/p2-bevy-host/particles_halves_apart.rs"
+
+[[test]]
+name = "pawn_placement"
+path = "tests/p2-bevy-host/pawn_placement.rs"
+
+[[test]]
+name = "render_data_path"
+path = "tests/p2-bevy-host/render_data_path.rs"
+
+[[test]]
+name = "view_gpu"
+path = "tests/p2-bevy-host/view_gpu.rs"
+
+[[test]]
+name = "vm_thread"
+path = "tests/p2-bevy-host/vm_thread.rs"
+
+[[test]]
+name = "collision_install"
+path = "tests/p2-collision/install.rs"
+
+[[test]]
+name = "package_install"
+path = "tests/p2-package/install.rs"
+
+[[test]]
+name = "particles_install"
+path = "tests/p2-particles/install.rs"
+
+[[test]]
+name = "survey"
+path = "tests/p2-particles/survey.rs"
+
+[[test]]
+name = "room"
+path = "tests/p2-physics/room.rs"
+
+[[test]]
+name = "terrain"
+path = "tests/p2-physics/terrain.rs"
+
+[[test]]
+name = "blood_look_gpu"
+path = "tests/p2-render/blood_look_gpu.rs"
+
+[[test]]
+name = "cameras_gpu"
+path = "tests/p2-render/cameras_gpu.rs"
+
+[[test]]
+name = "gpu_particles_gpu"
+path = "tests/p2-render/gpu_particles_gpu.rs"
+
+[[test]]
+name = "lamps_gpu"
+path = "tests/p2-render/lamps_gpu.rs"
+
+[[test]]
+name = "liquids_gpu"
+path = "tests/p2-render/liquids_gpu.rs"
+
+[[test]]
+name = "lit_pictures_gpu"
+path = "tests/p2-render/lit_pictures_gpu.rs"
+
+[[test]]
+name = "modern_gpu"
+path = "tests/p2-render/modern_gpu.rs"
+
+[[test]]
+name = "mover_sight_gpu"
+path = "tests/p2-render/mover_sight_gpu.rs"
+
+[[test]]
+name = "particle_gpu"
+path = "tests/p2-render/particle_gpu.rs"
+
+[[test]]
+name = "shaders_compile"
+path = "tests/p2-render/shaders_compile.rs"
+
+[[test]]
+name = "sky_and_world_gpu"
+path = "tests/p2-render/sky_and_world_gpu.rs"
+
+[[test]]
+name = "tone_gpu"
+path = "tests/p2-render/tone_gpu.rs"
+
+[[test]]
+name = "view_model_gpu"
+path = "tests/p2-render/view_model_gpu.rs"
+
+[[test]]
+name = "world_pass_gpu"
+path = "tests/p2-render/world_pass_gpu.rs"
+
+[[test]]
+name = "render_cpu_install"
+path = "tests/p2-render-cpu/install.rs"
+
+[[test]]
+name = "script_install"
+path = "tests/p2-script/install.rs"
+
+[[test]]
+name = "collision"
+path = "tests/p2-unreal/collision.rs"
+
+[[test]]
+name = "equivalence"
+path = "tests/p2-unreal/equivalence.rs"
+
+[[test]]
+name = "fixture"
+path = "tests/p2-unreal/fixture.rs"
+
+[[test]]
+name = "fixture_actors"
+path = "tests/p2-unreal/fixture_actors.rs"
+
+[[test]]
+name = "fixture_nav_canvas"
+path = "tests/p2-unreal/fixture_nav_canvas.rs"
+
+[[test]]
+name = "fixture_physics"
+path = "tests/p2-unreal/fixture_physics.rs"
+
+[[test]]
+name = "unreal_fluids"
+path = "tests/p2-unreal/fluids.rs"
+
+[[test]]
+name = "injuries"
+path = "tests/p2-unreal/injuries.rs"
+
+[[test]]
+name = "unreal_install"
+path = "tests/p2-unreal/install.rs"
+
+[[test]]
+name = "karma_joints"
+path = "tests/p2-unreal/karma_joints.rs"
+
+[[test]]
+name = "movement"
+path = "tests/p2-unreal/movement.rs"
+
+[[test]]
+name = "native_header"
+path = "tests/p2-unreal/native_header.rs"
+
+[[test]]
+name = "native_views"
+path = "tests/p2-unreal/native_views.rs"
+
+[[test]]
+name = "ragdoll"
+path = "tests/p2-unreal/ragdoll.rs"
+
+[[test]]
+name = "saves"
+path = "tests/p2-unreal/saves.rs"
+
+[[test]]
+name = "spawn_wave"
+path = "tests/p2-unreal/spawn_wave.rs"
+
+[[test]]
+name = "weapons"
+path = "tests/p2-unreal/weapons.rs"

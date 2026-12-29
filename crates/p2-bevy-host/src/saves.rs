@@ -74,14 +74,5 @@ fn write_now(slot: i32, save: &SaveGame) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::load_slot;
-
-    #[test]
-    fn load_urls() {
-        assert_eq!(load_slot("?load=21"), Some(21));
-        assert_eq!(load_slot("?Game=GameTypes.AWPGameInfo?LOAD=3"), Some(3));
-        assert_eq!(load_slot("Suburbs-3?peer#Telepad"), None);
-        assert_eq!(load_slot("?load=x"), None);
-    }
-}
+#[path = "../../p2-tests/unit/p2-bevy-host/saves.rs"]
+mod tests;

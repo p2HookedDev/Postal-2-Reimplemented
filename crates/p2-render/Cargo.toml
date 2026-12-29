@@ -35,7 +35,6 @@ lz4_flex.workspace = true
 [dev-dependencies]
 p2-test-package.workspace = true
 p2-script.workspace = true
-bevy = { workspace = true, features = ["bevy_winit"] }
 naga = { workspace = true, features = ["wgsl-in"] }
 wesl.workspace = true
 

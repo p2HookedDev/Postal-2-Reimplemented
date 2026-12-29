@@ -71,50 +71,6 @@ impl ActorSnapshot {
     }
 }
 
-#[cfg(test)]
-impl ActorSnapshot {
-    pub(crate) fn kept_at(location: [f32; 3], on: Option<ObjectId>) -> Self {
-        let attachment = on.map(|base| BoneAttachment {
-            base,
-            bone: Arc::from("cylinder01"),
-            bone_id: p2_unreal::NameId::NONE,
-            relative_location: [0.0, 0.0, 98.0].into(),
-            relative_rotation: [0; 3].into(),
-        });
-        Self {
-            location: location.into(),
-            rotation: [0; 3].into(),
-            time_scale: 1.0,
-            gone: false,
-            seen: Seen::Everywhere,
-            attachment,
-            emitters_disabled: Vec::new(),
-            look: 0,
-            glow: 0,
-            brush: false,
-            vertex_mesh_gated: false,
-        }
-    }
-}
-
-#[cfg(test)]
-impl PlayWorld {
-    pub(crate) fn with_actors(actors: impl IntoIterator<Item = (ObjectId, ActorSnapshot)>) -> Self {
-        let loader = Arc::new(Loader::new(&std::env::temp_dir(), &[]).expect("an empty folder loads"));
-        let mut world = Self::new(Vm::new(Arc::clone(&loader)), loader, Vec3::ZERO, None, PathBuf::new());
-        world.actors.extend(actors);
-        world
-    }
-
-    pub(crate) fn present_step(&mut self, step: f32) {
-        (self.frame.step, self.frame_time) = (step, step);
-    }
-
-    pub(crate) fn read_pose(&mut self, actor: ObjectId, pose: Option<ActorPose>) {
-        self.frame.poses.insert(actor, pose);
-    }
-}
-
 pub struct PlayWorld {
     pub(super) sim: Slot,
     pub(super) worker: Option<Worker>,
@@ -450,3 +406,6 @@ pub struct ChannelPose {
     pub looping: bool,
     pub tween: Option<(Arc<[p2_assets::pose::LocalBone]>, f32)>,
 }
+
+#[cfg(test)]
+include!("../../../p2-tests/unit/p2-bevy-host/play/world/support.rs");

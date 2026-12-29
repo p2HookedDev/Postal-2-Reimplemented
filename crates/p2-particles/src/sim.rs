@@ -16,6 +16,7 @@ mod spark;
 pub use spark::SparkLine;
 use spark::Sparks;
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-particles/sim.rs"]
 mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

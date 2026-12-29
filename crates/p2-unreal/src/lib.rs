@@ -58,6 +58,7 @@ mod side_packages;
 mod find_spot;
 mod states;
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-unreal/test_dir.rs"]
 mod test_dir;
 mod travel;
 mod util_natives;
@@ -679,16 +680,5 @@ fn set_element(slot: &mut Value, ty: &Type, array_dim: u32, index: u32, value: V
 }
 
 #[cfg(test)]
-mod class_export_index_tests {
-    use super::class_export_index;
-
-    #[test]
-    fn finds_classes_by_any_case_first_wins() {
-        let exports = [(-3, "Shotgun"), (0, "ShotgunWeapon"), (0, "Shotgun"), (0, "SHOTGUN"), (5, "Default__x")];
-        let index = class_export_index(exports.into_iter());
-        assert_eq!(index.get("shotgun"), Some(&2));
-        assert_eq!(index.get("shotgunweapon"), Some(&1));
-        assert_eq!(index.get("default__x"), None);
-        assert_eq!(index.len(), 2);
-    }
-}
+#[path = "../../p2-tests/unit/p2-unreal/class_export_index_tests.rs"]
+mod class_export_index_tests;

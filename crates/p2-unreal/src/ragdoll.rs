@@ -15,9 +15,11 @@ use crate::{LoaderRef, NameId, ObjectId, Vm};
 mod step;
 mod natives;
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-unreal/ragdoll/native_tests.rs"]
 mod native_tests;
 mod rig;
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-unreal/ragdoll/rig_tests.rs"]
 mod rig_tests;
 use rig::scale_frames;
 use crate::classes;

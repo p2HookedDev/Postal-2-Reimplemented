@@ -786,4 +786,5 @@ fn publish_scene_links(mut play: ResMut<Play>, mut skies: MessageWriter<p2_rende
 }
 
 #[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-bevy-host/play.rs"]
 mod tests;

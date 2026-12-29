@@ -639,4 +639,5 @@ fn overlay_slot(world: &PlayWorld, canvas: &[CanvasActor], base: ObjectId) -> Op
 }
 
 #[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-bevy-host/map/particles.rs"]
 mod tests;

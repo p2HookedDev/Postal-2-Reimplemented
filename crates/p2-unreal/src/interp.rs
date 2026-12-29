@@ -528,4 +528,5 @@ fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, E
 }
 
 #[cfg(test)]
+#[path = "../../p2-tests/unit/p2-unreal/interp/mod.rs"]
 mod tests;
