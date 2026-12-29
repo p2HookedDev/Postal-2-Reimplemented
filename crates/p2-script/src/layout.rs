@@ -232,11 +232,15 @@ where
             }
             child = next;
         }
-        let parent = match reference(resolver, src, base.field.super_field) {
-            Ok((super_src, super_export)) => Some(self.layout_in(resolver, super_src, super_export)?),
-            // A class may extend one that only native code declares; it then inherits no script properties.
-            Err(Error::Unresolved { .. }) if defaults_offset.is_some() || base.field.super_field == 0 => None,
-            Err(error) => return Err(error),
+        // A function's super field points to the function it overrides, which has its own call frame.
+        let parent = match &object {
+            Some(ScriptObject::Function(_)) => None,
+            _ => match reference(resolver, src, base.field.super_field) {
+                Ok((super_src, super_export)) => Some(self.layout_in(resolver, super_src, super_export)?),
+                // A class may extend one that only native code declares; it then inherits no script properties.
+                Err(Error::Unresolved { .. }) if defaults_offset.is_some() || base.field.super_field == 0 => None,
+                Err(error) => return Err(error),
+            },
         };
         if let Some(parent) = parent {
             let offset = properties.len() as u32;

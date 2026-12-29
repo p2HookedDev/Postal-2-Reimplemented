@@ -2,9 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use p2_package::PackageId;
 use p2_script::{Expr, ScriptObject, Source, class_name, decode_script_linked, read_export};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use crate::{ClassId, Error, NameId, ObjectId, LoaderRef, Value, Vm};
-use p2_script::flags::{CPF_PARM, CPF_RETURN_PARM};
 use super::{Function, INTRINSIC_SUPER, UNLINKED, is_native_declaration};
 
 impl<L: LoaderRef> Vm<L> {
@@ -89,18 +88,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let layout = self.layouts.layout(Source { package: pkg, data: &loaded.data }, export)?;
         let (statements, links) = decode_script_linked(pkg, &base.script, base.script_size)?;
-        let mut seen = FxHashSet::default();
-        let (mut params, mut return_value) = (Vec::new(), None);
-        for (index, field) in layout.properties.iter().enumerate() {
-            if !seen.insert(field.name.to_ascii_lowercase()) {
-                continue;
-            }
-            if field.flags & CPF_RETURN_PARM != 0 {
-                return_value = Some(index);
-            } else if field.flags & CPF_PARM != 0 {
-                params.push(index);
-            }
-        }
+        let (params, return_value) = super::function_slots(&layout);
         let object_name = pkg.name(pkg.exports[export].object_name).to_owned();
         let class = pkg.object_name(pkg.exports[export].package_index).unwrap_or("");
         let native_id = if is_native_declaration(native, flags) { crate::native_id::Native::of(class, &object_name) } else { None };

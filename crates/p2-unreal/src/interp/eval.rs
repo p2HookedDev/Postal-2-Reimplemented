@@ -25,7 +25,7 @@ impl<L: LoaderRef> Vm<L> {
         Value::Object(object)
     }
 
-    pub(super) fn new_from(&mut self, outer: Option<Value>, name: Option<Value>, class: Value) -> Result<Value, Error> {
+    pub(super) fn new_from(&mut self, outer: Option<Value>, name: Option<Value>, flags: i32, class: Value) -> Result<Value, Error> {
         let outer = match outer {
             Some(Value::Object(outer)) => outer,
             _ => None,
@@ -43,6 +43,9 @@ impl<L: LoaderRef> Vm<L> {
             Some(class) => {
                 let object = self.allocate_object(class, name.as_deref());
                 self.store.set(object, classes::Object::Outer, Value::Object(outer));
+                // Scripts may set only these bits during construction.
+                const SCRIPT_FLAGS: i32 = 0x0078_4085;
+                self.store.set(object, classes::Object::ObjectFlags, Value::Int(flags & SCRIPT_FLAGS));
                 self.load_made_object_config(object, class);
                 Value::Object(Some(object))
             }

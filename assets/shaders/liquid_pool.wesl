@@ -32,6 +32,7 @@ struct Pool {
     glow: vec3<f32>,
     soak: f32,
     grain: f32,
+    relief: f32,
 }
 
 // Constants here mirror `liquids/layer.rs` and `liquid_layer.wesl`: 128-texel slots, 8 a row.
@@ -103,7 +104,7 @@ const BLOOD_STAIN_UU: f32 = 0.0006;
 const SPLAT_SOAK_FRESH: f32 = 0.4;
 const SPLAT_SOAK_DRIED: f32 = 0.1;
 const SPLAT_LEAST_SLOPE: f32 = 0.05;
-const BLOOD_SHEEN: vec3<f32> = vec3(0.75, 0.45, 0.41);
+const BLOOD_SHEEN: vec3<f32> = vec3(0.78, 0.60, 0.56);
 const BLOOD_LUMP_UU: f32 = 6.0;
 const BLOOD_FINE_UU: f32 = 2.5;
 const BLOOD_LUMP_SLOPE: f32 = 0.25;
@@ -118,13 +119,13 @@ const BLOOD_GLOSS: f32 = 3.0;
 const BLOOD_GLOSS_MEAN: f32 = 0.34;
 const BLOOD_GLOSS_SPREAD: f32 = 1.4;
 const BLOOD_WET_ROUGHNESS: f32 = 0.05;
-const BLOOD_GLOSS_RANGE: f32 = 0.05;
+const BLOOD_GLOSS_RANGE: f32 = 0.115;
 const BLOOD_COLOUR_FIELD: f32 = 0.15;
 const SPLAT_SEAM: f32 = 0.1;
 const POOL_OIL_NM: f32 = 380.0;
 const POOL_OIL_SPREAD_NM: f32 = 260.0;
-const POOL_OIL: f32 = 0.3;
-const POOL_GAS_DARK: f32 = 0.8;
+const POOL_OIL: f32 = 0.68;
+const POOL_GAS_DARK: f32 = 0.56;
 const POOL_FIRE_BASE: f32 = 1024.0;
 const POOL_FIRE_LEVELS: f32 = 31.0;
 const POOL_EMBER: vec3<f32> = vec3(1.0, 0.22, 0.03);
@@ -148,11 +149,11 @@ const POOL_PUKE_BREAD: vec3<f32> = vec3(0.50, 0.42, 0.28);
 const POOL_PUKE_GREEN: vec3<f32> = vec3(0.10, 0.14, 0.03);
 
 const POOL_GAS_SIGMA: vec3<f32> = vec3(0.03, 0.08, 0.25);
-const POOL_URINE_SIGMA: vec3<f32> = vec3(0.10, 0.33, 1.4);
+const POOL_URINE_SIGMA: vec3<f32> = vec3(0.075, 0.46, 1.85);
 const POOL_PUKE_SIGMA: vec3<f32> = vec3(1.5, 2.0, 4.0);
 const POOL_NAPALM_SIGMA: vec3<f32> = vec3(0.8, 1.6, 3.0);
 const POOL_GONORRHEA_SIGMA: vec3<f32> = vec3(1.0, 0.8, 2.5);
-const POOL_URINE_BODY: vec3<f32> = vec3(0.02, 0.016, 0.0);
+const POOL_URINE_BODY: vec3<f32> = vec3(0.21, 0.095, 0.005);
 const POOL_PUKE_BODY: vec3<f32> = vec3(0.30, 0.24, 0.07);
 const POOL_NAPALM_BODY: vec3<f32> = vec3(0.10, 0.06, 0.01);
 const POOL_GONORRHEA_BODY: vec3<f32> = vec3(0.25, 0.28, 0.06);
@@ -160,7 +161,7 @@ const POOL_ROUGHNESS: vec4<f32> = vec4(0.02, 0.04, 0.35, 0.1);
 const POOL_GONORRHEA_ROUGHNESS: f32 = 0.2;
 
 fn no_pool(normal: vec3<f32>) -> Pool {
-    return Pool(vec3(1.0), vec3(0.0), 0.0, normal, 1.0, vec3(1.0), vec3(1.0), vec3(0.0), 0.0, 0.5);
+    return Pool(vec3(1.0), vec3(0.0), 0.0, normal, 1.0, vec3(1.0), vec3(1.0), vec3(0.0), 0.0, 0.5, 0.0);
 }
 
 fn pool_blood(pool: Pool) -> f32 {
@@ -295,12 +296,15 @@ fn blood_surface(t: f32, shade: f32, rim: vec3<f32>, lumps: vec3<f32>, gloss: f3
     let tilt = bevel * min(1.0, BLOOD_MOST_TILT / max(length(bevel), 1e-4)) + rising * (meniscus / max(length(rising), 1e-4));
     let shine = saturate(cover * gloss * BLOOD_GLOSS);
     let dull = saturate(2.0 * dryness - t);
-    let roughness = mix(BLOOD_WET_ROUGHNESS + BLOOD_GLOSS_RANGE * (1.0 - shine), BLOOD_DRIED_ROUGHNESS, dull);
+    let rim_gloss = (1.0 - smoothstep(0.0, BLOOD_RIM_UU, edge)) * cover;
+    let roughness = mix(BLOOD_WET_ROUGHNESS + BLOOD_GLOSS_RANGE * (1.0 - max(shine, rim_gloss)), BLOOD_DRIED_ROUGHNESS, dull);
     return BloodLook(cover, blood_body(shade), tilt * min(1.0, max(BLOOD_MOST_TILT, meniscus) / max(length(tilt), 1e-4)), roughness);
 }
 
 fn blood_depth(depth: f32, edge: f32) -> f32 {
-    return BLOOD_RIM_DEPTH * pow(max(depth / BLOOD_RIM_DEPTH, 1.0), smoothstep(-POOL_SOFT_UU, BLOOD_DYE_UU, edge));
+    let film = smoothstep(0.0, POOL_FILM * 0.7, depth);
+    let optical = depth * mix(0.07, 0.42, film * film);
+    return BLOOD_RIM_DEPTH * pow(max(optical / BLOOD_RIM_DEPTH, 1.0), smoothstep(-POOL_SOFT_UU, BLOOD_DYE_UU, edge));
 }
 
 fn blood_stain(ring: f32) -> vec3<f32> {
@@ -360,20 +364,22 @@ fn pool_look(blood: f32, kinds: vec4<f32>, wet: f32, thickness: f32, shade: f32,
     let paste = kinds.z;
     var deep = thickness;
     if paste > 0.0 {
+        let solids = smoothstep(0.22, 0.87, thickness / POOL_PASTE_FILM);
         let mottle = mix(mix(POOL_PUKE_BILE, POOL_PUKE_BEIGE, smoothstep(0.3, 0.7, pool_noise(ground / 19.0))), POOL_PUKE_ORANGE, smoothstep(0.55, 0.8, pool_noise(ground / 7.0 + 23.0)));
         let pick = fract(chunk.seed.w * 7.31 + chunk.seed.z * 3.7);
         let bit = select(select(select(POOL_PUKE_GREEN, POOL_PUKE_BREAD, pick < 0.8), POOL_PUKE_CORN, pick < 0.55), POOL_PUKE_CARROT, pick < 0.3);
         let drawn = mix(mottle * 0.7, bit * mix(0.8, 1.1, chunk.seed.x), chunk.amount);
-        let own = mix(drawn, splat.rgb * mix(1.0, mix(0.85, 1.1, chunk.seed.x), chunk.amount), splat.a);
+        let own = mix(drawn, splat.rgb, splat.a * 0.38 * (1.0 - chunk.amount));
         let stain = blood / max(blood + paste, 1e-3);
-        look.body = mix(look.body, mix(own, blood_body(shade), POOL_PUKE_STAIN * stain), paste);
-        look.roughness = mix(look.roughness, mix(0.06, mix(0.4, 0.8, chunk.seed.y), chunk.amount), paste);
+        look.body = mix(look.body, mix(mix(POOL_PUKE_BILE * 0.38, own, max(solids, chunk.amount)), blood_body(shade), POOL_PUKE_STAIN * stain), paste);
+        look.roughness = mix(look.roughness, mix(0.08 + 0.24 * solids, mix(0.4, 0.8, chunk.seed.y), chunk.amount), paste);
         let lumps = pool_noise_slope(ground / POOL_LUMP_UU).yz / POOL_LUMP_UU;
         look.tilt = (lumps * (POOL_LUMP_TILT * wet) + chunk.tilt * chunk.amount) * paste;
-        deep = mix(deep, mix(deep * 0.6, deep + POOL_CHUNK_DEPTH, chunk.amount), paste);
+        deep = mix(deep, mix(deep * mix(0.13, 0.85, solids), deep + POOL_CHUNK_DEPTH, chunk.amount), paste);
     }
     let bloody = blood * (1.0 - paste);
-    look.through = exp(-mix(sigma, BLOOD_SIGMA, blood) * (2.0 * mix(deep, blood_depth(deep, edge), bloody))) * mix(1.0, POOL_GAS_DARK, kinds.x);
+    let fuel_film = smoothstep(0.0, POOL_FILM, deep);
+    look.through = exp(-mix(sigma, BLOOD_SIGMA, blood) * (2.0 * mix(deep, blood_depth(deep, edge), bloody))) * mix(1.0, POOL_GAS_DARK, kinds.x * fuel_film);
     return look;
 }
 
@@ -382,8 +388,8 @@ fn pool_oil(sheen: vec3<f32>, ground: vec2<f32>, middle: f32, seen: f32, show: f
     let marble = pool_noise(ground / 9.0 + pool_noise(ground / 23.0 + drift) * 3.0 - drift);
     let nm = POOL_OIL_NM + POOL_OIL_SPREAD_NM * (marble - 0.5) * 2.0 + 60.0 * saturate(middle);
     let film = thin_film(seen, nm);
-    let slick = smoothstep(0.55, 0.8, pool_noise(ground / 16.0 + 5.0 + drift));
-    let shown = POOL_OIL * show * slick * smoothstep(0.45, 0.9, 1.0 - seen);
+    let slick = smoothstep(0.18, 0.69, pool_noise(ground / 16.0 + 5.0 + drift));
+    let shown = POOL_OIL * show * slick * mix(0.34, 1.0, smoothstep(0.05, 0.8, 1.0 - seen));
     return mix(sheen, sheen * (0.35 + 1.3 * film), shown);
 }
 
@@ -592,7 +598,7 @@ fn blood_splat(normal: vec3<f32>, sum: SplatSum, field: BloodField) -> Pool {
     let dye = exp(-BLOOD_SIGMA * (2.0 * blood_depth(sum.dome * value * POOL_FILM, edge)));
     let wet = look.cover * sum.wet;
     let surface = normalize(normal - (look.tilt - normal * dot(look.tilt, normal)));
-    return Pool(mix(vec3(1.0), dye, wet), look.color * (1.0 - dye) * wet, wet, surface, look.roughness, vec3(1.0), BLOOD_SHEEN, vec3(0.0), 0.0, 0.5);
+    return Pool(mix(vec3(1.0), dye, wet), look.color * (1.0 - dye) * wet, wet, surface, look.roughness, vec3(1.0), BLOOD_SHEEN, vec3(0.0), 0.0, 0.5, 0.0);
 }
 
 fn splat_pool(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u32) -> Pool {
@@ -640,7 +646,7 @@ fn flow_ripple(world: vec3<f32>, way: vec3<f32>, speed: f32, across: vec3<f32>, 
 
 fn over_pool(pool: Pool, top: Pool) -> Pool {
     let over = top.wet / (top.wet + pool.wet);
-    return Pool(pool.through * top.through, mix(pool.color + pool.through * top.color, top.color + top.through * pool.color, over), 1.0 - (1.0 - pool.wet) * (1.0 - top.wet), normalize(mix(pool.normal, top.normal, over)), mix(pool.roughness, top.roughness, over), mix(pool.sheen, top.sheen, over), mix(pool.tint, top.tint, over), max(pool.glow, top.glow), max(pool.soak, top.soak), pool.grain);
+    return Pool(pool.through * top.through, mix(pool.color + pool.through * top.color, top.color + top.through * pool.color, over), 1.0 - (1.0 - pool.wet) * (1.0 - top.wet), normalize(mix(pool.normal, top.normal, over)), mix(pool.roughness, top.roughness, over), mix(pool.sheen, top.sheen, over), mix(pool.tint, top.tint, over), max(pool.glow, top.glow), max(pool.soak, top.soak), pool.grain, mix(pool.relief, top.relief, over));
 }
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
@@ -701,7 +707,7 @@ fn riser_run(pool: Pool, index: i32, slot: u32, corner: vec2<i32>, p: vec2<f32>,
     let surface = normalize(normal - (tilt - normal * dot(tilt, normal)));
     let color = max(look.body * (1.0 - look.through), vec3(0.0)) * wet;
     let bloody = blood * (1.0 - kinds.z);
-    return over_pool(pool, Pool(mix(vec3(1.0), look.through, wet), color, wet, surface, look.roughness, vec3(1.0), mix(vec3(1.0), BLOOD_SHEEN, bloody), vec3(0.0), wet, pool.grain));
+    return over_pool(pool, Pool(mix(vec3(1.0), look.through, wet), color, wet, surface, look.roughness, vec3(1.0), mix(vec3(1.0), BLOOD_SHEEN, bloody), vec3(0.0), wet, pool.grain, 0.0));
 }
 
 const MEAN_LEVEL: f32 = 4.0;
@@ -856,7 +862,8 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         let running = saturate(speed / POOL_RUNNING) * select(0.0, 1.0, dot(flow, flow) > 1e-8);
         let way = flow / max(length(flow), 1e-4);
         let rising = max(length(depth_world), 1e-4);
-        let warp = (pool_noise(ground / POOL_WARP_SIZE_UU) - 0.5) * 2.0 * POOL_WARP_UU;
+        let film_noise = pool_noise_slope(ground / POOL_WARP_SIZE_UU);
+        let warp = (film_noise.x - 0.5) * 2.0 * POOL_WARP_UU;
         if grout_tone < 0.0 {
             grout_tone = base_tone(pbr_input, base_uv, instance);
         }
@@ -883,13 +890,14 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         let inside = clamp((thick - POOL_FILM * POOL_EDGE) / edge_rise, -16.0, 16.0) + shift;
         var wet = smoothstep(-soft, soft, inside);
         var chunk = PoolChunk(0.0, vec2(0.0), vec4(0.0));
-        if paste > POOL_CHUNKS_FROM {
-            chunk = pool_chunks(ground, soft, smoothstep(POOL_CHUNKS_FROM, POOL_CHUNKS_TO, paste));
+        let settled = paste * smoothstep(0.08, 0.58, thick / POOL_PASTE_FILM);
+        if settled > POOL_CHUNKS_FROM {
+            chunk = pool_chunks(ground, soft, smoothstep(POOL_CHUNKS_FROM, POOL_CHUNKS_TO, settled));
             wet = max(wet, chunk.amount * saturate(inside + 2.0));
         }
         wet *= reached;
         let ring = smoothstep(-soft - soaking, -soft, inside) * reached;
-        let soak = max(wet, ring * mix(1.0, BLOOD_SOAK, bloody));
+        let soak = max(wet, ring * mix(1.0, BLOOD_SOAK, bloody)) * (1.0 - 0.68 * kinds.y - 0.38 * paste);
         var soot = 0.0;
         if fire.y > 0.0 {
             soot = fire.y * (0.7 + 0.3 * pool_noise(ground / 3.0)) * reached;
@@ -907,19 +915,20 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
             continue;
         }
         var splat = vec4(0.0);
-        if paste > POOL_PUKE_TEXTURE_FROM {
+        if settled > POOL_PUKE_TEXTURE_FROM {
             if puke == PUKE_UNSOUGHT {
                 puke = puke_splat_index(world, list);
             }
             splat = puke_texture(puke, ground, pixel);
-            splat.a *= smoothstep(POOL_PUKE_TEXTURE_FROM, POOL_PUKE_TEXTURE_TO, paste);
+            splat.a *= smoothstep(POOL_PUKE_TEXTURE_FROM, POOL_PUKE_TEXTURE_TO, settled);
         }
         let look = pool_look(blood, kinds, wet, max(thick, 0.0), shade, inside, ground, chunk, splat);
         var tilt = thick_world * POOL_RISE + along_u * look.tilt.x + along_v * look.tilt.y;
         var roughness = look.roughness;
         if bloody > 0.0 {
             let front = 1.0 + (BLOOD_FRONT_RISE - 1.0) * running * saturate(-dot(way, depth_world) / rising) * (1.0 - smoothstep(0.0, BLOOD_RIM_UU, inside));
-            let bleeding = blood_surface(max(thick, 0.0) / POOL_FILM, shade, depth_world * (lumped / POOL_FILM), field.slope * (depth * bloody / POOL_FILM), field.gloss, 0.0, inside, front);
+            let receding = (1.0 - running) * (1.0 - smoothstep(0.07, 0.18, thick));
+            let bleeding = blood_surface(max(thick, 0.0) / POOL_FILM, shade, depth_world * (lumped / POOL_FILM), field.slope * (depth * bloody / POOL_FILM), field.gloss, receding * 0.49, inside, front);
             tilt = mix(tilt, bleeding.tilt, bloody);
             roughness = mix(roughness, bleeding.roughness, bloody);
         }
@@ -932,6 +941,13 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         if running > 0.0 {
             tilt += flow_ripple(world, way, speed, along_u, along_v) * running;
         }
+        let clear = kinds.y + kinds.x;
+        let shallow = 1.0 - smoothstep(0.04, 1.15 * POOL_FILM, thick);
+        let clear_edge = clear * shallow;
+        let rim = (1.0 - smoothstep(0.0, 1.85, abs(inside))) * clear;
+        tilt += depth_world * (0.44 * rim / max(rising, 0.005));
+        tilt += (along_u * film_noise.y + along_v * film_noise.z) * (0.115 * clear + 0.055 * bloody);
+        roughness += 0.23 * clear_edge * (1.0 - rim);
         let surface = normalize(normal - (tilt - normal * dot(tilt, normal)));
         let scattered = look.body * (1.0 - look.through);
         var sheen = vec3(1.0);
@@ -939,9 +955,10 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
             let seen = abs(dot(normalize(mesh_view_bindings::view.world_position.xyz - world), surface));
             sheen = pool_oil(sheen, ground, depth / POOL_FILM, seen, wet * (1.0 - fire.x) * oily);
         }
-        let through = mix(vec3(1.0), look.through, wet) * scorched;
+        let oil_tint = mix(vec3(1.0), sheen, 0.42 * kinds.x);
+        let through = mix(vec3(1.0), look.through * oil_tint, wet) * scorched;
         let color = max(scattered, vec3(0.0)) * wet + POOL_SOOT * soot;
-        pool = over_pool(pool, Pool(through, color, wet, surface, roughness, sheen, mix(vec3(1.0), BLOOD_SHEEN, bloody), glow, soak, pool.grain));
+        pool = over_pool(pool, Pool(through, color, wet, surface, roughness, sheen, mix(vec3(1.0), BLOOD_SHEEN, bloody), glow, soak, pool.grain, clear * 0.15 + clear_edge * 0.59 + bloody * 0.5 * shallow));
     }
     if splats.wet > 0.0 {
         var field = BloodField(1.0, vec3(0.0), BLOOD_GLOSS_MEAN);
@@ -952,7 +969,7 @@ fn pool_at(pbr_input: PbrInput, list: DecalList, normal: vec3<f32>, receiver: u3
         }
         let under = blood_splat(normal, splats, field);
         let wet = pool.wet;
-        pool = Pool(pool.through * under.through, pool.color + pool.through * under.color, 1.0 - (1.0 - wet) * (1.0 - under.wet), normalize(mix(under.normal, pool.normal, wet)), mix(under.roughness, pool.roughness, wet), mix(under.sheen, pool.sheen, wet), mix(under.tint, pool.tint, wet), pool.glow, pool.soak, pool.grain);
+        pool = Pool(pool.through * under.through, pool.color + pool.through * under.color, 1.0 - (1.0 - wet) * (1.0 - under.wet), normalize(mix(under.normal, pool.normal, wet)), mix(under.roughness, pool.roughness, wet), mix(under.sheen, pool.sheen, wet), mix(under.tint, pool.tint, wet), pool.glow, pool.soak, pool.grain, pool.relief * wet);
     }
     let ring = splats.soak * BLOOD_SOAK;
     if ring != 0.0 {
@@ -972,5 +989,5 @@ fn wet_color(color: vec3<f32>, pool: Pool) -> vec3<f32> {
 }
 
 fn wet_normal(bumped: vec3<f32>, pool: Pool) -> vec3<f32> {
-    return normalize(mix(bumped, pool.normal, pool.wet));
+    return normalize(mix(bumped, pool.normal, pool.wet * (1.0 - pool.relief)));
 }

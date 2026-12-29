@@ -134,10 +134,13 @@ fn publish_liquid_movers(
         }
     }
     let gore = settings.is_some_and(|settings| settings.modern_level(ModernLevel::Gore) > 0);
-    for limb in play.world().filter(|_| gore).map_or(&[][..], |world| world.severed_limbs()) {
-        let body = body_of(limb.actor);
-        let at = Vec3::from(to_bevy(limb.at)) + facts.origin;
-        near.push((at.distance_squared(eye), LiquidMover { key: body, body, at: limb.at, radius: CUT_LIMB_RADIUS, seen: true, part: MoverPart::Limb }));
+    if let Some(world) = play.world().filter(|_| gore) {
+        for limb in world.severed_limbs() {
+            let body = body_of(limb.actor);
+            let location = world.place(limb.actor).map_or(limb.at, |place| place.0);
+            let at = Vec3::from(to_bevy(location)) + facts.origin;
+            near.push((at.distance_squared(eye), LiquidMover { key: body, body, at: location, radius: CUT_LIMB_RADIUS, seen: true, part: MoverPart::Detached }));
+        }
     }
     if near.len() > MOST_LIQUID_MOVERS {
         near.select_nth_unstable_by(MOST_LIQUID_MOVERS, |a, b| a.0.total_cmp(&b.0));

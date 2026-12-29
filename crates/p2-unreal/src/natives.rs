@@ -33,7 +33,7 @@ pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, name: &str, native: Option<Nati
     let Some(native) = native else { return Err(Error::UnknownNative(name.to_owned())) };
     match native.group() {
         NativeGroup::Scalar(_) | NativeGroup::Spatial(_) | NativeGroup::Assignment(_) | NativeGroup::Increment(_) | NativeGroup::VectorOut(_) | NativeGroup::PureText(_) => {
-            crate::operators::operate(native, args).map(Some).ok_or_else(|| Error::UnknownNative(name.to_owned()))
+            vm.operate(native, args).map(Some).ok_or_else(|| Error::UnknownNative(name.to_owned()))
         }
         NativeGroup::Iterator(_) => Err(Error::UnknownNative(name.to_owned())),
         NativeGroup::Text(native) => Ok(Some(text_native(native, args))),
@@ -374,13 +374,9 @@ mod route_tests {
         assert_eq!(at(2025, 1, 1) - at(2024, 12, 31), 1.0);
     }
 
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use p2_package::Loader;
 
     use super::*;
-
-    const UNROUTED: &[&str] = &["AtEqual_StrStr", "ConcatEqual_StrStr", "Initialize"];
 
     #[test]
     fn every_native_keeps_its_route() {
@@ -391,13 +387,14 @@ mod route_tests {
             let name = format!("{native:?}");
             let mut vm = Vm::new(&loader);
             let mut args = vec![Value::Int(0); 8];
-            let result = catch_unwind(AssertUnwindSafe(|| call(&mut vm, &name, Some(native), None, &mut args)));
-            if matches!(result, Ok(Err(Error::UnknownNative(_)))) {
+            if matches!(native, Native::AtEqual_StrStr | Native::ConcatEqual_StrStr) {
+                args[..2].fill(Value::Str("x".into()));
+            }
+            if matches!(call(&mut vm, &name, Some(native), None, &mut args), Err(Error::UnknownNative(_))) {
                 unrouted.push(name);
             }
         }
-        unrouted.sort();
-        assert_eq!(unrouted, UNROUTED);
+        assert_eq!(unrouted, ["Initialize"]);
     }
 
     #[test]

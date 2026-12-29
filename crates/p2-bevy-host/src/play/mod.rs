@@ -436,7 +436,7 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     world.frame_time = frame_step;
 }
 
-fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<PlayerInput>, drawn: DrawnActors, sources: Res<sound::SoundSources>) {
+fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<PlayerInput>, drawn: DrawnActors, sources: Res<sound::SoundSources>, settings: Option<Res<p2_host::settings::Settings>>) {
     let (threaded, canvas) = (play.threaded, play.canvas);
     let play = &mut *play;
     let Some(world) = play.world.as_mut() else { return };
@@ -468,8 +468,17 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     {
         world.start(job, JobThread::Main);
     }
-    let new = world.present();
+    let gore = settings.as_deref().map_or(0, |settings| settings.modern_level(p2_host::settings::ModernLevel::Gore));
+    let new = world.present(gore);
     world.fresh = new;
+    if world.weapon_shot().is_some() && p2_host::trace_sink::is_collecting() {
+        use p2_host::trace_sink::counter;
+        use p2_render::world::frame_facts::Glow;
+        let flashes = world.frame.lights.glows.iter().filter(|glow| matches!(glow.kind, Glow::Flash { .. } | Glow::ShotFlash(_)));
+        counter("shot frame flashes", flashes.count() as f64);
+        counter("shot frame sounds", world.frame.audio.sounds.len() as f64);
+        counter("shot frame hits", world.person_hits().len() as f64);
+    }
     if world.frame.kept.travel.is_none()
         && let Some(job) = job
     {

@@ -44,6 +44,16 @@ fn hook_params<const N: usize>(function: &Function, hook: ScriptHook, slots: [Sl
 }
 
 impl<L: LoaderRef> Vm<L> {
+    pub(super) fn report_missing_native(&mut self, function: &Function, name: &str) {
+        self.diagnostics.missing_native(name);
+        if self.diagnostics.reported_native_gaps.insert((function.package, function.export)) {
+            let package = &self.loader.package(function.package).name;
+            let label = crate::script_trace::function_label(&self.loader, function.package, function.export);
+            let text = self.frame_text(&format!("unresolved native {package}.{label} (index {})", function.native));
+            self.diagnostics.log.push(text);
+        }
+    }
+
     pub fn call(
         &mut self,
         function: &Arc<Function>,
@@ -154,6 +164,10 @@ impl<L: LoaderRef> Vm<L> {
             let momentum = function.params.get(1).map(|&index| hit_arg(&*self, &args, 1, index));
             self.bolton_before(hook, object, momentum)?;
         }
+        let flash = match (function.hook, this) {
+            (Some(ScriptHook::WeaponFlash), Some(weapon)) if function.params.is_empty() => self.player_flash_count(weapon).map(|before| (weapon, before)),
+            _ => None,
+        };
         let mut struck = None;
         if let Some(victim) = this
             && let Some(params) = hook_params(function, ScriptHook::TakeDamage, TAKE_DAMAGE)
@@ -185,6 +199,12 @@ impl<L: LoaderRef> Vm<L> {
         self.function_exit(function, started);
         self.trace_exit(traced);
         self.script.script_depth -= 1;
+        if let Some((weapon, before)) = flash
+            && result.is_ok() && !self.store.is_deleted(weapon)
+            && self.store.read_or(weapon, crate::classes::Weapon::FlashCount, 0) != before
+        {
+            self.actor_fx.player_flash = Some(weapon);
+        }
         if let (Some((at, headshot)), Some(victim), Ok((_, after))) = (&body_at, this, &result)
             && crate::interp::truthy(&hit_arg(&*self, after, 5, *headshot))
         {
@@ -224,14 +244,14 @@ impl<L: LoaderRef> Vm<L> {
 
     fn run_values(&mut self, function: &Arc<Function>, this: Option<ObjectId>, class: ClassId, mut args: Vec<Value>) -> Result<(Option<Value>, Vec<Value>), Error> {
         if let Some(op) = function.fast {
-            return Ok((Some(crate::operators::operate(op, &mut args).unwrap_or(Value::Int(0))), args));
+            return Ok((Some(self.operate(op, &mut args).unwrap_or(Value::Int(0))), args));
         }
         if function.is_native() {
             self.count(crate::profiling::Work::NativeCall);
             let value = match natives::call(self, &function.object_name, function.native_id, this, &mut args) {
                 Ok(value) => value,
                 Err(Error::UnknownNative(name)) => {
-                    self.diagnostics.missing_native(&name);
+                    self.report_missing_native(function, &name);
                     if function.flags & FUNC_LATENT != 0 {
                         self.script.latent.sleep = Some(0.0);
                     }
@@ -304,6 +324,30 @@ mod tests {
     use p2_script::flags::{CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM, FUNC_NATIVE, FUNC_SINGULAR};
     use p2_test_package::{PackageBuilder, PropertyType};
     use crate::{Value, Vm};
+
+    #[test]
+    fn missing_native_reports_each_declaration_once_and_counts_every_call() {
+        let mut package = PackageBuilder::new("Fixture");
+        for name in ["First", "Second"] {
+            let class = package.class(name, None);
+            package.function(class, "Missing", FUNC_NATIVE);
+        }
+        let dir = package.write_to_temp("missing-native").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        for name in ["First", "Second"] {
+            let class = vm.find_class("Fixture", name).unwrap();
+            let function = vm.find_function(class, "Missing").unwrap().unwrap();
+            let object = vm.new_object(class, None);
+            for _ in 0..2 {
+                assert_eq!(vm.call(&function, Some(object), class, []).unwrap(), None);
+            }
+            let expected = format!("unresolved native Fixture.{name}.Missing");
+            assert_eq!(vm.diagnostics.log.iter().filter(|line| line.contains(&expected)).count(), 1);
+        }
+        assert_eq!(vm.diagnostics.missing_natives["Missing"], 4);
+    }
 
     #[test]
     fn singular_never_blocks_a_native() {

@@ -26,14 +26,14 @@ use p2_bevy_assets::to_bevy;
 use p2_host::settings::{ModernLevel, Settings};
 use p2_host::frame_times::{FrameTimes, MeshWrite, mesh_written};
 use p2_math::Vector;
-use p2_handoff::FluidType;
+use p2_handoff::{FluidHit, FluidType, ObjectId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{LiquidLanding, LiquidMovers, LiquidTextures};
 use super::drips::{Drips, drip};
 use super::drops::{Carrier, Drop, Drops, MOST_AGE, drop_cap, due};
 use super::spurt::{Nozzle, Spurt, chain_records, parcel_rate, splash, spurt};
-use super::stream_ribbon::{StreamDraw, TRICKLE, cut_at_hit, gush, paste, ring_vertices, stream_arc};
+use super::stream_ribbon::{Ring, time_arc, StreamDraw, TRICKLE, cut_at_hit, gush, paste, ring_vertices, stream_arc};
 use crate::lighting::bsp_light::FrameLights;
 use crate::effects::debris::{PieceBirth, PieceBirths, PieceKind};
 use crate::world::frame_facts::FrameFacts;
@@ -103,6 +103,7 @@ impl Plugin for AirLiquidsPlugin {
             (follow_air_lights.run_if(resource_exists::<FrameLights>).run_if(resource_exists::<GlowLights>), fly_liquids)
                 .chain()
                 .after(draw_particles)
+                .before(super::world::step_liquids)
                 .before(TransformSystems::Propagate)
                 .in_set(ParticleDrawSystems),
         );
@@ -224,7 +225,7 @@ impl Shape {
 pub(crate) struct AirMesh {
     centers: Vec<[f32; 3]>,
     pub(super) ways: Vec<[f32; 3]>,
-    corners: Vec<[f32; 2]>,
+    pub(super) corners: Vec<[f32; 2]>,
     lights: Vec<[f32; 4]>,
     pub(super) looks: Vec<[f32; 4]>,
     axes: Vec<[f32; 4]>,
@@ -285,14 +286,17 @@ struct Source {
     shown: Vec3,
     spurt: Spurt,
     chunks_owed: f32,
+    spray_owed: f32,
     retch: f32,
     poured: f32,
     lit: Option<f32>,
+    tail: Option<(StreamDraw, Vec<Ring>)>,
+    contact: Option<FluidHit>,
 }
 
 impl Default for Source {
     fn default() -> Self {
-        Self { light: ActorLight::default(), shown: Vec3::ONE, spurt: Spurt::default(), chunks_owed: 0.0, retch: 0.0, poured: 0.0, lit: None }
+        Self { light: ActorLight::default(), shown: Vec3::ONE, spurt: Spurt::default(), chunks_owed: 0.0, spray_owed: 0.0, retch: 0.0, poured: f32::NEG_INFINITY, lit: None, tail: None, contact: None }
     }
 }
 
@@ -302,6 +306,8 @@ pub(super) struct AirLiquids {
     pub(super) drips: Drips,
     sources: FxHashMap<u64, Source>,
     level: u32,
+    pub(super) streams: [usize; 3],
+    pub(super) arrivals: FxHashMap<ObjectId, (FluidHit, Vector)>,
     clock: f32,
     bodies: Vec<(Vec3, f32)>,
     beads: Vec<[u32; DROP_WORDS]>,
@@ -380,10 +386,13 @@ fn fly_liquids(
     let air_span = times.as_deref_mut().map(|times| times.span("liquids: air"));
     let level = modern_level(inputs.settings.as_deref(), ModernLevel::Liquids);
     let air = &mut *air;
+    air.arrivals.clear();
+    air.streams = [0; 3];
     let Some(drawn) = inputs.drawn.as_deref().filter(|_| level > 0 && inputs.facts.in_play) else {
         air.drops.list.clear();
         air.beads.clear();
         air.drips = Drips::default();
+        air.sources.clear();
         show_mesh(&mut assets, &mut commands, AirPass::Ribbon, AirMesh::default());
         show_drops(&mut assets, &mut commands, &mut [[0; DROP_WORDS]]);
         return;
@@ -408,11 +417,26 @@ fn fly_liquids(
     }
     let rate = parcel_rate(level);
     for actor in &drawn.actors {
-        let Some((liquid, pour)) = pour_of(actor).filter(|(_, pour)| pour.flowing) else { continue };
+        let Some((liquid, pour)) = pour_of(actor) else { continue };
+        if !pour.flowing || !actor.drawn && liquid.kind != FluidType::Blood {
+            if let Some(source) = air.sources.get_mut(&actor.parent.to_bits()) {
+                source.contact = None;
+                if !pour.flowing && actor.drawn {
+                    drain_tail(source, air.clock, liquid.kind, &mut ribbons);
+                } else {
+                    source.tail = None;
+                }
+            }
+            continue;
+        }
         let pouring = Pouring { actor, liquid, pour, origin, seconds, cap };
         if liquid.kind == FluidType::Blood {
             spurt_feeder(air, &pouring, rate);
-        } else if actor.drawn {
+        } else {
+            let source = air.sources.entry(actor.parent.to_bits()).or_default();
+            if inputs.facts.step() > 0.0 || !inputs.facts.fluid_hits.is_empty() {
+                source.contact = inputs.facts.fluid_hits.iter().rev().find(|h| Some(h.feeder) == actor.actor && h.kind == liquid.kind).copied();
+            }
             pour_feeder(air, &pouring, &hit, &mut ribbons, &mut chunks);
         }
     }
@@ -480,6 +504,33 @@ fn spurt_feeder(air: &mut AirLiquids, pouring: &Pouring, rate: f32) {
     spurt(&mut air.sources.entry(id).or_default().spurt, &mut air.drops, &nozzle, rate, seconds, cap);
 }
 
+fn drain_tail(source: &mut Source, clock: f32, kind: FluidType, mesh: &mut AirMesh) {
+    let Some((stream, rings)) = &mut source.tail else { return };
+    let elapsed = clock - source.poured;
+    let first = rings.partition_point(|ring| ring.flight < elapsed);
+    if stream.kind != kind || first + 1 >= rings.len() || elapsed > AIMED_SECONDS {
+        source.tail = None;
+        return;
+    }
+    stream.retch = clock - source.retch;
+    ring_vertices(&rings[first..], stream, mesh);
+}
+
+fn align_contact(path: &mut [Vec3], contact: &FluidHit, origin: Vec3, hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> bool {
+    let [.., previous, end] = path else { return false };
+    let at = Vec3::from(to_bevy(contact.at)) + origin;
+    let normal = Vec3::from(to_bevy(contact.normal)).normalize_or_zero();
+    let gap = at - *end;
+    if gap.length_squared() > 36.0 || gap.dot(normal).abs() > 1.0 || (at - *previous).dot(normal) >= 0.0 {
+        return false;
+    }
+    if gap.length_squared() > 0.01 && hit(*previous, at - normal).is_none_or(|(point, face)| point.distance_squared(at) > 1.0 || face.dot(normal) < 0.95) {
+        return false;
+    }
+    *end = at;
+    true
+}
+
 fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>, ribbons: &mut AirMesh, chunks: &mut Vec<PieceBirth>) {
     let Pouring { actor, liquid, pour, origin, seconds, .. } = *pouring;
     let id = actor.parent.to_bits();
@@ -488,8 +539,11 @@ fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3
     let velocity = pour.velocity.map(|end| Vec3::from(to_bevy(end)));
     let gravity = Vec3::from(to_bevy(pour.acceleration));
     let strip = actor.emitters.iter().find(|emitter| !emitter.strip.is_empty());
-    let points: Vec<Vec3> = match strip {
-        Some(emitter) => emitter.strip.iter().map(|point| Vec3::from(to_bevy(point.location)) + origin).collect(),
+    let (mut path, surface) = match strip {
+        Some(emitter) => {
+            let points: Vec<_> = emitter.strip.iter().map(|point| Vec3::from(to_bevy(point.location)) + origin).collect();
+            cut_at_hit(from, &points, hit)
+        }
         None => aimed(from, (velocity[0] + velocity[1]) * 0.5, gravity, hit),
     };
     if air.clock - source.poured > RETCH_GAP {
@@ -497,12 +551,27 @@ fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3
     }
     source.poured = air.clock;
     let retch = air.clock - source.retch;
-    let rings = stream_arc(&cut_at_hit(from, &points, hit));
+    let aligned = source.contact.filter(|contact| contact.kind == liquid.kind && align_contact(&mut path, contact, origin, hit));
+    let mut rings = stream_arc(&path);
     let speed = (velocity[0] + velocity[1]).length() * 0.5;
     source.lit = liquid.burning.then(|| source.lit.unwrap_or(air.clock));
     let burn_reach = source.lit.map(|lit| (air.clock - lit) * FIRE_RUN);
     let stream = StreamDraw { kind: liquid.kind, burn_reach, light: source.shown, retch, speed, fall: (-gravity.y).max(0.0) };
+    let arrival = time_arc(&mut rings, speed, stream.fall);
+    if let Some(last) = rings.last() {
+        air.streams[0] += 1;
+        let incoming = last.way * arrival;
+        let face = aligned.map(|contact| {
+            air.arrivals.insert(contact.feeder, (contact, Vector::from(to_bevy(incoming))));
+            Vec3::from(to_bevy(contact.normal)).normalize_or_zero()
+        }).or(surface);
+        if let Some(normal) = face {
+            air.streams[1] += 1;
+            air.streams[2] += impact_spray(&mut air.drops, &mut source.spray_owed, pouring, last.at, normal, incoming);
+        }
+    }
     ring_vertices(&rings, &stream, ribbons);
+    source.tail = Some((stream, rings));
     if paste(liquid.kind) {
         let surge = (gush(liquid.kind, retch) - TRICKLE) / (1.0 - TRICKLE);
         for _ in 0..due(&mut source.chunks_owed, CHUNKS * surge, seconds) {
@@ -523,19 +592,51 @@ fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3
     }
 }
 
-fn aimed(from: Vec3, velocity: Vec3, gravity: Vec3, hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> Vec<Vec3> {
+// The script hit already deposits the whole volume, so these beads carry none.
+fn impact_spray(drops: &mut Drops, owed: &mut f32, pouring: &Pouring, at: Vec3, normal: Vec3, incoming: Vec3) -> usize {
+    let kind = pouring.liquid.kind;
+    let (rate, radius, scatter) = match kind {
+        FluidType::Urine | FluidType::BloodyUrine | FluidType::Gonorrhea => (64.0, 0.24, 1.0),
+        FluidType::Gas => (36.0, 0.37, 0.7),
+        FluidType::Puke | FluidType::BloodyPuke => (26.0, 0.75, 0.55),
+        _ => return 0,
+    };
+    let into = -incoming.dot(normal);
+    if into < 1.0 || !into.is_finite() || pouring.liquid.burning {
+        return 0;
+    }
+    let strength = (into / 360.0).clamp(0.28, 1.3);
+    let count = due(owed, rate * strength, pouring.seconds).min((pouring.cap / 2).saturating_sub(drops.list.len()));
+    if count == 0 {
+        return 0;
+    }
+    let slide = (incoming + normal * into).clamp_length_max(400.0) * 0.24;
+    let side = normal.any_orthonormal_vector();
+    let across = normal.cross(side);
+    for _ in 0..count {
+        let (s, c) = (drops.unit() * std::f32::consts::TAU).sin_cos();
+        let outward = (side * c + across * s) * (38.0 + 92.0 * drops.unit());
+        let velocity = slide + (outward + normal * (36.0 + 103.0 * drops.unit())) * scatter * strength;
+        let size = radius * (0.55 + 0.85 * drops.unit());
+        let bead = Drop::thrown(at + normal * 0.25, velocity, size, kind, 0.0, pouring.actor.parent.to_bits());
+        drops.throw(Drop { life: 0.3, ..bead }, pouring.cap);
+    }
+    count
+}
+
+fn aimed(from: Vec3, velocity: Vec3, gravity: Vec3, hit: &impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>) -> (Vec<Vec3>, Option<Vec3>) {
     let mut points = vec![from];
     for step in 1..=AIMED_POINTS {
         let time = AIMED_SECONDS * step as f32 / AIMED_POINTS as f32;
         let next = from + velocity * time + gravity * (0.5 * time * time);
         let last = points[points.len() - 1];
-        if let Some((at, _)) = hit(last, next) {
+        if let Some((at, normal)) = hit(last, next) {
             points.push(at);
-            break;
+            return (points, Some(normal));
         }
         points.push(next);
     }
-    points
+    (points, None)
 }
 
 fn script_drops(actor: &DrawnActor, origin: Vec3, seconds: f32, sources: &FxHashMap<u64, Source>, beads: &mut Vec<[u32; DROP_WORDS]>) {
@@ -653,6 +754,50 @@ mod tests {
     const DROPS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_drops.wesl"));
 
     #[test]
+    fn impact_beads_follow_the_surface_and_leave_the_deposit_to_the_script() {
+        let actor = DrawnActor::default();
+        let pour = Pour { from: Vector::ZERO, velocity: [Vector::ZERO; 2], acceleration: Vector::ZERO, rate: 1.0, flowing: true };
+        let liquid = Liquid { kind: FluidType::Urine, role: LiquidRole::Stream, burning: false, pour: Some(pour) };
+        let mut pouring = Pouring { actor: &actor, liquid, pour, origin: Vec3::ZERO, seconds: 0.1, cap: 8 };
+        let (mut drops, mut owed) = (Drops::default(), 0.0);
+        let incoming = Vec3::new(-360.0, -90.0, 0.0);
+        assert_eq!(impact_spray(&mut drops, &mut owed, &pouring, Vec3::ZERO, Vec3::X, incoming), 4);
+        assert!(drops.list.iter().all(|d| d.velocity.x > 0.0 && d.volume == 0.0 && d.at.x > 0.0));
+        assert_eq!(impact_spray(&mut drops, &mut owed, &pouring, Vec3::ZERO, Vec3::X, incoming), 0);
+        drops.list.clear();
+        pouring.liquid.burning = true;
+        assert_eq!(impact_spray(&mut drops, &mut owed, &pouring, Vec3::ZERO, Vec3::X, incoming), 0);
+        pouring.liquid.burning = false;
+        for hz in [30, 165] {
+            pouring.cap = 256;
+            pouring.seconds = 1.0 / hz as f32;
+            owed = 0.0;
+            drops.list.clear();
+            for _ in 0..hz {
+                impact_spray(&mut drops, &mut owed, &pouring, Vec3::ZERO, Vec3::X, incoming);
+            }
+            assert!((63..=64).contains(&drops.list.len()));
+        }
+    }
+
+    #[test]
+    fn contact_alignment_respects_the_first_solid_and_a_release_only_drains() {
+        let contact = FluidHit { feeder: ObjectId::from_index(1), kind: FluidType::Urine, at: Vector::new(1.0, 0.0, 0.0), normal: Vector::new(0.0, 0.0, 1.0), seconds: 0.1, quantity: 1.0 };
+        let mut path = [Vec3::Y * 40.0, Vec3::ZERO];
+        assert!(!align_contact(&mut path, &contact, Vec3::ZERO, &|_, _| Some((Vec3::Y * 5.0, Vec3::Y))));
+        assert!(align_contact(&mut path, &contact, Vec3::ZERO, &|_, _| Some((Vec3::X, Vec3::Y))));
+        let mut rings = stream_arc(&path);
+        time_arc(&mut rings, 200.0, 0.0);
+        let stream = StreamDraw { kind: contact.kind, burn_reach: None, light: Vec3::ONE, retch: 0.0, speed: 200.0, fall: 0.0 };
+        let mut source = Source { tail: Some((stream, rings)), poured: 0.0, ..Default::default() };
+        let mut mesh = AirMesh::default();
+        drain_tail(&mut source, 0.1, contact.kind, &mut mesh);
+        assert!(mesh.centers[0][1] <= 21.0 && mesh.centers.last().unwrap()[1] < 0.01);
+        drain_tail(&mut source, 0.3, contact.kind, &mut mesh);
+        assert!(source.tail.is_none());
+    }
+
+    #[test]
     fn the_shader_knows_the_shapes() {
         for (shape, name) in [(Shape::Ribbon, "SHAPE_RIBBON"), (Shape::Fall, "SHAPE_FALL"), (Shape::Tube, "SHAPE_TUBE"), (Shape::Sheet, "SHAPE_SHEET"), (Shape::Bloom, "SHAPE_BLOOM"), (Shape::Segment, "SHAPE_SEGMENT")] {
             assert_eq!(shader_const(LOOK, name), f64::from(shape as u8), "{name}");
@@ -716,7 +861,8 @@ mod tests {
     #[test]
     fn a_pour_with_no_strip_follows_its_aim_and_stops_at_the_level() {
         let floor = |from: Vec3, to: Vec3| (from.y > 0.0 && to.y <= 0.0).then(|| (from.lerp(to, from.y / (from.y - to.y)), Vec3::Y));
-        let points = aimed(Vec3::new(0.0, 10.0, 0.0), Vec3::new(100.0, 0.0, 0.0), Vec3::NEG_Y * 950.0, &floor);
+        let (points, normal) = aimed(Vec3::new(0.0, 10.0, 0.0), Vec3::new(100.0, 0.0, 0.0), Vec3::NEG_Y * 950.0, &floor);
+        assert!(normal.is_some());
         assert!(points.len() > 2 && points.len() <= AIMED_POINTS + 1);
         let last = points[points.len() - 1];
         assert!(last.y.abs() < 1e-4 && last.x > 0.0, "{last}");

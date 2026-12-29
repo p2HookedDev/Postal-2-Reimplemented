@@ -31,6 +31,8 @@ pub struct SeveredLimb {
     pub actor: ObjectId,
     pub at: Vector,
     pub velocity: Vector,
+    pub launch: Option<(Vector, Rotator)>,
+    pub impacted: bool,
 }
 
 #[derive(Default)]
@@ -47,6 +49,8 @@ struct Limb {
     before: Vector,
     at: Vector,
     splat_tick: u64,
+    launch: (u64, Vector, Rotator),
+    impact_tick: Option<u64>,
     told_asleep: u8,
     bumping: Vec<ObjectId>,
     marked: bool,
@@ -69,8 +73,19 @@ impl Limbs {
 impl<L: LoaderRef> Vm<L> {
     pub fn severed_limbs(&self) -> impl Iterator<Item = SeveredLimb> + '_ {
         let limb = self.script.lookups.class_names.limb;
-        self.karma.limbs.live.keys().copied().filter(move |&actor| !self.store.is_deleted(actor) && self.store.is_a(actor, limb)).map(move |actor| {
-            SeveredLimb { actor, at: self.store.vector(actor, classes::Actor::Location), velocity: self.store.vector(actor, classes::Actor::Velocity) }
+        let tick = self.karma.limbs.tick;
+        self.karma.limbs.live.iter().filter_map(move |(&actor, body)| {
+            if self.store.is_deleted(actor) || !self.store.is_a(actor, limb) {
+                return None;
+            }
+            let (born, location, rotation) = body.launch;
+            Some(SeveredLimb {
+                actor,
+                at: self.store.vector(actor, classes::Actor::Location),
+                velocity: self.store.vector(actor, classes::Actor::Velocity),
+                launch: (born == tick).then_some((location, rotation)),
+                impacted: body.impact_tick == Some(tick),
+            })
         })
     }
 
@@ -191,6 +206,9 @@ impl<L: LoaderRef> Vm<L> {
             let normal = if asleep || jolt_speed <= 0.0 { Vector::new(0.0, 0.0, 1.0) } else { jolt.map(|c| c / jolt_speed) };
             let tick = self.karma.limbs.tick;
             let splat = self.karma.limbs.live.get_mut(&actor).is_some_and(|limb| {
+                if !asleep && jolt_speed > HARD_HIT {
+                    limb.impact_tick = Some(tick);
+                }
                 let splat = !asleep && jolt_speed > HARD_HIT && tick - limb.splat_tick > SPLAT_TICKS;
                 if splat {
                     limb.splat_tick = tick;
@@ -315,9 +333,10 @@ impl<L: LoaderRef> Vm<L> {
         let id = world.add_body(&body);
         self.count(Work::LimbMade);
         self.karma.actors.insert(id, actor);
+        let launch = (self.karma.limbs.tick, location, placement.rotation);
         self.karma.limbs.live.insert(
             actor,
-            Limb { id, mesh, wrote: [0.0; 3].into(), before: [0.0; 3].into(), at: location, splat_tick: 0, told_asleep: 0, bumping: Vec::new(), marked: false },
+            Limb { id, mesh, wrote: [0.0; 3].into(), before: [0.0; 3].into(), at: location, splat_tick: 0, launch, impact_tick: None, told_asleep: 0, bumping: Vec::new(), marked: false },
         );
         self.take_limb_motion(actor);
         if let Some(size) = bolton_size {

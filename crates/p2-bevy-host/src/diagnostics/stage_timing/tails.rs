@@ -127,14 +127,29 @@ pub(super) fn install(app: &mut App) {
         }
         let vm = main.get_resource::<FrameTimes>().map_or(0, |t| t.vm_reports);
         let ticks = vm.wrapping_sub(prev.vm);
-        let report = main.get_resource::<Play>().and_then(Play::world).and_then(crate::play::PlayWorld::report_timing);
+        let world = main.get_resource::<Play>().and_then(Play::world);
+        let report = world.and_then(crate::play::PlayWorld::report_timing);
+        let pacing = Pacing::at(start, report, ticks, prev.pacing);
+        if ticks > 0 && world.and_then(crate::play::PlayWorld::weapon_shot).is_some() && p2_host::trace_sink::is_collecting() {
+            use p2_host::trace_sink::counter;
+            counter("shot frame", f64::from(id));
+            if let Some(age) = pacing.age {
+                counter("shot VM ready to extract ms", age);
+            }
+            if let Some(input) = pacing.input {
+                counter("shot input batch to extract ms", input);
+            }
+            if let Some(job) = pacing.job {
+                counter("shot VM job ms", job);
+            }
+        }
         pending.ready = false;
         pending.sample = Sample {
             main: id,
             render: prev.render.wrapping_add(1),
             vm,
             ticks,
-            pacing: Pacing::at(start, report, ticks, prev.pacing),
+            pacing,
             wait,
             extract: elapsed,
             writes: main.get_resource::<AssetWrites>().map(|writes| writes.0),

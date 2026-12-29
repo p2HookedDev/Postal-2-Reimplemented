@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use p2_script::Callee;
-use crate::{ClassId, Error, ObjectId, LoaderRef, Value, Vm};
+use crate::{ClassId, Error, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::compile::SiteArgs;
 use super::{Caller, Frame, Function, Place, SITE_FUNCTION_MASK, Target, linked, set_link, site_key};
 
@@ -18,6 +18,9 @@ impl<L: LoaderRef> Vm<L> {
             let text = &*self.script.lookups.stub_calls.entry(key).or_insert_with(|| {
                 format!("call on stub: {}.{}", self.store.name(key.0), self.loader.package(key.1).package.name(name))
             });
+            if !self.diagnostics.missing_natives.contains_key(text) {
+                self.diagnostics.log.push(text.to_owned());
+            }
             self.diagnostics.missing_native(text);
             return true;
         }
@@ -53,7 +56,7 @@ impl<L: LoaderRef> Vm<L> {
                     (*value, out) = (arg, out.or(place));
                 }
             }
-            let value = crate::operators::operate(op, &mut values[..count]).unwrap_or(Value::Int(0));
+            let value = self.operate(op, &mut values[..count]).unwrap_or(Value::Int(0));
             if let Some(place) = out {
                 self.write_place(frame, &place, std::mem::replace(&mut values[0], Value::Map));
             }
@@ -129,6 +132,34 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    pub(super) fn delegate_target(
+        &mut self,
+        frame: &mut Frame,
+        context: Option<ObjectId>,
+        property: i32,
+        name: usize,
+    ) -> Result<(ObjectId, Arc<Function>), Error> {
+        let owner = context.ok_or_else(|| Error::Unsupported("delegate without an object".to_owned()))?;
+        let Target::Place(place) = self.place(frame, &p2_script::Expr::InstanceVariable(property), context)? else {
+            return Err(Error::Unsupported("invalid delegate property".to_owned()));
+        };
+        let Value::Delegate { object, function } = self.read_place(frame, &place) else {
+            return Err(Error::Unsupported("expected a delegate".to_owned()));
+        };
+        let (receiver, name) = match object {
+            Some(target) if !self.store.is_deleted(target) => (target, function),
+            _ => {
+                if object.is_some() {
+                    self.write_place(frame, &place, Value::Delegate { object: None, function: NameId::NONE });
+                }
+                (owner, self.package_name(frame.function.package, name))
+            }
+        };
+        let function = self.find_object_function_id(receiver, name)?
+            .ok_or_else(|| Error::Unsupported(format!("no delegate function {}", self.store.name(name))))?;
+        Ok((receiver, function))
+    }
+
     pub(super) fn call_target(
         &mut self,
         frame: &Frame,
@@ -182,7 +213,7 @@ impl<L: LoaderRef> Vm<L> {
                 set_link(frame, link, u64::from(function.index));
                 Ok(function)
             }
-            Callee::Delegate { .. } => Err(Error::Unsupported("delegate call".to_owned())),
+            Callee::Delegate { .. } => Err(Error::Unsupported("delegate as iterator".to_owned())),
         }
     }
 

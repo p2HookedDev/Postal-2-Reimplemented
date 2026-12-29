@@ -87,6 +87,7 @@ pub(in crate::play) struct RenderFrame {
     pub(in crate::play) render_mode: Option<p2_unreal::RenderMode>,
     pub(in crate::play) screen: Option<p2_unreal::ScreenEffects>,
     pub(in crate::play) movies: Vec<(String, ObjectId, p2_unreal::MovieState)>,
+    pub(in crate::play) shot: Option<(ObjectId, f32)>,
     pub(in crate::play) person_hits: Vec<p2_unreal::PersonHit>,
     pub(in crate::play) heads_lost: Vec<p2_unreal::HeadLoss>,
     pub(in crate::play) severed_limbs: Vec<p2_unreal::SeveredLimb>,
@@ -237,8 +238,9 @@ impl SceneFrame {
 
 impl RenderFrame {
     fn recycle(&mut self) {
-        let Self { fov, show_flags: _, render_mode: _, screen, movies, person_hits, heads_lost, severed_limbs, fluid_hits, projections, projector_actors } = self;
+        let Self { fov, show_flags: _, render_mode: _, screen, movies, shot, person_hits, heads_lost, severed_limbs, fluid_hits, projections, projector_actors } = self;
         movies.clear();
+        *shot = None;
         person_hits.clear();
         heads_lost.clear();
         severed_limbs.clear();
@@ -248,7 +250,7 @@ impl RenderFrame {
     }
 
     fn carry_from(&mut self, old: &mut Self) {
-        let Self { fov: _, show_flags: _, render_mode: _, screen: _, movies: _, person_hits: _, heads_lost: _, severed_limbs: _, fluid_hits: _, projections, projector_actors } = old;
+        let Self { fov: _, show_flags: _, render_mode: _, screen: _, movies: _, shot: _, person_hits: _, heads_lost: _, severed_limbs: _, fluid_hits: _, projections, projector_actors } = old;
         self.projections.splice(0..0, projections.drain(..));
         self.projector_actors = self.projector_actors.take().or_else(|| projector_actors.take());
     }

@@ -328,8 +328,11 @@ fn shine_gain(pool: Pool, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         return vec3(0.0);
     }
     let even = vec3(1.0) + (pool.tint - vec3(1.0)) * pool.wet;
-    let room = glint_room(reflect(-to_eye(position), normal), pow(max(pool.roughness, POOL_LEAST_ROUGHNESS), 4.0)) * (POOL_ROOM * pool.wet * (1.0 - pool_blood(pool)));
-    return even * (1.0 + room) - vec3(1.0);
+    let blood = pool_blood(pool);
+    let fresh = blood * (1.0 - smoothstep(0.06, 0.23, pool.roughness)) * pool.wet;
+    let room = glint_room(reflect(-to_eye(position), normal), pow(max(pool.roughness, POOL_LEAST_ROUGHNESS), 4.0)) * POOL_ROOM;
+    let highlight = room * (pool.wet * (1.0 - blood) + 2.5 * fresh);
+    return mix(even, vec3(1.0), 0.84 * fresh) * (1.0 + highlight + 0.55 * fresh) - vec3(1.0);
 }
 
 fn pool_shine(lit: Lit, gain: vec3<f32>, sheen: vec3<f32>) -> vec3<f32> {

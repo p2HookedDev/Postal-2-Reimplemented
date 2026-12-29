@@ -13,6 +13,7 @@ pub const CPF_TRAVEL: u32 = 0x0001_0000;
 pub const CPF_GLOBAL_CONFIG: u32 = 0x0004_0000;
 pub const CPF_COMMENT_STRING: u32 = 0x0200_0000;
 
+pub const FUNC_ITERATOR: u32 = 0x04;
 pub const FUNC_LATENT: u32 = 0x08;
 pub const FUNC_PRE_OPERATOR: u32 = 0x10;
 pub const FUNC_SINGULAR: u32 = 0x20;

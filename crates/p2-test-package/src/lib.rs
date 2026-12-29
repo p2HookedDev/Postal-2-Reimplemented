@@ -92,7 +92,7 @@ pub enum DefaultValue {
 
 enum Kind {
     Class { flags: u32, config: i32 },
-    Function { flags: u32 },
+    Function { flags: u32, native: u16 },
     State,
     Struct,
     Property { flags: u32, reference: Option<i32>, dim: i32 },
@@ -171,6 +171,11 @@ impl PackageBuilder {
 
     pub fn int_property(&mut self, owner: i32, name: &str, flags: u32) -> i32 {
         self.property(owner, name, PropertyType::Int, flags)
+    }
+
+    pub fn delegate_property(&mut self, owner: i32, name: &str, signature: i32) -> i32 {
+        let class = self.core_class(property_class_name(None));
+        self.declare(class, 0, owner, name, Kind::Property { flags: 0, reference: Some(signature), dim: 1 })
     }
 
     pub fn property(&mut self, owner: i32, name: &str, ty: PropertyType, flags: u32) -> i32 {
@@ -260,8 +265,17 @@ impl PackageBuilder {
     }
 
     pub fn function(&mut self, owner: i32, name: &str, flags: u32) -> i32 {
+        self.override_function(owner, name, flags, NONE)
+    }
+
+    pub fn override_function(&mut self, owner: i32, name: &str, flags: u32, parent: i32) -> i32 {
         let class = self.core_class("Function");
-        self.declare(class, 0, owner, name, Kind::Function { flags })
+        self.declare(class, parent, owner, name, Kind::Function { flags, native: 0 })
+    }
+
+    pub fn native_function(&mut self, owner: i32, name: &str, index: u16) -> i32 {
+        let class = self.core_class("Function");
+        self.declare(class, NONE, owner, name, Kind::Function { flags: p2_script::flags::FUNC_NATIVE, native: index })
     }
 
     pub fn state(&mut self, owner: i32, name: &str) -> i32 {
@@ -396,9 +410,10 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
             }
         }
         Kind::Object => {}
-        Kind::Function { flags } => {
+        Kind::Function { flags, native } => {
             write_struct(export, out);
-            out.extend([0; 3]);
+            out.extend(native.to_le_bytes());
+            out.push(0);
             out.extend(flags.to_le_bytes());
         }
         Kind::State => {

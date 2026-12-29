@@ -238,6 +238,7 @@ impl LoaderRef for &Loader {
 pub struct Diagnostics {
     pub log: Vec<String>,
     pub missing_natives: std::collections::BTreeMap<String, usize>,
+    reported_native_gaps: FxHashSet<(PackageId, usize)>,
     pub retail_gaps: Option<RetailGaps>,
     pub tick_profile: Option<FxHashMap<String, std::time::Duration>>,
     pub count_work: bool,

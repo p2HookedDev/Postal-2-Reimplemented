@@ -19,7 +19,7 @@ const LONGEST_STEP: f32 = 0.1;
 const KICK: f32 = 4.5;
 const MAX_ANGLE: f32 = 0.2;
 const FULL_MOMENTUM: f32 = 50_000.0;
-const LIGHTEST: f32 = 0.3;
+const LIGHTEST: f32 = 0.48;
 const CHAIN: usize = 4;
 const FALLOFF: f32 = 0.5;
 const REACH: f32 = 48.0;
@@ -93,6 +93,7 @@ struct Flinch {
 #[derive(Resource, Default)]
 pub(super) struct Flinches {
     layer: Layer<Flinch>,
+    grouped: Vec<PersonHit>,
     strength: f32,
 }
 
@@ -101,6 +102,21 @@ impl Flinches {
         let Some(person) = self.layer.people.get(&actor) else { return false };
         turn_bones(bones, &person.bones, self.strength);
         true
+    }
+}
+
+fn group_hits(hits: &[PersonHit], grouped: &mut Vec<PersonHit>) {
+    grouped.clear();
+    for hit in hits.iter().filter(|hit| hit.damage > 0.0) {
+        if let Some(kept) = grouped.iter_mut().find(|kept| kept.person == hit.person) {
+            kept.damage += hit.damage;
+            kept.at = kept.at.lerp(hit.at, hit.damage / kept.damage);
+            kept.momentum += hit.momentum;
+            kept.alive &= hit.alive;
+            kept.headshot |= hit.headshot;
+        } else {
+            grouped.push(*hit);
+        }
     }
 }
 
@@ -125,7 +141,8 @@ fn flinch(
     }
     let strength = f32::from(settings.modern_level(ModernLevel::HitReactions)) / 10.0;
     flinches.strength = strength;
-    for hit in world.person_hits().iter().filter(|hit| hit.alive) {
+    group_hits(world.person_hits(), &mut flinches.grouped);
+    for hit in flinches.grouped.iter().filter(|hit| hit.alive) {
         let Some(item) = animated.0.iter().find(|item| item.actor == Some(hit.person)) else { continue };
         let Some(base) = base_pose(poses, hit.person) else { continue };
         let mut standing = base.clone();
@@ -161,6 +178,22 @@ fn flinch(
     });
 }
 
+fn visible(matrix: &Mat4) -> bool {
+    [matrix.x_axis, matrix.y_axis, matrix.z_axis].iter().all(|axis| axis.truncate().length_squared() >= super::CUT_SCALE * super::CUT_SCALE)
+}
+
+fn visible_parent(mut bone: usize, parents: &[usize], pose: &[Mat4]) -> Option<usize> {
+    for _ in 0..parents.len() {
+        let matrix = pose.get(bone)?;
+        if visible(matrix) {
+            return Some(bone);
+        }
+        bone = *parents.get(bone)?;
+        if bone == 0 { break; }
+    }
+    None
+}
+
 fn kicks(world: &PlayWorld, item: &AnimatedMesh, bones: &[Mat4], hit: &PersonHit, strength: f32) -> Vec<(usize, Vec3, f32)> {
     let Some(place) = mesh_place(world, item, hit.person) else { return Vec::new() };
     let (at, momentum) = (Vec3::from(<[f32; 3]>::from(hit.at)), Vec3::from(<[f32; 3]>::from(hit.momentum)));
@@ -168,7 +201,10 @@ fn kicks(world: &PlayWorld, item: &AnimatedMesh, bones: &[Mat4], hit: &PersonHit
     let pivot = |bone: usize| bones.get(bone).map(|matrix| place.transform_point3(matrix.w_axis.truncate()));
     let nearest = (1..bones.len()).filter_map(|bone| Some((bone, pivot(bone)?.distance(at)))).min_by(|a, b| a.1.total_cmp(&b.1));
     let Some((bone, _)) = nearest.filter(|&(_, distance)| distance <= REACH) else { return Vec::new() };
-    let speed = KICK * strength * (momentum.length() / FULL_MOMENTUM).clamp(LIGHTEST, 1.0);
+    let struck = bone;
+    let Some(bone) = visible_parent(struck, &item.parents, bones) else { return Vec::new() };
+    let impulse = (momentum.length() / FULL_MOMENTUM).sqrt().clamp(LIGHTEST, 1.0);
+    let speed = KICK * strength * if struck == bone { impulse } else { 1.6 };
     let feet: Vec<usize> = SIDES.iter().filter_map(|[.., foot]| item.bone_names.iter().position(|name| name.ends_with(foot))).collect();
     bone_chain(&item.parents, &feet, bone)
         .into_iter()
@@ -204,6 +240,9 @@ fn mesh_axis(place: Mat4, axis: Vec3) -> Vec3 {
 
 fn turn_bones(bones: &mut [Mat4], turned: &[Bone], strength: f32) {
     for bone in turned {
+        if !bones.get(bone.index).is_some_and(visible) {
+            continue;
+        }
         let Some(pivot) = posed_origin(bones, bone.index) else { continue };
         turn_about(bones, &bone.tree, pivot, Quat::from_scaled_axis(bone.spring.shown(strength * bone.share)));
     }
@@ -217,6 +256,29 @@ mod tests {
         for _ in 0..(seconds * 60.0).round() as u32 {
             spring.step(1.0 / 60.0, strength);
         }
+    }
+
+    #[test]
+    fn pellets_group_by_victim_in_one_tick_and_stop_on_death() {
+        use p2_math::Vector;
+        let hit = PersonHit { person: ObjectId::from_index(1), at: Vector::ZERO, momentum: Vector::new(1.0, 0.0, 0.0), damage: 2.0, alive: true, headshot: false };
+        let other = PersonHit { person: ObjectId::from_index(2), ..hit };
+        let mut batch = Vec::new();
+        group_hits(&[hit, other, PersonHit { at: Vector::new(4.0, 0.0, 0.0), damage: 6.0, ..hit }], &mut batch);
+        assert_eq!(batch.len(), 2);
+        assert_eq!((batch[0].at.x, batch[0].momentum.x), (3.0, 2.0));
+        group_hits(&[hit, PersonHit { alive: false, ..hit }], &mut batch);
+        assert!(!batch[0].alive);
+        group_hits(&[], &mut batch);
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn a_cut_branch_transfers_the_kick_to_the_remaining_joint() {
+        let gone = Mat4::from_scale(Vec3::splat(0.001));
+        let pose = [Mat4::IDENTITY, Mat4::IDENTITY, gone, gone];
+        assert_eq!(visible_parent(3, &[0, 0, 1, 2], &pose), Some(1));
+        assert_eq!(visible_parent(3, &[0, 0, 3, 2], &pose), None);
     }
 
     #[test]

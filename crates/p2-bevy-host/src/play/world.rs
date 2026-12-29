@@ -270,7 +270,7 @@ impl PlayWorld {
         self.sim = Slot::Here(sim);
     }
 
-    pub(super) fn present(&mut self) -> bool {
+    pub(super) fn present(&mut self, gore: u8) -> bool {
         self.changed.clear();
         let Some(mut frame) = self.ready.take() else { return false };
         self.shown.tick(&self.frame, &frame, &self.actors, &mut self.changed);
@@ -288,6 +288,15 @@ impl PlayWorld {
                 self.attached.remove(&actor);
             }
             self.actors.insert(actor, now);
+        }
+        if gore > 0 {
+            for limb in &frame.render.severed_limbs {
+                if let Some(now) = self.actors.get(&limb.actor)
+                    && self.shown.places.limb_transition(limb, now)
+                {
+                    self.changed.insert(limb.actor);
+                }
+            }
         }
         for (actor, words) in frame.native_changes.drain(..) {
             self.changed.insert(actor);

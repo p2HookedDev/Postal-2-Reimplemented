@@ -433,6 +433,14 @@ impl<L: LoaderRef> Code<L> {
             Expr::RotationConst(v) => constant(Value::Rotator(Rotator::new(v[0], v[1], v[2]))),
             Expr::NoObject => constant(Value::Object(None)),
             Expr::SelfObject => expr_fn(|_, _, frame, _| Ok(Value::Object(frame.this))),
+            Expr::DelegateProperty(name) => {
+                let name = *name;
+                expr_fn(move |_, vm, frame, context| {
+                    let function = vm.package_name(frame.function.package, name);
+                    let object = context.filter(|_| function != crate::NameId::NONE);
+                    Ok(Value::Delegate { object, function })
+                })
+            }
             Expr::BoolVariable(inner) | Expr::Skip { value: inner, .. } | Expr::EatString(inner) => return self.expr(inner),
             Expr::StructMember { member, value } if !is_place(value) => {
                 let (member, value) = (*member, self.expr(value));
@@ -497,14 +505,15 @@ impl<L: LoaderRef> Code<L> {
                     })
                 })
             }
-            Expr::New { outer, name, class, .. } => {
+            Expr::New { outer, name, flags, class } => {
                 let given = |code: &mut Self, expr: &Expr| (!matches!(expr, Expr::Nothing)).then(|| code.expr(expr));
-                let (outer, name, class) = (given(self, outer), given(self, name), self.expr(class));
+                let (outer, name, flags, class) = (given(self, outer), given(self, name), given(self, flags), self.expr(class));
                 expr_fn(move |code, vm, frame, context| {
                     let outer = outer.map(|outer| code.eval(outer, vm, frame, context)).transpose()?;
                     let name = name.map(|name| code.eval(name, vm, frame, context)).transpose()?;
+                    let flags = flags.map(|flags| code.eval(flags, vm, frame, context)).transpose()?.as_ref().map_or(0, int);
                     let class = code.eval(class, vm, frame, context)?;
-                    vm.new_from(outer, name, class)
+                    vm.new_from(outer, name, flags, class)
                 })
             }
             Expr::StructCmpEq { left, right, .. } | Expr::StructCmpNe { left, right, .. } => {
@@ -621,6 +630,13 @@ impl<L: LoaderRef> Code<L> {
             })
             .collect();
         let site = Site { callee, link, args, skip, resolved: OnceLock::new(), ways: Ways::new() };
+        if let Callee::Delegate { property, name } = callee {
+            return expr_fn(move |code, vm, frame, context| {
+                let (receiver, function) = vm.delegate_target(frame, context, property, name)?;
+                let class = vm.context_class(Some(receiver))?.unwrap_or(frame.class);
+                code.invoke(&site, &function, vm, frame, Some(receiver), class)
+            });
+        }
         expr_fn(move |code, vm, frame, context| code.run_call(&site, vm, frame, context))
     }
 
@@ -801,6 +817,46 @@ mod tests {
         let inner = code.expr(&Expr::BoolVariable(Box::new(Expr::IntOne)));
         assert_eq!(inner, 0);
         assert_eq!(code.exprs.len(), 1);
+    }
+
+    #[test]
+    fn delegate_bytecode_binds_rebinds_and_clears_a_deleted_listener() {
+        use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
+        let mut package = PackageBuilder::new("Fixture");
+        let class = package.class("Thing", None);
+        package.property(class, "bDeleteMe", PropertyType::Bool, 0);
+        let fallback = package.function(class, "OnPick", 0);
+        package.script(fallback, Script::new().token(Token::Return).token(Token::IntZero));
+        let callback = package.function(class, "Pick", 0);
+        let value = package.int_property(class, "Number", 0);
+        package.script(callback, Script::new().token(Token::Return).token(Token::InstanceVariable).object(value));
+        let delegate = package.delegate_property(class, "Listener", fallback);
+        let invoke = package.function(class, "Invoke", 0);
+        let name = package.name("OnPick") as i32;
+        package.script(invoke, Script::new().token(Token::Return).token(Token::DelegateFunction).object(delegate).object(name).token(Token::EndFunctionParms));
+        let bind = package.function(class, "Bind", 0);
+        let pick = package.name("Pick") as i32;
+        package.script(bind, Script::new().token(Token::LetDelegate).token(Token::InstanceVariable).object(delegate).token(Token::DelegateProperty).object(pick));
+        let dir = package.write_to_temp("delegate-dispatch").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class("Fixture", "Thing").unwrap();
+        let owner = vm.new_object(class, None);
+        let listener = vm.new_object(class, None);
+        let bind = vm.find_function(class, "Bind").unwrap().unwrap();
+        let invoke = vm.find_function(class, "Invoke").unwrap().unwrap();
+        assert!(vm.store.set(owner, "Number", Value::Int(7)));
+        assert!(vm.store.set(listener, "Number", Value::Int(42)));
+        assert_eq!(vm.call(&invoke, Some(owner), class, []).unwrap(), Some(Value::Int(0)));
+        vm.call(&bind, Some(owner), class, []).unwrap();
+        assert_eq!(vm.call(&invoke, Some(owner), class, []).unwrap(), Some(Value::Int(7)));
+        let function = vm.intern("Pick");
+        assert!(vm.store.set(owner, "Listener", Value::Delegate { object: Some(listener), function }));
+        assert_eq!(vm.call(&invoke, Some(owner), class, []).unwrap(), Some(Value::Int(42)));
+        assert!(vm.store.set(listener, "bDeleteMe", Value::Bool(true)));
+        assert_eq!(vm.call(&invoke, Some(owner), class, []).unwrap(), Some(Value::Int(0)));
+        assert_eq!(vm.store.get(owner, "Listener"), Some(Value::Delegate { object: None, function: crate::NameId::NONE }));
     }
 
     #[test]

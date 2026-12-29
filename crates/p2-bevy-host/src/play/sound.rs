@@ -651,6 +651,13 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
             }
             None => commands.spawn((player, settings, channel, BaseVolume(played.volume * gain))).id(),
         };
+        if let Some((weapon, _)) = world.weapon_shot()
+            && played.actor == Some(weapon)
+            && p2_host::trace_sink::is_collecting()
+            && let Some(timing) = world.report_timing()
+        {
+            p2_host::trace_sink::counter("shot VM ready to weapon audio command ms", timing.finished.elapsed().as_secs_f64() * 1000.0);
+        }
         if played.allow_pause {
             commands.entity(entity).insert(Pausable);
         }

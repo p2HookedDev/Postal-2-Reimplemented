@@ -25,7 +25,7 @@ impl<L: LoaderRef> Vm<L> {
         match iterated {
             Ok(items) => Ok(items),
             Err(Error::UnknownNative(name)) => {
-                self.diagnostics.missing_native(&name);
+                self.report_missing_native(function, &name);
                 Ok(Vec::new())
             }
             Err(e) => Err(e),

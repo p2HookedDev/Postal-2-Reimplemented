@@ -199,8 +199,11 @@ impl Prints {
         let mut smearers: FxHashMap<u64, ((bool, bool, f32), u64, f32)> = FxHashMap::default();
         for &(mover, _, _, speed) in &moved {
             let trunk = matches!(mover.part, MoverPart::Pelvis | MoverPart::Torso);
-            let carries = (trunk || mover.part == MoverPart::Limb) && self.loads.contains_key(&mover.key);
-            if carries && let Some(z) = touching(mover) {
+            let carries = (trunk || matches!(mover.part, MoverPart::Limb | MoverPart::Detached)) && self.loads.contains_key(&mover.key);
+            if carries
+                && let Some(z) = touching(mover)
+                && (mover.part != MoverPart::Detached || mover.at.z - z <= mover.radius + 1.0)
+            {
                 let rank = (trunk, speed > 0.0, mover.radius);
                 let best = smearers.entry(mover.body).or_insert((rank, mover.key, z));
                 if rank > best.0 {
@@ -227,8 +230,17 @@ impl Prints {
                         }
                     }
                 }
-                MoverPart::Pelvis | MoverPart::Torso | MoverPart::Limb => {
+                MoverPart::Pelvis | MoverPart::Torso | MoverPart::Limb | MoverPart::Detached => {
                     let touching = smearers.get(&mover.body).filter(|&&(_, key, _)| key == mover.key).map(|&(.., z)| z);
+                    if mover.part == MoverPart::Detached && part.trail.is_none()
+                        && let Some(z) = touching
+                        && let Some(previous) = last_parts.get(&mover.key)
+                    {
+                        let drop = previous.at.z - mover.at.z;
+                        if drop > 90.0 * seconds && (previous.at - mover.at).size() < MOST_MOVE {
+                            marks.extend(self.touchdown(mover, z, step));
+                        }
+                    }
                     marks.extend(self.smear(mover, &mut part, touching, speed > 0.0));
                 }
                 MoverPart::Head => {}
@@ -245,6 +257,16 @@ impl Prints {
         self.print(pelvis.key, Vector::new(spot.x, spot.y, z), way, side)
     }
 
+    fn touchdown(&mut self, mover: &LiquidMover, z: f32, step: [f32; 2]) -> Option<Mark> {
+        let width = mover.radius * 2.4;
+        let size = [width, width + step[0].hypot(step[1]).min(width * 0.65)];
+        let area = size[0] * size[1];
+        let volume = self.take_share(mover.key, 0.38, area)?;
+        let wet = wetness(volume, area);
+        let tag = PRINT_TAG | PRINT_SMEAR | wet << WET_SHIFT | wet << END_WET_SHIFT;
+        Some(Mark { at: Vector::new(mover.at.x, mover.at.y, z), way: unit(step).unwrap_or([1.0, 0.0]), size, tag, volume })
+    }
+
     fn smear(&mut self, mover: &LiquidMover, part: &mut Part, touching: Option<f32>, moved: bool) -> Option<Mark> {
         let Some(z) = touching else {
             part.trail = None;
@@ -257,12 +279,19 @@ impl Prints {
         };
         let run = [here.x - mark.x, here.y - mark.y];
         let length = run[0].hypot(run[1]);
-        if !moved || length < spacing(self.made) {
+        let detached = mover.part == MoverPart::Detached;
+        if detached && ((mark.z - z).abs() > mover.radius || length > mover.radius * 6.0) {
+            part.trail = Some((here, None));
+            return None;
+        }
+        let interval = if detached { mover.radius * 1.5 } else { spacing(self.made) };
+        if !moved || length < interval {
             return None;
         }
         part.trail = Some((here, None));
-        let width = 2.0 * mover.radius;
-        let volume = self.take_share(mover.key, SMEAR_SHARE, width * length)?;
+        let width = if detached { 1.4 } else { 2.0 } * mover.radius;
+        let share = if detached { SMEAR_SHARE * 1.8 } else { SMEAR_SHARE };
+        let volume = self.take_share(mover.key, share, width * length)?;
         let end = wetness(volume, width * length);
         part.trail = Some((here, Some(end)));
         self.made = self.made.wrapping_add(1);
@@ -590,6 +619,34 @@ mod tests {
         assert_eq!(marks.len(), 4, "a low every ten ticks: {marks:?}");
         assert_eq!(marks.iter().map(|mark| mark.tag & PRINT_LEFT != 0).collect::<Vec<_>>(), [false, true, false, true]);
         assert!(marks.windows(2).all(|pair| (pair[1].at.x - pair[0].at.x - 30.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn a_wet_part_leaves_one_compact_contact_mark_before_sliding() {
+        let mut prints = loaded(&[30], 10.0);
+        let piece = |z| LiquidMover { radius: 4.0, ..mover(30, 30, MoverPart::Detached, 0.0, 0.0, z) };
+        assert!(prints.step(&[piece(24.0)], TICK, LEVEL_FLOOR).is_empty());
+        let marks = prints.step(&[piece(3.0)], 2.0 * TICK, LEVEL_FLOOR);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].size[0], marks[0].size[1]);
+        assert_eq!(marks[0].volume + prints.loads[&30].volume, 10.0);
+        assert!(prints.step(&[piece(3.0)], 3.0 * TICK, LEVEL_FLOOR).is_empty());
+    }
+
+    #[test]
+    fn detached_parts_need_wet_contact_and_do_not_bridge_a_step() {
+        let mut wet = loaded(&[30], 4.0);
+        let mut dry = Prints::default();
+        for (i, z) in [0.0, 0.0, 10.0, 10.0].into_iter().enumerate() {
+            let piece = LiquidMover { radius: 4.0, ..mover(30, 30, MoverPart::Detached, 7.0 * i as f32, 0.0, z + 3.0) };
+            let now = TICK * (i + 1) as f32;
+            assert!(dry.step(&[piece], now, |_, _| Some(z)).is_empty());
+            let marks = wet.step(&[piece], now, |_, _| Some(z));
+            assert_eq!(marks.len(), i % 2);
+            if let Some(mark) = marks.first() {
+                assert_eq!(mark.way, [1.0, 0.0]);
+            }
+        }
     }
 
     #[test]

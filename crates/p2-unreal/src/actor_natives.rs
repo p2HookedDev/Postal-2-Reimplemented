@@ -87,6 +87,7 @@ pub struct ActorFx {
     pub plings: Vec<FluidPling>,
     pub fluid_inits: Vec<ObjectId>,
     pub person_hits: Vec<PersonHit>,
+    pub player_flash: Option<ObjectId>,
     pub heads_lost: Vec<HeadLoss>,
     pub fluid_hits: Vec<FluidHit>,
     pub(crate) emitters: crate::emitter::HostEmitters,
@@ -132,6 +133,15 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(emitter, classes::Emitter::AutoDestroy, Value::Bool(true));
         self.store.set(emitter, classes::Emitter::AutoReset, Value::Bool(false));
         self.host.commands.push(HostCommand::Particle(ParticleCommand::Kill(emitter)));
+    }
+
+    pub(crate) fn player_flash_count(&self, weapon: ObjectId) -> Option<u8> {
+        let pawn = self.store.read_or(self.player()?, classes::Controller::Pawn, None)?;
+        if self.store.read_or(pawn, classes::Pawn::Weapon, None) != Some(weapon) || self.store.read_or(weapon, classes::Weapon::bMeleeWeapon, false) {
+            return None;
+        }
+        let ammo = self.store.read_or(weapon, classes::Weapon::AmmoType, None)?;
+        self.store.read_or(ammo, classes::Ammunition::bInstantHit, false).then(|| self.store.read_or(weapon, classes::Weapon::FlashCount, 0))
     }
 
     pub(crate) fn fluid_hit_seen(&mut self, feeder: ObjectId, args: &[Value; 6]) {
@@ -620,6 +630,54 @@ fn screen_to_near_plane(pixel: [f32; 2], size: [f32; 2], fov: f32, rotation: Rot
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_custom_weapons_flash_needs_a_changed_count_and_the_players_instant_hit_ammo() {
+        use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
+        let mut package = PackageBuilder::new("Fixture");
+        let controller = package.class("PlayerController", None);
+        package.property(controller, "Pawn", PropertyType::Object, 0);
+        let pawn = package.class("Pawn", None);
+        package.property(pawn, "Weapon", PropertyType::Object, 0);
+        let ammo = package.class("Ammunition", None);
+        package.property(ammo, "bInstantHit", PropertyType::Bool, 0);
+        let weapon = package.class("Weapon", None);
+        package.property(weapon, "AmmoType", PropertyType::Object, 0);
+        package.property(weapon, "bMeleeWeapon", PropertyType::Bool, 0);
+        let count = package.property(weapon, "FlashCount", PropertyType::Byte, 0);
+        let flash = package.function(weapon, "IncrementFlashCount", 0);
+        let body = Script::new().token(Token::Let).token(Token::InstanceVariable).object(count).token(Token::ByteConst).byte(1);
+        package.script(flash, body.token(Token::Return).token(Token::Nothing));
+        package.class("CustomCarbine", Some(weapon));
+        let dir = package.write_to_temp("weapon-flash").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let [controller, pawn, ammo, weapon, other] = ["PlayerController", "Pawn", "Ammunition", "CustomCarbine", "CustomCarbine"].map(|name| {
+            let class = vm.find_class("Fixture", name).unwrap();
+            vm.new_object(class, None)
+        });
+        vm.set_player(controller).unwrap();
+        vm.store.set(controller, classes::Controller::Pawn, Value::Object(Some(pawn)));
+        vm.store.set(pawn, classes::Pawn::Weapon, Value::Object(Some(weapon)));
+        for gun in [weapon, other] {
+            vm.store.set(gun, classes::Weapon::AmmoType, Value::Object(Some(ammo)));
+        }
+        vm.event(weapon, "IncrementFlashCount", []).unwrap();
+        assert_eq!(vm.actor_fx.player_flash, None);
+        vm.store.set(ammo, classes::Ammunition::bInstantHit, Value::Bool(true));
+        vm.event(other, "IncrementFlashCount", []).unwrap();
+        assert_eq!(vm.actor_fx.player_flash, None);
+        vm.store.set(weapon, classes::Weapon::FlashCount, Value::Byte(0));
+        vm.event(weapon, "IncrementFlashCount", []).unwrap();
+        assert_eq!(vm.actor_fx.player_flash.take(), Some(weapon));
+        vm.event(weapon, "IncrementFlashCount", []).unwrap();
+        assert_eq!(vm.actor_fx.player_flash, None);
+        vm.store.set(weapon, classes::Weapon::FlashCount, Value::Byte(0));
+        vm.store.set(weapon, classes::Weapon::bMeleeWeapon, Value::Bool(true));
+        vm.event(weapon, "IncrementFlashCount", []).unwrap();
+        assert_eq!(vm.actor_fx.player_flash, None);
+    }
 
     #[test]
     fn a_cache_entry_moves_into_our_copies_and_never_changes_the_install() {

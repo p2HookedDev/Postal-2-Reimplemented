@@ -3,6 +3,7 @@ use super::*;
 pub(super) mod canvas;
 pub(super) mod canvas_actors;
 pub(super) mod loading;
+mod weapon_motion;
 use p2_render::hud::canvas::{CanvasFont, CanvasImage, CanvasSource};
 
 const FIRST_READS: [std::time::Duration; 2] = [std::time::Duration::from_millis(1), std::time::Duration::from_millis(8)];
@@ -11,6 +12,8 @@ const CLASS_CLASS: &str = "Class";
 
 #[derive(Resource, Default)]
 pub struct Hud {
+    motion: weapon_motion::WeaponMotion,
+    last_shot_weapon: Option<ObjectId>,
     pub(super) movies: Movies,
     pub(super) hud_assets: HudAssets,
     pub(super) canvas_actors: Vec<CanvasActor>,
@@ -28,6 +31,8 @@ impl Hud {
         }
         self.movies.stop(commands);
         self.canvas_actors.clear();
+        self.motion = Default::default();
+        self.last_shot_weapon = None;
     }
 
     pub(super) fn start_frame(&mut self, now: std::time::Instant) {

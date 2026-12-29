@@ -71,6 +71,7 @@ pub(in crate::map) struct HudParams<'w, 's> {
     pub(in crate::map) hud: ResMut<'w, Hud>,
     animated: ResMut<'w, Animated>,
     play: ResMut<'w, Play>,
+    settings: Option<Res<'w, p2_host::settings::Settings>>,
     hud_view: ResMut<'w, HudView>,
     portals: Option<ResMut<'w, PortalViews>>,
     world_lines: Option<ResMut<'w, WorldLines>>,
@@ -85,17 +86,20 @@ pub(in crate::map) struct HudParams<'w, 's> {
     times: ResMut<'w, FrameTimes>,
 }
 
-fn seen_from_view(world: Option<&PlayWorld>, item: &CanvasItem) -> Option<Mat4> {
-    let &CanvasItem::Actor { view: Some((location, rotation)), .. } = item else { return None };
+fn seen_from_view(world: Option<&PlayWorld>, item: &CanvasItem, motion: &super::weapon_motion::WeaponMotion) -> Option<Mat4> {
+    let &CanvasItem::Actor { actor, view, .. } = item else { return None };
     let shown = world?.hud_view()?;
-    if (shown.location, shown.rotation) == (location, rotation) {
+    let camera = (shown.location, shown.rotation);
+    let source = view.unwrap_or(camera);
+    let offset = motion.offset(actor);
+    if camera == source && offset.is_none() {
         return None;
     }
-    let look = |location, rotation| {
+    let look = |(location, rotation)| {
         let eye = SceneView::look_from(location, rotation, Vec3::ZERO);
         Mat4::from_rotation_translation(eye.rotation, eye.position)
     };
-    Some(look(shown.location, shown.rotation) * look(location, rotation).inverse())
+    Some(look(camera) * offset.unwrap_or(Mat4::IDENTITY) * look(source).inverse())
 }
 
 fn seen_from_call(view: Option<Mat4>, placed: Transform) -> Transform {
@@ -141,6 +145,19 @@ impl Session {
         let mut plans = p2_unreal::slot_plans(items);
         plans.truncate(OVERLAY_LAYERS.len());
         t.hud_view.overlays = plans;
+        let world = t.play.world().filter(|world| world.hud_view().is_some_and(|view| !view.behind && !view.cutscene));
+        let level = t.settings.as_deref().map_or(0, |settings| settings.modern_level(p2_host::settings::ModernLevel::HitReactions));
+        let dt = world.map_or(0.0, |world| world.game_seconds(t.play.canvas().frame_seconds));
+        t.hud.motion.step(dt, level, world.and_then(PlayWorld::weapon_shot), |weapon| {
+            world.is_some() && drawn.iter().any(|(item, _)| matches!(item, CanvasItem::Actor { actor, .. } if *actor == weapon))
+        });
+        if let Some((actor, shake)) = world.and_then(PlayWorld::weapon_shot) {
+            let pull = t.hud.motion.offset(actor).map_or(0.0, |offset| offset.w_axis.z);
+            if t.hud.last_shot_weapon.replace(actor) != Some(actor) {
+                bevy::log::info!("first-person shot: weapon {actor:?}, hit reactions {level}, script shake {shake:.1}, canvas pull {pull:.2} UU");
+            }
+            p2_host::trace_sink::counter("shot canvas pull UU", f64::from(pull));
+        }
         self.show_canvas_actors(&drawn, t);
     }
 
@@ -198,7 +215,7 @@ impl Session {
         }
         for (follow, drawn, mut transform) in &mut t.canvas.canvas_models {
             let Some(&(_, _, _, item @ &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, drawn.0) else { continue };
-            let placed = seen_from_call(seen_from_view(t.play.world(), item), FollowActor { scale, ..*follow }.transform(location, rotation));
+            let placed = seen_from_call(seen_from_view(t.play.world(), item, &t.hud.motion), FollowActor { scale, ..*follow }.transform(location, rotation));
             if *transform != placed {
                 *transform = placed;
             }
@@ -212,7 +229,7 @@ impl Session {
                 let (stands, turned) = world.tick_place(follow.actor)?;
                 let left = follow.mesh_matrix(stands, turned)?;
                 let drawn = FollowActor { scale, ..*follow }.mesh_matrix(location, rotation)?;
-                Some((follow.actor, seen_from_view(Some(world), item).map_or(drawn, |view| view * drawn) * left.inverse()))
+                Some((follow.actor, seen_from_view(Some(world), item, &t.hud.motion).map_or(drawn, |view| view * drawn) * left.inverse()))
             })
             .collect();
         for (entity, follow, mut transform, mut shown, at) in &mut t.canvas.attached {
@@ -247,7 +264,7 @@ impl Session {
     }
 
     pub(in crate::map) fn spawn_canvas_actor(&mut self, actor: ObjectId, call: usize, slot: usize, item: &CanvasItem, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
-        let view = seen_from_view(t.play.world(), item);
+        let view = seen_from_view(t.play.world(), item, &t.hud.motion);
         let placed = |follow: FollowActor| match *item {
             CanvasItem::Actor { location, rotation, scale, .. } => seen_from_call(view, FollowActor { scale, ..follow }.transform(location, rotation)),
             _ => Transform::default(),

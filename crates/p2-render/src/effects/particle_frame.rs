@@ -1,6 +1,6 @@
 use bevy::asset::Handle;
 use bevy::ecs::entity::Entity;
-use bevy::ecs::prelude::{Local, Res, ResMut, Resource};
+use bevy::ecs::prelude::{Res, ResMut, Resource};
 use bevy::image::Image;
 use bevy::math::{Vec3, Vec4};
 use p2_bevy_assets::to_bevy;
@@ -33,10 +33,9 @@ pub struct Blast {
 
 pub const SHOT_PUSH: (f32, f32) = (48.0, 450.0);
 
-pub(crate) fn push_from_person_hits(facts: Res<FrameFacts>, drawn: Option<ResMut<DrawnParticles>>, mut pushed: Local<Vec<[u32; 3]>>) {
+pub(crate) fn push_from_person_hits(facts: Res<FrameFacts>, drawn: Option<ResMut<DrawnParticles>>) {
     let Some(mut drawn) = drawn else { return };
-    let hits: Vec<_> = facts.person_hits.iter().filter(|hit| hit.damage > 0.0).collect();
-    for hit in hits.iter().filter(|hit| !pushed.contains(&<[f32; 3]>::from(hit.at).map(f32::to_bits))) {
+    for hit in facts.person_hits.iter().filter(|hit| hit.damage > 0.0) {
         let way = if hit.momentum.size() > 1e-3 { hit.momentum / hit.momentum.size() } else { Vector::ZERO };
         let (radius, push) = SHOT_PUSH;
         let blasts = &mut drawn.blasts;
@@ -45,8 +44,6 @@ pub(crate) fn push_from_person_hits(facts: Res<FrameFacts>, drawn: Option<ResMut
             None => blasts.push(Blast { at: hit.at, radius, push, way }),
         }
     }
-    pushed.clear();
-    pushed.extend(hits.iter().map(|hit| <[f32; 3]>::from(hit.at).map(f32::to_bits)));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +74,7 @@ pub struct Pour {
 }
 
 pub struct DrawnActor {
+    pub actor: Option<p2_handoff::ObjectId>,
     pub parent: Entity,
     pub seen: bool,
     pub drawn: bool,
@@ -92,6 +90,7 @@ pub struct DrawnActor {
 impl Default for DrawnActor {
     fn default() -> Self {
         Self {
+            actor: None,
             parent: Entity::PLACEHOLDER,
             seen: false,
             drawn: false,

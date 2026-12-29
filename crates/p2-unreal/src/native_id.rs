@@ -39,7 +39,11 @@ macro_rules! natives {
             pub(crate) fn from_name(name: &str) -> Option<Self> {
                 match name {
                     $($(stringify!($name) => Some(Self::$name),)*)*
-                    _ => None,
+                    _ => {
+                        // Package name tables can preserve a different spelling of the same FName.
+                        const NAMES: &[(&str, Native)] = &[$($((stringify!($name), Native::$name),)*)*];
+                        NAMES.iter().find(|(declared, _)| declared.eq_ignore_ascii_case(name)).map(|&(_, native)| native)
+                    }
                 }
             }
 
@@ -591,7 +595,11 @@ natives! {
 impl Native {
     pub(crate) fn of(class: &str, name: &str) -> Option<Self> {
         if class.eq_ignore_ascii_case(SCRIPTED_TEXTURE) {
-            return Some(Self::DrawColoredText);
+            // A new declaration from a mod must still show up in the gap report.
+            return match Self::from_name(name) {
+                Some(Self::DrawText | Self::DrawTile | Self::TextSize | Self::DrawColoredText | Self::ReplaceTexture) => Some(Self::DrawColoredText),
+                _ => None,
+            };
         }
         let row = NOT_ROUTED.iter().find(|&&(c, n, _)| c.eq_ignore_ascii_case(class) && n.eq_ignore_ascii_case(name));
         match row {
@@ -611,10 +619,18 @@ mod tests {
 
     #[test]
     fn names_resolve_to_their_native() {
+        for &native in Native::ALL {
+            let name = format!("{native:?}");
+            assert_eq!(Native::from_name(&name.to_ascii_lowercase()), Some(native));
+            assert_eq!(Native::from_name(&name.to_ascii_uppercase()), Some(native));
+        }
         assert_eq!(Native::from_name("Add_IntInt"), Some(Native::Add_IntInt));
         assert_eq!(Native::from_name("actorReachable"), Some(Native::actorReachable));
         assert_eq!(Native::from_name("AddEqual_IntInt"), Some(Native::AddEqual_IntInt));
         assert_eq!(Native::from_name("NoSuchNative"), None);
+        assert_eq!(Native::of("ScriptedTexture", "NewDrawingOp"), None);
+        assert_eq!(Native::of("ScriptedTexture", "drawtext"), Some(Native::DrawColoredText));
+        assert_eq!(Native::of("Canvas", "drawtext"), Some(Native::DrawText));
     }
 
     #[test]

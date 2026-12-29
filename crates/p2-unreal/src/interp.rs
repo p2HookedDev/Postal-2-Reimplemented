@@ -94,6 +94,24 @@ pub(crate) fn is_native_declaration(native: u16, flags: u32) -> bool {
     native != 0 || flags & FUNC_NATIVE != 0
 }
 
+pub(crate) fn function_slots(layout: &StructLayout) -> (Vec<usize>, Option<usize>) {
+    use p2_script::flags::{CPF_PARM, CPF_RETURN_PARM};
+    use rustc_hash::FxHashSet;
+    let mut seen = FxHashSet::default();
+    let (mut params, mut return_value) = (Vec::new(), None);
+    for (index, field) in layout.properties.iter().enumerate() {
+        if !seen.insert(field.name.to_ascii_lowercase()) {
+            continue;
+        }
+        if field.flags & CPF_RETURN_PARM != 0 {
+            return_value = Some(index);
+        } else if field.flags & CPF_PARM != 0 {
+            params.push(index);
+        }
+    }
+    (params, return_value)
+}
+
 impl Function {
     pub(crate) fn zero_return(&self) -> Option<Value> {
         self.return_value.map(|index| {
@@ -350,6 +368,7 @@ pub(super) enum PrimCast {
     ToStr,
     ToStrOr(&'static str),
     VectorToStr,
+    RotatorToBool,
     RotatorToVector,
     VectorToRotator,
     StringToVector,
@@ -382,7 +401,7 @@ const PRIM_CASTS: [PrimCast; 33] = [
     PrimCast::StringToRotator,
     PrimCast::ToBool,
     PrimCast::VectorToRotator,
-    PrimCast::ToBool,
+    PrimCast::RotatorToBool,
     PrimCast::ToStr,
     PrimCast::ToStr,
     PrimCast::ToStrOr("False"),
@@ -399,6 +418,10 @@ impl PrimCast {
     }
 }
 
+fn script_int(text: &str) -> i32 {
+    p2_package::atoi(text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']))
+}
+
 fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, Error> {
     let to = match to {
         PrimCast::ToStrOr(zero) if value == Value::Int(0) => return Ok(Value::Str(zero.into())),
@@ -407,29 +430,37 @@ fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, E
         to => to,
     };
     Ok(match (to, &value) {
-        (PrimCast::RotatorToVector, _) => Value::Vector(natives::rot3(Some(&value)).vector()),
+        (PrimCast::RotatorToVector, _) => Value::Vector(crate::operators::axes(natives::rot3(Some(&value)))[0]),
         (PrimCast::VectorToRotator, _) => Value::Rotator(natives::vec3(Some(&value)).rotation()),
-        (PrimCast::ToBool, Value::Struct(_) | Value::Vector(_) | Value::Rotator(_)) => Value::Bool(natives::vec3(Some(&value)) != [0.0; 3].into()),
+        // Only these rotator casts discard whole turns. Equality compares the full axes.
+        (PrimCast::RotatorToBool, _) => Value::Bool(natives::rot3(Some(&value)).map(|c| c & 0xffff) != Rotator::ZERO),
+        (PrimCast::ToBool, Value::Struct(_) | Value::Vector(_)) => Value::Bool(natives::vec3(Some(&value)) != Vector::ZERO),
         (PrimCast::VectorToStr, Value::Struct(_) | Value::Vector(_) | Value::Rotator(_)) => {
             let Vector { x, y, z } = natives::vec3(Some(&value));
             Value::Str(format!("{x:.2},{y:.2},{z:.2}").into())
         }
         (PrimCast::ToStr, Value::Struct(_) | Value::Vector(_) | Value::Rotator(_)) => {
-            let Rotator { pitch: p, yaw: y, roll: r } = natives::rot3(Some(&value));
+            let Rotator { pitch: p, yaw: y, roll: r } = natives::rot3(Some(&value)).map(|c| c & 0xffff);
             Value::Str(format!("{p},{y},{r}").into())
         }
         (PrimCast::StringToVector | PrimCast::StringToRotator, Value::Str(s)) => {
-            let parts: Vec<f32> = s.split(',').map(|p| p.trim().parse().unwrap_or(0.0)).collect();
-            let c = [0, 1, 2].map(|i| parts.get(i).copied().unwrap_or(0.0));
-            if matches!(to, PrimCast::StringToVector) { Value::Vector(c.into()) } else { Value::Rotator(c.map(|c| c as i32).into()) }
+            let mut fields = s.split(',');
+            let parts = [(); 3].map(|_| fields.next().unwrap_or_default());
+            if matches!(to, PrimCast::StringToVector) {
+                Value::Vector(parts.map(crate::config::atof).into())
+            } else {
+                Value::Rotator(parts.map(script_int).into())
+            }
         }
-        (PrimCast::ToInt, Value::Str(s)) => Value::Int(s.trim().parse::<f64>().map_or(0, |v| v as i32)),
-        (PrimCast::ToByte, Value::Str(s)) => Value::Byte(s.trim().parse::<f64>().map_or(0, |v| v as i32) as u8),
-        (PrimCast::ToFloat, Value::Str(s)) => Value::Float(s.trim().parse().unwrap_or(0.0)),
+        (PrimCast::StringToVector, Value::Int(0)) => Value::Vector(Vector::ZERO),
+        (PrimCast::StringToRotator, Value::Int(0)) => Value::Rotator(Rotator::ZERO),
+        (PrimCast::ToInt, Value::Str(s)) => Value::Int(script_int(s)),
+        (PrimCast::ToByte, Value::Str(s)) => Value::Byte(script_int(s) as u8),
+        (PrimCast::ToFloat, Value::Str(s)) => Value::Float(crate::config::atof(s)),
         (PrimCast::ToInt, _) => Value::Int(int(&value)),
         (PrimCast::ToByte, _) => Value::Byte(int(&value) as u8),
         (PrimCast::ToFloat, _) => Value::Float(float(&value)),
-        (PrimCast::ToBool, Value::Str(s)) => Value::Bool(s.eq_ignore_ascii_case("true") || s.parse::<i32>().is_ok_and(|v| v != 0)),
+        (PrimCast::ToBool, Value::Str(s)) => Value::Bool(s.eq_ignore_ascii_case("true") || script_int(s) != 0),
         (PrimCast::ToBool, Value::Name(n)) => Value::Bool(*n != NameId::NONE),
         (PrimCast::ToBool, _) => Value::Bool(truthy(&value)),
         (PrimCast::ToStr | PrimCast::VectorToStr, Value::Float(v)) => Value::Str(natives::built_text(|text| {
@@ -447,78 +478,4 @@ fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, E
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typeless_zero_equals_any_zero() {
-        let zero = Value::Int(0);
-        assert!(same_value(&zero, &Value::Name(NameId::NONE)));
-        assert!(same_value(&Value::Struct(vec![Value::Float(0.0), Value::Object(None)]), &zero));
-        assert!(!same_value(&zero, &Value::Float(1.0)));
-        assert!(case_matches(&zero, &Value::Name(NameId::NONE)));
-    }
-
-    #[test]
-    fn prim_casts_follow_the_cast_names() {
-        for kind in 0..=u8::MAX {
-            let cast = PrimCast::of(kind);
-            let Some(name) = p2_script::cast_name(kind) else {
-                assert!(matches!(cast, PrimCast::Unknown(unknown) if unknown == kind), "{kind:#x}");
-                continue;
-            };
-            let to = match cast {
-                PrimCast::ToInt => "Int",
-                PrimCast::ToByte => "Byte",
-                PrimCast::ToFloat => "Float",
-                PrimCast::ToBool => "Bool",
-                PrimCast::ToStr | PrimCast::ToStrOr(_) | PrimCast::VectorToStr => "String",
-                PrimCast::RotatorToVector | PrimCast::StringToVector => "Vector",
-                PrimCast::VectorToRotator | PrimCast::StringToRotator => "Rotator",
-                PrimCast::Unknown(_) => "",
-            };
-            assert_eq!(name.split_once("To").map(|(_, to)| to), Some(to), "{name}");
-            assert_eq!(matches!(cast, PrimCast::VectorToStr), name == "VectorToString", "{name}");
-            assert_eq!(matches!(cast, PrimCast::RotatorToVector), name == "RotatorToVector", "{name}");
-            assert_eq!(matches!(cast, PrimCast::VectorToRotator), name == "VectorToRotator", "{name}");
-        }
-    }
-
-    #[test]
-    fn call_site_keys_tell_classes_and_states_apart() {
-        let (pawn, head) = (ClassId(7), ClassId(8));
-        let keys = [site_key(pawn, 0), site_key(pawn, 1), site_key(head, 0), site_key(head, 1)];
-        for (n, key) in keys.iter().enumerate() {
-            let key = key.unwrap();
-            assert_eq!(key & SITE_FUNCTION_MASK, 0);
-            assert_ne!(key | (SITE_FUNCTION_MASK - 1), UNLINKED);
-            assert!(keys[n + 1..].iter().all(|other| other.unwrap() != key));
-        }
-        assert_eq!(site_key(ClassId(u32::MAX), 0), None);
-        assert_eq!(site_key(pawn, u32::MAX), None);
-    }
-
-    #[test]
-    fn cast_link_holds_its_class_only() {
-        let (pawn, head) = (ClassId(7), ClassId(8));
-        for keeps in [false, true] {
-            let value = cast_link(pawn, keeps);
-            assert_ne!(value, UNLINKED);
-            assert_eq!(cast_of_link(value, pawn), Some(keeps));
-            assert_eq!(cast_of_link(value, head), None);
-        }
-        assert_eq!(cast_of_link(UNLINKED, ClassId(u32::MAX)), None);
-    }
-
-    #[test]
-    fn member_link_holds_its_class_only() {
-        let (pawn, head) = (ClassId(7), ClassId(8));
-        let value = member_link(pawn, Some(42));
-        assert_ne!(value, UNLINKED);
-        assert_eq!(member_of_link(value, pawn), Some(Some(42)));
-        assert_eq!(member_of_link(value, head), None);
-        assert_eq!(member_of_link(member_link(head, None), head), Some(None));
-        assert_eq!(member_of_link(member_link(head, Some(0)), head), Some(Some(0)));
-    }
-}
-
+mod tests;

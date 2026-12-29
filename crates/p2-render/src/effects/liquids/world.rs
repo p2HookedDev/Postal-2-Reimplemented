@@ -97,6 +97,23 @@ fn impact(hit: &FluidHit) -> Feeding {
     Feeding { at: hit.at, radius: IMPACT_TEXELS * TEXEL, kind: hit.kind, feed: Feed::Add(IMPACT_VOLUME * hit.seconds), burning: false, normal: hit.normal }
 }
 
+fn stream_impact(hit: &FluidHit, velocity: Vector, kicks: &mut Kicks, now: f32) -> Feeding {
+    let mut feed = impact(hit);
+    let speed = velocity.size();
+    let into = -velocity.dot(hit.normal);
+    if !speed.is_finite() || speed < 1.0 || into <= 0.0 || hit.seconds <= 0.0 {
+        return feed;
+    }
+    let slide = velocity + hit.normal * into;
+    let volume = IMPACT_VOLUME * hit.seconds;
+    let rate = if hit.quantity.is_finite() && hit.quantity > 0.0 { hit.quantity.sqrt().clamp(0.75, 1.5) } else { 1.0 };
+    feed.feed = Feed::Jet(volume, slide / speed);
+    if feed.face().is_none() {
+        kicks.jet(hit, slide, into, rate, now);
+    }
+    feed
+}
+
 fn landing_radius(landing: &LiquidLanding) -> f32 {
     (landing.volume / (PI * film_of(landing.kind))).sqrt().max(DROP_TEXELS * TEXEL)
 }
@@ -142,6 +159,8 @@ pub(super) fn step_liquids(
     if new_level || wanted != frame.capacity {
         layer.reset(&mut commands, wanted);
         held_back.clear();
+        poured.clear();
+        *kicks = Kicks::default();
     }
     if wanted == 0 {
         landings.clear();
@@ -173,10 +192,24 @@ pub(super) fn step_liquids(
         smear(&LiquidLanding { volume, ..*landing }, at, |spot| layer.floor_at(spot, lift, HOLD_BAND), feeds);
     }
     poured.retain(|&(_, when)| (0.0..POURED_SECONDS).contains(&(facts.level_time - when)));
-    feeds.extend(facts.fluid_hits.iter().filter(|hit| hit.kind != FluidType::Blood || !poured.iter().any(|&(at, _)| (at - hit.at).size() < POURED_REACH)).map(impact));
+    let [arcs, contacts, beads] = air.as_deref().map_or([0; 3], |air| air.streams);
+    frame.stream_stats = [arcs, contacts, 0, beads];
+    for hit in &facts.fluid_hits {
+        if hit.kind == FluidType::Blood && poured.iter().any(|&(at, _)| (at - hit.at).size() < POURED_REACH) {
+            continue;
+        }
+        let incoming = air.as_deref().and_then(|air| air.arrivals.get(&hit.feeder));
+        feeds.push(match incoming {
+            Some(&(contact, velocity)) if contact == *hit && hit.kind != FluidType::Blood => {
+                frame.stream_stats[2] += 1;
+                stream_impact(hit, velocity, &mut kicks, facts.level_time)
+            }
+            _ => impact(hit),
+        });
+    }
     let steps = layer.steps(facts.step(), STEP, MOST_STEPS);
     if steps == 0 {
-        held_back.extend(feeds.extract_if(.., |feeding| matches!(feeding.feed, Feed::Add(_))));
+        held_back.extend(feeds.extract_if(.., |feeding| !matches!(feeding.feed, Feed::Hold(_))));
     } else {
         feeds.append(&mut held_back);
     }
@@ -212,6 +245,23 @@ mod tests {
     }
 
     #[test]
+    fn a_grazing_stream_distributes_the_same_volume_across_frame_rates() {
+        let mut kicks = Kicks::default();
+        for steps in [30, 60, 165] {
+            let mut sum = 0.0;
+            let hit = FluidHit { feeder: ObjectId::from_index(7), kind: FluidType::Urine, at: Vector::ZERO, normal: Vector::new(0.0, 0.0, 1.0), seconds: 1.0 / steps as f32, quantity: 800.0 };
+            for i in 0..steps {
+                let feed = stream_impact(&hit, Vector::new(300.0, 0.0, -100.0), &mut kicks, i as f32 * hit.seconds);
+                let Feed::Jet(volume, way) = feed.feed else { panic!() };
+                assert!(way.x > 0.9 && way.z == 0.0);
+                sum += volume;
+            }
+            assert!((sum - IMPACT_VOLUME).abs() < 0.001);
+            assert_eq!(stream_impact(&hit, Vector::ZERO, &mut kicks, 0.0), impact(&hit));
+        }
+    }
+
+    #[test]
     fn a_landing_reaches_the_film_at_its_middle() {
         let landing = |volume: f32| LiquidLanding { at: Vec3::ZERO, normal: Vec3::Y, kind: FluidType::Urine, volume, velocity: Vec3::ZERO };
         assert_eq!(landing_radius(&landing(0.01)), DROP_TEXELS * TEXEL);
@@ -231,7 +281,7 @@ mod tests {
         let ends = [0.0, 8.0, 16.0].map(|along| Vector::new(1.0, 2.0 + along, 3.0));
         assert!(streak.len() == 3 && streak.iter().zip(ends).all(|(feeding, end)| (feeding.at - end).size() < 1e-3 && feeding.face().is_none()), "{streak:?}");
         assert!(streak.windows(2).all(|pair| pair[0].radius > pair[1].radius), "{streak:?}");
-        assert_eq!(streak.iter().map(|feeding| match feeding.feed { Feed::Add(volume) | Feed::Hold(volume) => volume }).sum::<f32>(), 400.0);
+        assert_eq!(streak.iter().map(|feeding| match feeding.feed { Feed::Add(volume) | Feed::Hold(volume) | Feed::Jet(volume, _) => volume }).sum::<f32>(), 400.0);
         let slow = Feeding { at: Vector::new(1.0, 2.0, 3.0), radius: landing_radius(&landing(Vec3::ZERO)), kind: FluidType::Blood, feed: Feed::Add(400.0), burning: false, normal: Vector::new(0.0, 0.0, 1.0) };
         assert_eq!(smeared(Vec3::new(100.0, -300.0, 0.0)), [slow]);
     }

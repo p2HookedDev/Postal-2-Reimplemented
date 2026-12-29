@@ -185,7 +185,6 @@ pub(crate) struct Spawner {
     pub(crate) textures: Vec<Handle<Image>>,
     pub(crate) sprays: Vec<LiquidSpray>,
     hits: Vec<RecentHit>,
-    heard: Vec<[u32; 3]>,
     seed: u32,
 }
 
@@ -379,7 +378,6 @@ impl Spawner {
         self.seen.clear();
         self.textures.clear();
         self.hits.clear();
-        self.heard.clear();
     }
 
     fn hear(&mut self, hits: &[PersonHit], step: f32) {
@@ -387,10 +385,10 @@ impl Spawner {
             hit.age += step;
         }
         self.hits.retain(|hit| hit.age < HIT_MEMORY);
-        let key = |hit: &PersonHit| <[f32; 3]>::from(hit.at).map(f32::to_bits);
-        for hit in hits.iter().filter(|hit| hit.damage > 0.0 && !self.heard.contains(&key(hit))) {
+        let first = self.hits.len();
+        for hit in hits.iter().filter(|hit| hit.damage > 0.0) {
             let (at, momentum) = (Vec3::from(to_bevy(hit.at)), Vec3::from(to_bevy(hit.momentum)));
-            match self.hits.iter_mut().find(|kept| kept.person == hit.person && kept.age == 0.0 && !kept.sprayed) {
+            match self.hits[first..].iter_mut().find(|kept| kept.person == hit.person) {
                 Some(kept) => {
                     let centre = (kept.at * kept.damage + at * hit.damage) / (kept.damage + hit.damage);
                     kept.spread = (kept.spread + kept.at.distance(centre)).max(at.distance(centre));
@@ -402,8 +400,6 @@ impl Spawner {
                 None => self.hits.push(RecentHit { person: hit.person, at, momentum, damage: hit.damage, spread: 0.0, age: 0.0, sprayed: false, headshot: hit.headshot }),
             }
         }
-        self.heard.clear();
-        self.heard.extend(hits.iter().map(key));
     }
 
     pub(crate) fn note(&mut self, drawn: &DrawnParticles) {
@@ -856,7 +852,7 @@ mod tests {
         assert_eq!(blooms, 1);
         assert!(streaks.iter().all(|streak| (STREAK_DRAG[0]..=STREAK_DRAG[1]).contains(&streak.rect.x) && (STREAK_GRAVITY[0]..=STREAK_GRAVITY[1]).contains(&streak.shape.w)));
         let taken = std::mem::take(&mut spawner.sprays).len();
-        let later = spawner.throw(&drawn_with(2), 5, Gore::Retail, Some(Vec3::ZERO), 0.02, &hits, |_| UNLIT, &mut PieceBirths::default());
+        let later = spawner.throw(&drawn_with(2), 5, Gore::Retail, Some(Vec3::ZERO), 0.02, &[], |_| UNLIT, &mut PieceBirths::default());
         assert!(taken > 0 && later.iter().all(|droplet| droplet.shape.y == 0.0) && spawner.sprays.is_empty(), "only the first burst sprays");
     }
 
@@ -921,6 +917,17 @@ mod tests {
         assert_eq!(big(true), 1.0);
         let huge = RecentHit { person: ObjectId::from_index(1), at: Vec3::ZERO, momentum: Vec3::X, damage: 500.0, spread: 0.0, age: 0.0, sprayed: false, headshot: false };
         assert_eq!(burst_of(&[&sprite], 0.02, Some(&huge)).big, BODY_MOST);
+    }
+
+    #[test]
+    fn fresh_rounds_at_the_same_position_and_different_victims_are_distinct() {
+        let mut spawner = Spawner::default();
+        let hit = PersonHit { person: ObjectId::from_index(1), at: Vector::ZERO, momentum: Vector::ZERO, damage: 8.0, alive: true, headshot: false };
+        spawner.hear(&[hit], 0.02);
+        spawner.hear(&[], 0.0);
+        assert_eq!(spawner.hits.len(), 1);
+        spawner.hear(&[hit, PersonHit { person: ObjectId::from_index(2), ..hit }], 0.02);
+        assert_eq!(spawner.hits.len(), 3);
     }
 
     #[test]

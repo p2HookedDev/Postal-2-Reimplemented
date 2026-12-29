@@ -17,6 +17,7 @@ fn pour(p: &ParticleActor) -> Option<Pour> {
 
 pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: bool, view: p2_particles::View) {
     let was_seen = slot.seen;
+    slot.actor = Some(p.actor);
     slot.parent = p.parent;
     (slot.seen, slot.drawn, slot.overlay, slot.puddle_seed) = (seen, p.drawn, p.overlay, p.puddle_seed);
     slot.place = p.turn.place;

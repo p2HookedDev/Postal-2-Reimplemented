@@ -3,11 +3,17 @@ use crate::native_id::group;
 use crate::interp::{float, int};
 use crate::native_id::{Native, NativeGroup};
 use crate::natives::{bool_arg, built_text, float_arg, int_arg, name_arg, object_arg, orthogonal_rotation, rot3, vec3};
-use crate::Value;
+use crate::{LoaderRef, ObjectId, Value, Vm};
 
-pub(crate) fn operate(native: Native, args: &mut [Value]) -> Option<Value> {
+impl<L: LoaderRef> Vm<L> {
+    pub(crate) fn operate(&self, native: Native, args: &mut [Value]) -> Option<Value> {
+        dispatch(native, args, |object| (object.0 as usize) < self.store.objects.len() && !self.gone_for_script(object))
+    }
+}
+
+fn dispatch(native: Native, args: &mut [Value], valid: impl Fn(ObjectId) -> bool) -> Option<Value> {
     match native.group() {
-        NativeGroup::Scalar(native) => Some(scalar_operator(native, args)),
+        NativeGroup::Scalar(native) => Some(scalar_operator(native, args, valid)),
         NativeGroup::Spatial(native) => Some(spatial(native, args)),
         NativeGroup::Assignment(native) => assignment(native, args),
         NativeGroup::Increment(native) => increment(native, args),
@@ -17,7 +23,8 @@ pub(crate) fn operate(native: Native, args: &mut [Value]) -> Option<Value> {
     }
 }
 
-fn scalar_operator(native: group::Scalar, args: &[Value]) -> Value {
+fn scalar_operator(native: group::Scalar, args: &[Value], valid: impl Fn(ObjectId) -> bool) -> Value {
+    let object = |n| object_arg(args, n).filter(|&id| valid(id));
     let v = |n: usize| vec3(args.get(n));
     let color = |n: usize| match args.get(n) {
         Some(Value::Struct(members)) => [0, 1, 2, 3].map(|i| members.get(i).map_or(0, int) as u8),
@@ -68,7 +75,7 @@ fn scalar_operator(native: group::Scalar, args: &[Value]) -> Value {
         group::Scalar::GreaterEqual_FloatFloat => Value::Bool(float_arg(args, 0) >= float_arg(args, 1)),
         group::Scalar::EqualEqual_FloatFloat => Value::Bool(float_arg(args, 0) == float_arg(args, 1)),
         group::Scalar::NotEqual_FloatFloat => Value::Bool(float_arg(args, 0) != float_arg(args, 1)),
-        group::Scalar::ComplementEqual_FloatFloat => Value::Bool((float_arg(args, 0) - float_arg(args, 1)).abs() < 1e-4),
+        group::Scalar::ComplementEqual_FloatFloat => Value::Bool(f64::from((float_arg(args, 0) - float_arg(args, 1)).abs()) < 1e-4),
         group::Scalar::Abs => Value::Float(float_arg(args, 0).abs()),
         group::Scalar::Sqrt => Value::Float(float_arg(args, 0).sqrt()),
         group::Scalar::Square => Value::Float(float_arg(args, 0) * float_arg(args, 0)),
@@ -96,25 +103,26 @@ fn scalar_operator(native: group::Scalar, args: &[Value]) -> Value {
             let (dest, current) = (v(0), v(1));
             Value::Vector([0, 1, 2].map(|i| spring(dest[i], current[i], float_arg(args, 2), float_arg(args, 3))).into())
         }
-        group::Scalar::EqualEqual_ObjectObject => Value::Bool(object_arg(args, 0) == object_arg(args, 1)),
-        group::Scalar::NotEqual_ObjectObject => Value::Bool(object_arg(args, 0) != object_arg(args, 1)),
+        group::Scalar::EqualEqual_ObjectObject => Value::Bool(object(0) == object(1)),
+        group::Scalar::NotEqual_ObjectObject => Value::Bool(object(0) != object(1)),
         group::Scalar::EqualEqual_NameName => Value::Bool(name_arg(args, 0) == name_arg(args, 1)),
         group::Scalar::NotEqual_NameName => Value::Bool(name_arg(args, 0) != name_arg(args, 1)),
-        group::Scalar::Subtract_ColorColor => {
-            let (a, c) = (color(0), color(1));
-            colour([0, 1, 2, 3].map(|k| a[k].wrapping_sub(c[k])))
+        group::Scalar::Subtract_ColorColor | group::Scalar::Add_ColorColor => {
+            let (mut a, b) = (color(0), color(1));
+            let op = if native == group::Scalar::Add_ColorColor { u8::wrapping_add } else { u8::wrapping_sub };
+            for i in 0..3 {
+                a[i] = op(a[i], b[i]);
+            }
+            colour(a)
         }
-        group::Scalar::Add_ColorColor => {
-            let (a, c) = (color(0), color(1));
-            colour([0, 1, 2, 3].map(|k| a[k].wrapping_add(c[k])))
-        }
-        group::Scalar::Multiply_FloatColor => {
-            let scale = float_arg(args, 0);
-            colour(color(1).map(|c| (f32::from(c) * scale) as u8))
-        }
-        group::Scalar::Multiply_ColorFloat => {
-            let scale = float_arg(args, 1);
-            colour(color(0).map(|c| (f32::from(c) * scale) as u8))
+        group::Scalar::Multiply_FloatColor | group::Scalar::Multiply_ColorFloat => {
+            let index = usize::from(native == group::Scalar::Multiply_FloatColor);
+            let mut channels = color(index);
+            let scale = float_arg(args, 1 - index);
+            for channel in &mut channels[..3] {
+                *channel = (f32::from(*channel) * scale) as i32 as u8;
+            }
+            colour(channels)
         }
     }
 }
@@ -138,8 +146,8 @@ fn spatial(native: group::Spatial, args: &[Value]) -> Value {
         group::Spatial::Normal => Value::Vector(v(0).safe_normal()),
         group::Spatial::VLerp => Value::Vector(v(0).lerp(v(1), float_arg(args, 2))),
         group::Spatial::MirrorVectorByNormal => Value::Vector(v(0).mirror_by_normal(v(1))),
-        group::Spatial::GreaterGreater_VectorRotator => Value::Vector(r(1).rotate(v(0))),
-        group::Spatial::LessLess_VectorRotator => Value::Vector(r(1).unrotate(v(0))),
+        group::Spatial::GreaterGreater_VectorRotator => Value::Vector(transform(v(0), unaxes(r(1)))),
+        group::Spatial::LessLess_VectorRotator => Value::Vector(transform(v(0), axes(r(1)))),
         group::Spatial::Normalize => Value::Rotator(r(0).map(|c| {
             let c = c & 0xffff;
             if c > 32767 { c - 0x10000 } else { c }
@@ -167,7 +175,9 @@ fn assignment(native: group::Assignment, args: &mut [Value]) -> Option<Value> {
         group::Assignment::AddEqual_ByteByte => Value::Byte(byte(left).wrapping_add(byte(right))),
         group::Assignment::SubtractEqual_ByteByte => Value::Byte(byte(left).wrapping_sub(byte(right))),
         group::Assignment::MultiplyEqual_ByteByte => Value::Byte(byte(left).wrapping_mul(byte(right))),
-        group::Assignment::DivideEqual_ByteByte => Value::Byte(byte(left).checked_div(byte(right)).unwrap_or(0)),
+        // Byte division returns zero without changing the out argument on a zero divisor.
+        group::Assignment::DivideEqual_ByteByte if byte(right) == 0 => return Some(Value::Byte(0)),
+        group::Assignment::DivideEqual_ByteByte => Value::Byte(byte(left) / byte(right)),
         group::Assignment::MultiplyEqual_VectorFloat => Value::Vector(v(left) * float(right)),
         group::Assignment::MultiplyEqual_VectorVector => Value::Vector(v(left) * v(right)),
         group::Assignment::DivideEqual_VectorFloat => Value::Vector(reciprocal(float(right)).map_or(v(left), |s| v(left) * s)),
@@ -180,11 +190,11 @@ fn assignment(native: group::Assignment, args: &mut [Value]) -> Option<Value> {
         group::Assignment::AddEqual_IntInt => Value::Int(int(left).wrapping_add(int(right))),
         group::Assignment::SubtractEqual_IntInt => Value::Int(int(left).wrapping_sub(int(right))),
         group::Assignment::MultiplyEqual_IntFloat => Value::Int((int(left) as f32 * float(right)) as i32),
-        group::Assignment::DivideEqual_IntFloat => Value::Int((int(left) as f32 / float(right)) as i32),
+        group::Assignment::DivideEqual_IntFloat => Value::Int(if float(right) == 0.0 { 0 } else { (int(left) as f32 / float(right)) as i32 }),
         group::Assignment::AddEqual_FloatFloat => Value::Float(float(left) + float(right)),
         group::Assignment::SubtractEqual_FloatFloat => Value::Float(float(left) - float(right)),
         group::Assignment::MultiplyEqual_FloatFloat => Value::Float(float(left) * float(right)),
-        group::Assignment::DivideEqual_FloatFloat => Value::Float(if float(right) == 0.0 { float(left) } else { float(left) / float(right) }),
+        group::Assignment::DivideEqual_FloatFloat => Value::Float(if float(right) == 0.0 { 0.0 } else { float(left) / float(right) }),
         group::Assignment::ConcatEqual_StrStr | group::Assignment::AtEqual_StrStr => {
             let (Value::Str(a), Value::Str(b)) = (&*left, &*right) else { return None };
             let separator = if native == group::Assignment::AtEqual_StrStr { " " } else { "" };
@@ -214,14 +224,8 @@ fn increment(native: group::Increment, args: &mut [Value]) -> Option<Value> {
 
 fn vector_out(native: group::VectorOut, args: &mut [Value]) -> Option<Value> {
     let (first, axes) = match native {
-        group::VectorOut::GetAxes if args.len() >= 4 => {
-            let [pitch, yaw, roll] = turn_matrices(rot3(args.first()));
-            (1, [roll, pitch, yaw].into_iter().fold(IDENTITY, multiply_coords))
-        }
-        group::VectorOut::GetUnAxes if args.len() >= 4 => {
-            let [pitch, yaw, roll] = turn_matrices(rot3(args.first())).map(transpose);
-            (1, [yaw, pitch, roll].into_iter().fold(IDENTITY, multiply_coords))
-        }
+        group::VectorOut::GetAxes if args.len() >= 4 => (1, axes(rot3(args.first()))),
+        group::VectorOut::GetUnAxes if args.len() >= 4 => (1, unaxes(rot3(args.first()))),
         group::VectorOut::Invert if args.len() >= 3 => (0, inverse([vec3(args.first()), vec3(args.get(1)), vec3(args.get(2))])),
         _ => return None,
     };
@@ -233,7 +237,16 @@ fn vector_out(native: group::VectorOut, args: &mut [Value]) -> Option<Value> {
 
 const IDENTITY: [Vector; 3] = [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0), Vector::new(0.0, 0.0, 1.0)];
 
-/// Retail builds these from its sine table, not exact trig: the pitch, yaw and roll matrices, each as three rows.
+pub(crate) fn axes(rotation: Rotator) -> [Vector; 3] {
+    let [pitch, yaw, roll] = turn_matrices(rotation);
+    [roll, pitch, yaw].into_iter().fold(IDENTITY, multiply_coords)
+}
+
+fn unaxes(rotation: Rotator) -> [Vector; 3] {
+    let [pitch, yaw, roll] = turn_matrices(rotation).map(transpose);
+    [yaw, pitch, roll].into_iter().fold(IDENTITY, multiply_coords)
+}
+
 fn turn_matrices(rotation: Rotator) -> [[Vector; 3]; 3] {
     let [(sp, cp), (sy, cy), (sr, cr)] = [rotation.pitch, rotation.yaw, rotation.roll].map(|units| (table_sin(units), table_sin(units.wrapping_add(QUARTER_TURN))));
     [
@@ -244,7 +257,11 @@ fn turn_matrices(rotation: Rotator) -> [[Vector; 3]; 3] {
 }
 
 fn multiply_coords(axes: [Vector; 3], rows: [Vector; 3]) -> [Vector; 3] {
-    axes.map(|a| Vector::from(rows.map(|row| a.z * row.z + a.y * row.y + a.x * row.x)))
+    axes.map(|a| transform(a, rows))
+}
+
+fn transform(a: Vector, rows: [Vector; 3]) -> Vector {
+    Vector::from(rows.map(|row| a.z * row.z + a.y * row.y + a.x * row.x))
 }
 
 fn transpose(m: [Vector; 3]) -> [Vector; 3] {
@@ -280,6 +297,10 @@ fn spring(dest: f32, current: f32, delta: f32, constant: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn operate(native: Native, args: &mut [Value]) -> Option<Value> {
+        dispatch(native, args, |_| true)
+    }
 
     #[test]
     fn assignment_and_increment_write_their_first_argument() {

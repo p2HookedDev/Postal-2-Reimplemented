@@ -8,7 +8,7 @@ use bevy::render::render_resource::ShaderType;
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
 use p2_math::Vector;
-use p2_handoff::FluidType;
+use p2_handoff::{FluidType, ObjectId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::air_draw::{AirLiquids, Shape};
@@ -165,6 +165,7 @@ impl Blow {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Impulse {
+    feeder: Option<ObjectId>,
     blow: Blow,
     slide: Vector,
     into: f32,
@@ -179,7 +180,7 @@ impl Impulse {
         let crater = (2.0 * volume.sqrt()).clamp(IMPULSE_CRATER[0], IMPULSE_CRATER[1]);
         let way = if speed < STILL_SLIDE { [0.0; 2] } else { [slide.x / speed, slide.y / speed] };
         let blow = Blow { at, reach: IMPULSE_REACH * crater, crater, push, way, born, wave: 0, probe: 0, kind: IMPULSE };
-        Self { blow, slide, into, volume }
+        Self { feeder: None, blow, slide, into, volume }
     }
 
     fn merged(&self, other: &Self) -> Self {
@@ -323,11 +324,21 @@ impl Kicks {
     }
 
     pub(super) fn impulse(&mut self, at: Vector, slide: Vector, into: f32, volume: f32, now: f32) {
+        self.push_impulse(None, at, slide, into, volume, now);
+    }
+
+    pub(super) fn jet(&mut self, hit: &p2_handoff::FluidHit, slide: Vector, into: f32, rate: f32, now: f32) {
+        // A continuous jet refreshes one push, so its strength does not depend on the tick length.
+        self.impulses.retain(|impulse| impulse.feeder != Some(hit.feeder));
+        self.push_impulse(Some(hit.feeder), hit.at, slide, into, rate * IMPULSE_VOLUME * 0.5, now);
+    }
+
+    fn push_impulse(&mut self, feeder: Option<ObjectId>, at: Vector, slide: Vector, into: f32, volume: f32, now: f32) {
         if volume <= 0.0 || (slide.x.hypot(slide.y) <= IMPULSE_SPEED && into <= IMPULSE_INTO) {
             return;
         }
-        let landed = Impulse::new(at, slide, into, volume, now);
-        match self.impulses.iter_mut().find(|near| near.blow.born == now && (near.blow.at - at).size() < IMPULSE_MERGE) {
+        let landed = Impulse { feeder, ..Impulse::new(at, slide, into, volume, now) };
+        match self.impulses.iter_mut().find(|near| near.feeder == feeder && near.blow.born == now && (near.blow.at - at).size() < IMPULSE_MERGE) {
             Some(near) => *near = near.merged(&landed),
             None => self.impulses.push(landed),
         }
@@ -812,6 +823,22 @@ mod tests {
             kinds
         });
         assert_eq!(kinds, [0, 1, 12, 0, 1]);
+    }
+
+    #[test]
+    fn sustained_jets_do_not_stack_or_consume_nearby_drop_impulses() {
+        let mut kicks = Kicks::default();
+        let mut hit = p2_handoff::FluidHit { feeder: ObjectId::from_index(1), kind: FluidType::Urine, at: Vector::ZERO, normal: Vector::new(0.0, 0.0, 1.0), seconds: 0.01, quantity: 1.0 };
+        for i in 0..165 {
+            hit.at.x = i as f32;
+            kicks.jet(&hit, Vector::ZERO, 300.0, 1.0, i as f32);
+        }
+        kicks.impulse(hit.at, Vector::ZERO, 300.0, 1.0, 164.0);
+        hit.feeder = ObjectId::from_index(2);
+        kicks.jet(&hit, Vector::ZERO, 300.0, 1.0, 164.0);
+        assert_eq!(kicks.impulses.len(), 3);
+        assert_eq!(kicks.impulses[0].blow.at, hit.at);
+        assert_eq!(kicks.impulses[0].blow.push, kicks.impulses[2].blow.push);
     }
 
     #[test]

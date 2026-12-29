@@ -83,6 +83,10 @@ impl PlayWorld {
         if self.frame.paused { 0.0 } else { real * self.frame.time_dilation }
     }
 
+    pub(crate) fn weapon_shot(&self) -> Option<(ObjectId, f32)> {
+        self.frame.render.shot.filter(|_| self.fresh && !self.game_paused() && !self.cutscene())
+    }
+
     pub fn person_hits(&self) -> &[p2_unreal::PersonHit] {
         if self.fresh { &self.frame.render.person_hits } else { &[] }
     }
@@ -92,7 +96,7 @@ impl PlayWorld {
     }
 
     pub fn severed_limbs(&self) -> &[p2_unreal::SeveredLimb] {
-        if self.fresh { &self.frame.render.severed_limbs } else { &[] }
+        &self.frame.render.severed_limbs
     }
 
     pub fn fluid_hits(&self) -> &[p2_unreal::FluidHit] {

@@ -4,13 +4,15 @@ use crate::bolton::BoltonHook;
 pub(crate) enum ScriptHook {
     TakeDamage,
     ProcessTraceHit,
+    WeaponFlash,
     Bolton(BoltonHook),
     FluidHit,
     BodyLocation,
     GroundSpeed,
 }
 
-const HOOKS: [(&str, usize, ScriptHook); 9] = [
+const HOOKS: [(&str, usize, ScriptHook); 10] = [
+    ("IncrementFlashCount", 0, ScriptHook::WeaponFlash),
     ("TakeDamage", 5, ScriptHook::TakeDamage),
     ("ProcessTraceHit", 4, ScriptHook::ProcessTraceHit),
     ("DropBoltons", 0, ScriptHook::Bolton(BoltonHook::DropBoltons)),
@@ -41,6 +43,7 @@ mod tests {
         assert_eq!(ScriptHook::of("CheckForFluidHit", 6), Some(ScriptHook::FluidHit));
         assert_eq!(ScriptHook::of("ModifyDamageByBodyLocation", 6), Some(ScriptHook::BodyLocation));
         assert_eq!(ScriptHook::of("SetGroundSpeedOn", 1), Some(ScriptHook::GroundSpeed));
+        assert_eq!(ScriptHook::of("incrementflashcount", 0), Some(ScriptHook::WeaponFlash));
         assert_eq!(ScriptHook::of("Touch", 1), None);
     }
 }

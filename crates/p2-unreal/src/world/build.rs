@@ -140,6 +140,72 @@ mod tests {
     use crate::{LineBlocking, Value, Vm, classes};
 
     #[test]
+    fn script_trace_returns_the_floor_material_with_two_omitted_arguments_and_clears_it_on_a_miss() {
+        use p2_assets::{BspNode, BspSurface, Model, Vert};
+        use p2_script::flags::{CPF_OPTIONAL_PARM, CPF_OUT_PARM, CPF_PARM, FUNC_NATIVE};
+        use p2_test_package::{DefaultValue, Script, token::Token};
+
+        let mut package = PackageBuilder::new("Fixture");
+        let vector = package.struct_type("Vector");
+        for component in ["X", "Y", "Z"] {
+            package.property(vector, component, PropertyType::Float, 0);
+        }
+        let material = package.class("Material", None);
+        package.property(material, "SurfaceType", PropertyType::Byte, 0);
+        let floor = package.object(material, "Floor");
+        package.default_value(floor, "SurfaceType", DefaultValue::Byte(3));
+        let actor = package.class("Actor", None);
+        let surface = package.property(actor, "Surface", PropertyType::ObjectOf(material), 0);
+        let trace = package.function(actor, "Trace", FUNC_NATIVE);
+        let out = CPF_PARM | CPF_OUT_PARM;
+        let opt = CPF_PARM | CPF_OPTIONAL_PARM;
+        for (name, flags) in [("HitLocation", out), ("HitNormal", out), ("End", CPF_PARM), ("Start", opt)] {
+            package.property(trace, name, PropertyType::Struct(vector), flags);
+        }
+        package.property(trace, "Actors", PropertyType::Bool, opt);
+        package.property(trace, "Extent", PropertyType::Struct(vector), opt);
+        package.property(trace, "Material", PropertyType::ObjectOf(material), opt | CPF_OUT_PARM);
+        let probe = package.function(actor, "Probe", 0);
+        let end = package.property(probe, "End", PropertyType::Struct(vector), CPF_PARM);
+        let loc = package.property(probe, "Location", PropertyType::Struct(vector), 0);
+        let normal = package.property(probe, "Normal", PropertyType::Struct(vector), 0);
+        package.script(probe, Script::new().token(Token::Return).token(Token::FinalFunction).object(trace)
+            .token(Token::LocalVariable).object(loc).token(Token::LocalVariable).object(normal)
+            .token(Token::LocalVariable).object(end).token(Token::VectorConst).int(0).int(0).int(10f32.to_bits() as i32)
+            .token(Token::Nothing).token(Token::Nothing).token(Token::InstanceVariable).object(surface).token(Token::EndFunctionParms));
+        let dir = package.write_to_temp("script-floor-material").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let actor = vm.find_class("Fixture", "Actor").unwrap();
+        let level = vm.new_object(actor, None);
+        let walker = vm.new_object(actor, None);
+        let probe = vm.find_function(actor, "Probe").unwrap().unwrap();
+        let plane = [0.0, 0.0, 1.0, 0.0];
+        let model = Model {
+            root_outside: true,
+            points: vec![[-20.0, -20.0, 0.0], [20.0, -20.0, 0.0], [0.0, 20.0, 0.0]],
+            verts: (0..3).map(|point| Vert { point, side: None }).collect(),
+            nodes: vec![BspNode {
+                plane, node_flags: 0, vert_pool: 0, surface: 0, back: None, front: None, coplanar: None, collision_bound: None,
+                render_bound: None, zones: [0; 2], num_vertices: 3, leaves: [-1; 2], section: None, first_vertex: 0, light_map: None,
+            }],
+            surfaces: vec![BspSurface { material: floor, poly_flags: 0, base: 0, normal: 0, texture_u: 0, texture_v: 0, brush_poly: None, actor: 0, plane, light_map_scale: 32.0 }],
+            ..Model::default()
+        };
+        vm.level = Some(level);
+        vm.world.map = Some(probe.package);
+        vm.world.statics = Arc::new(StaticWorld::new(Some(model), Vec::new(), Some(level.0)));
+        let end = |z| [Value::Vector(Vector::new(0.0, 0.0, z))];
+        assert_eq!(vm.call(&probe, Some(walker), actor, end(-10.0)).unwrap(), Some(Value::Object(Some(level))));
+        let Some(Value::Object(Some(hit))) = vm.store.get(walker, "Surface") else { panic!("no floor material") };
+        assert_eq!(vm.store.get(hit, "SurfaceType"), Some(Value::Byte(3)));
+        assert_eq!(vm.call(&probe, Some(walker), actor, end(5.0)).unwrap(), Some(Value::Object(None)));
+        assert_eq!(vm.store.get(walker, "Surface"), Some(Value::Object(None)));
+        assert!(vm.diagnostics.missing_natives.is_empty());
+    }
+
+    #[test]
     fn traces_and_the_particle_line_follow_the_live_collision_flags() {
         let mut package = PackageBuilder::new("Fixture");
         let vector = package.struct_type("Vector");

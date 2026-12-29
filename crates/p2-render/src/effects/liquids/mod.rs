@@ -64,6 +64,7 @@ pub enum MoverPart {
     Pelvis,
     Torso,
     Limb,
+    Detached,
     Head,
 }
 

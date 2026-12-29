@@ -332,7 +332,7 @@ fn log_frame_stats(
     layer: Option<Res<p2_render::effects::liquids::layer::LayerFrame>>,
     particles: Option<Res<p2_render::effects::particle_frame::DrawnParticles>>,
     simulations: Option<Res<Particles>>,
-    mut totals: Local<[usize; 9]>,
+    mut totals: Local<[usize; 13]>,
 ) {
     if let Some(frame) = layer.as_deref().filter(|frame| frame.capacity > 0) {
         totals[0] += 1;
@@ -340,7 +340,7 @@ fn log_frame_stats(
         totals[2] += frame.sources.len();
         totals[3] = totals[3].max(frame.sources.len());
         totals[4] += frame.cleared.len();
-        for (sum, n) in totals[5..].iter_mut().zip(frame.route_stats) {
+        for (sum, n) in totals[5..].iter_mut().zip(frame.route_stats.into_iter().chain(frame.stream_stats)) {
             *sum += n;
         }
     }
@@ -348,7 +348,7 @@ fn log_frame_stats(
         return;
     }
     *since = 0.0;
-    let [samples, tiles, sources, peak, cleared, floor, wall, misses, evicted] = std::mem::take(&mut *totals);
+    let [samples, tiles, sources, peak, cleared, floor, wall, misses, evicted, arcs, contacts, matched, beads] = std::mem::take(&mut *totals);
     if samples != 0 {
         use p2_render::effects::particle_frame::LiquidRole;
         let mut trails = 0;
@@ -360,6 +360,9 @@ fn log_frame_stats(
             }
         }
         let avg = |n: usize| n as f64 / samples as f64;
+        if arcs != 0 {
+            bevy::log::info!("Modern streams over {samples} frames: {arcs} arcs, {contacts} surface contacts, {matched} matched script hits, {beads} impact beads");
+        }
         bevy::log::info!("liquid routes per frame: floor hits {:.1}, wall hits {:.1}, misses {:.1}, evictions {:.2}", avg(floor), avg(wall), avg(misses), avg(evicted));
         bevy::log::info!(
             "liquids over {samples} frames: active tiles {:.1}, sources {:.1} (peak {peak}), slots cleared {:.1} per frame, trail actors now {trails} ({drawn} drawn)",

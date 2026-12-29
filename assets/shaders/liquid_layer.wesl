@@ -30,6 +30,7 @@ const CHAR: f32 = 0.6;
 const DIE: f32 = 3.0;
 const SCORCH_LIFE: f32 = 40.0;
 const ADDS: u32 = 1u;
+const JET: u32 = 4u;
 const BURNING: u32 = 2u;
 const PASTE_FILM: f32 = 0.8;
 const BLOODY_PUKE_SHARE: f32 = 0.6;
@@ -163,9 +164,20 @@ fn cover_of(radius: f32, rel: vec2<f32>) -> f32 {
 fn outline_of(source: Source, rel: vec2<f32>) -> f32 {
     let way = rel / max(length(rel), 1e-3);
     let s = vec2(unit_of(pcg(source.seed)), unit_of(pcg(source.seed ^ 0x68e31da4u))) * 256.0;
-    let lobes = shape_noise(way * SHAPE_LOBES + s) - 0.5;
-    let bumps = shape_noise(way * SHAPE_BUMPS + s.yx) - 0.5;
-    return source.radius + 2.0 * (lobes * SHAPE_LOBE + bumps * SHAPE_BUMP) * max(source.radius - SHAPE_LEAST, 0.0);
+    let watery = source.kind == URINE || source.kind == BLOODY_URINE;
+    let paste = source.kind == PUKE || source.kind == BLOODY_PUKE;
+    let fuel = source.kind == GAS;
+    let lobes = shape_noise(way * select(SHAPE_LOBES, 1.65, watery || paste) + s) - 0.5;
+    let bumps = shape_noise(way * select(SHAPE_BUMPS, 5.2, watery || paste) + s.yx) - 0.5;
+    var profile = lobes * SHAPE_LOBE + bumps * SHAPE_BUMP;
+    if watery {
+        profile = 0.22 * lobes + 0.22 * bumps;
+    } else if paste {
+        profile = 0.32 * lobes + 0.12 * bumps;
+    } else if fuel {
+        profile = 0.13 * lobes + 0.06 * bumps + 0.04;
+    }
+    return source.radius + 2.0 * profile * max(source.radius - SHAPE_LEAST, 0.0);
 }
 
 @group(0) @binding(0) var<uniform> step: Step;
@@ -312,14 +324,33 @@ fn hold(@builtin(global_invocation_id) id: vec3<u32>) {
             outline = outline_of(source, rel);
         }
         let plane = source.z + dot(vec2(source.grade_x, source.grade_y), rel);
-        let cover = cover_of(outline, rel) * (1.0 - smoothstep(HOLD_BAND, 2.0 * HOLD_BAND, abs(floor_here - plane)));
+        var footprint = rel;
+        if (source.adds & JET) != 0u {
+            let slide = unpack2x16snorm(source.seed);
+            let strength = length(slide);
+            if strength > 0.01 {
+                let axis = slide / strength;
+                let stretch = 1.0 + 0.55 * min(strength, 1.0);
+                footprint = vec2(dot(rel, axis) / stretch, dot(rel, vec2(-axis.y, axis.x)) * stretch);
+            }
+        }
+        let cover = cover_of(outline, footprint) * (1.0 - smoothstep(HOLD_BAND, 2.0 * HOLD_BAND, abs(floor_here - plane)));
         if cover <= 0.0 {
             continue;
         }
         var added = 0.0;
         if holds {
             let reach = length(rel) / max(outline, 1.0);
-            let least = source.amount * refill * cover * sqrt(saturate(1.0 - reach * reach));
+            let dome = sqrt(saturate(1.0 - reach * reach));
+            var height = dome;
+            if source.kind == URINE || source.kind == BLOODY_URINE {
+                height = dome * (0.34 + 0.66 * dome * dome);
+            } else if source.kind == PUKE || source.kind == BLOODY_PUKE {
+                height = dome * (0.24 + 0.76 * (1.0 - smoothstep(0.38, 0.86, reach)));
+            } else if source.kind == GAS {
+                height = 0.85 * smoothstep(0.0, 0.58, dome);
+            }
+            let least = source.amount * refill * cover * height;
             pin = max(pin, least);
             added = max(least - depth, 0.0);
         } else {

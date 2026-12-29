@@ -62,6 +62,18 @@ impl Places {
         }
     }
 
+    pub(super) fn limb_transition(&mut self, limb: &p2_unreal::SeveredLimb, now: &ActorSnapshot) -> bool {
+        if limb.impacted {
+            return self.gliding.remove(&limb.actor).is_some();
+        }
+        let Some(launch) = limb.launch else { return false };
+        if now.gone || now.attachment.is_some() || (launch.0 - now.location).size() > 12.0 || self.glides(limb.actor) {
+            return false;
+        }
+        self.gliding.insert(limb.actor, [launch; 2]);
+        true
+    }
+
     pub(crate) fn glides(&self, actor: ObjectId) -> bool {
         self.gliding.contains_key(&actor)
     }
@@ -112,6 +124,23 @@ mod tests {
 
     fn bone_frame(location: [f32; 3]) -> BoneFrame {
         BoneFrame { location: location.into(), axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into(), [0.0, 0.0, 1.0].into()] }
+    }
+
+    #[test]
+    fn a_severed_mesh_interpolates_from_its_own_launch_until_an_impact() {
+        let mut places = Places::default();
+        let now = ActorSnapshot::kept_at([8.0, 0.0, 0.0], None);
+        let mut limb = p2_unreal::SeveredLimb {
+            actor: id(1), at: now.location, velocity: Vector::ZERO, launch: Some((Vector::ZERO, now.rotation)), impacted: false,
+        };
+        assert!(places.limb_transition(&limb, &now));
+        let half = Glide { to_mid: 1.0, to_newest: 0.5 };
+        assert_eq!(places.shown(limb.actor, &now, half).unwrap().0.x, 4.0);
+        limb.impacted = true;
+        assert!(places.limb_transition(&limb, &now));
+        assert_eq!(places.shown(limb.actor, &now, half).unwrap().0.x, 8.0);
+        limb.impacted = false;
+        assert!(!places.limb_transition(&limb, &ActorSnapshot::kept_at([90.0, 0.0, 0.0], None)));
     }
 
     #[test]

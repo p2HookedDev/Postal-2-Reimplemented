@@ -71,6 +71,7 @@ const MOST_FLUID_DETAIL: i32 = 11;
 const NEAR_FOREVER: f32 = 3600.0;
 pub(crate) const SCORCH_LIFE: f32 = 40.0;
 pub(crate) const ADDS: u32 = 1;
+const JET: u32 = 4;
 pub(crate) const BURNING: u32 = 2;
 /// Frame buffer blending 7, which no game projector uses, marks the decal as liquid. Its slot rides in bits 8 to 15.
 const LIQUID_DECAL_TAG: u32 = 0x8000_0000 | 0x10_0000 | 0xf_0000 | 7;
@@ -150,6 +151,7 @@ pub struct LayerSource {
 pub(crate) enum Feed {
     Hold(f32),
     Add(f32),
+    Jet(f32, Vector),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -167,6 +169,7 @@ impl Feeding {
         match self.feed {
             Feed::Hold(_) => self.radius * SHAPE_REACH,
             Feed::Add(_) => self.radius,
+            Feed::Jet(..) => self.radius * 1.6,
         }
     }
 
@@ -191,6 +194,8 @@ pub struct LayerFrame {
     pub sources: Vec<LayerSource>,
     pub cleared: Vec<u32>,
     pub route_stats: [usize; 4],
+    /// Visible arcs, surface contacts, matched script hits and new impact beads.
+    pub stream_stats: [usize; 4],
     pub floors: Vec<(u32, Arc<Vec<f32>>)>,
     pub atlas: Option<AssetId<Image>>,
     pub reach: Option<AssetId<ShaderBuffer>>,
@@ -210,6 +215,7 @@ impl Default for LayerFrame {
             kicks: Vec::new(),
             cleared: Vec::new(),
             route_stats: [0; 4],
+            stream_stats: [0; 4],
             floors: Vec::new(),
             atlas: None,
             reach: None,
@@ -654,10 +660,15 @@ fn layer_source(feeding: &Feeding, local: Vector, ground: f32, [grade_x, grade_y
     let (amount, adds) = match feeding.feed {
         Feed::Hold(depth) => (depth, 0),
         Feed::Add(volume) => (volume, ADDS),
+        Feed::Jet(volume, _) => (volume, ADDS | JET),
     };
     let adds = if feeding.burning { adds | BURNING } else { adds };
     let [x, y, z] = [feeding.at.x, feeding.at.y, feeding.at.z].map(|v| v.round() as i32);
     let seed = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ z.wrapping_mul(83_492_791)) as u32;
+    let seed = if let Feed::Jet(_, way) = feeding.feed {
+        let pack = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16 as u32;
+        pack(way.x) | (pack(way.y) << 16)
+    } else { seed };
     LayerSource { x: local.x, y: local.y, radius: feeding.radius / TEXEL, amount, kind: f32::from(feeding.kind as u8), adds, seed, z: ground, grade_x, grade_y }
 }
 
@@ -1024,6 +1035,10 @@ impl LiquidLayer {
         let [normal, along, across] = PlaneKey::axes(plane.yaw, plane.pitch);
         let flat = Vector::new(feeding.at.dot(along), feeding.at.dot(across), 0.0);
         let ground = plane.plane() + normal.dot(Vector::new(level.origin.x, level.origin.z, level.origin.y));
+        let mut feeding = *feeding;
+        if let Feed::Jet(_, way) = &mut feeding.feed {
+            *way = Vector::new(way.dot(along), way.dot(across), 0.0);
+        }
         for [u, v] in touched(flat, feeding.reach() + ROOM) {
             self.plane_tile(PlaneKey { u, v, ..plane }, level, cleared, commands);
         }
@@ -1032,7 +1047,7 @@ impl LiquidLayer {
             let Some(tile) = self.planes.get_mut(&key) else { continue };
             tile.last_fed = level.now;
             let local = (flat - Vector::new(u as f32 * TILE, v as f32 * TILE, 0.0)) * (1.0 / TEXEL);
-            tile.feed(layer_source(feeding, local, ground, [0.0; 2]), by_slot);
+            tile.feed(layer_source(&feeding, local, ground, [0.0; 2]), by_slot);
         }
     }
 
@@ -1253,6 +1268,19 @@ mod tests {
         let other = layer_source(&Feeding { at: Vector::new(260.0, -30.0, 12.0), ..puddle }, Vector::ZERO, 12.0, [0.0; 2]);
         assert_ne!(here.seed, other.seed);
         assert_eq!((puddle.reach(), Feeding { feed: Feed::Add(5.0), ..puddle }.reach()), (20.0 * SHAPE_REACH, 20.0));
+    }
+
+    #[test]
+    fn jet_direction_uses_the_outline_word_without_changing_volume_or_ignition() {
+        let layer = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_layer.wesl"));
+        assert_eq!(shader_const(layer, "JET") as u32, JET);
+        let jet = Feeding {
+            at: Vector::ZERO, radius: 4.0, kind: FluidType::Gas, feed: Feed::Jet(0.5, Vector::new(-0.5, 0.75, 0.0)), burning: true, normal: Vector::new(0.0, 0.0, 1.0),
+        };
+        let source = layer_source(&jet, Vector::ZERO, 0.0, [0.0; 2]);
+        assert_eq!((source.adds, source.amount), (ADDS | JET | BURNING, 0.5));
+        assert_eq!((source.seed as i16, (source.seed >> 16) as i16), (-16384, 24575));
+        assert!(jet.reach() >= 1.55 * jet.radius);
     }
 
     #[test]
