@@ -1,6 +1,6 @@
 use rapier3d::prelude::*;
 
-use crate::{BodyId, Impact, MAX_STEPS, MOVER_REACH, STEP, World, ragdoll, steps_owed};
+use crate::{BodyId, Impact, MAX_STEPS, STEP, World, ragdoll, steps_owed};
 
 const STILL_SPIN: f32 = 0.032;
 const STILL_ACCELERATION: f32 = 11.2;
@@ -80,9 +80,10 @@ impl World {
         impacts
     }
 
-    pub fn step_into(&mut self, dt: f32, impacts: &mut Vec<Impact>) {
+    /// Returns whether any fixed step ran. Pending impulses must reach the solver before speed limits.
+    pub fn step_into(&mut self, dt: f32, impacts: &mut Vec<Impact>) -> bool {
         if dt <= 0.0 {
-            return;
+            return false;
         }
         let time = dt.min(MAX_STEPS as f32 * STEP);
         for handle in self.forced.drain(..) {
@@ -97,13 +98,19 @@ impl World {
         let (steps, owed) = steps_owed(self.owed + dt);
         self.owed = owed;
         if steps == 0 {
-            return;
+            return false;
+        }
+        for (handle, impulse) in self.pending_impulses.drain() {
+            if let Some(body) = self.bodies.get_mut(handle) {
+                body.apply_impulse(impulse, true);
+            }
         }
         self.parameters.dt = STEP;
         let moves: Vec<(RigidBodyHandle, Pose, Pose)> = self.moving.drain().filter_map(|(handle, to)| Some((handle, *self.bodies.get(handle)?.position(), to))).collect();
         self.wake_near_movers(&moves);
         self.wake_joined();
         for substep in 1..=steps {
+            self.prepare_wheels();
             if substep == steps {
                 self.before.clear();
                 self.before.extend(self.bodies.iter().filter(|(_, body)| body.is_dynamic() && !body.is_sleeping()).map(|(handle, body)| (handle, *body.position())));
@@ -128,6 +135,7 @@ impl World {
                 &self.hooks,
                 &self.hooks,
             );
+            self.tire_adhesion();
             self.hold_cones(STEP);
             self.settle_ragdolls();
             self.judge_stillness();
@@ -146,6 +154,7 @@ impl World {
             self.started = started;
             impacts.append(&mut self.hooks.impacts.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         }
+        true
     }
 
     fn judge_stillness(&mut self) {
@@ -170,10 +179,11 @@ impl World {
 
     fn wake_near_movers(&mut self, moves: &[(RigidBodyHandle, Pose, Pose)]) {
         let colliders = &self.colliders;
+        let margin = self.parameters.prediction_distance();
         let reach: Vec<Aabb> = moves
             .iter()
             .filter_map(|&(handle, _, to)| {
-                let swept = |c: &Collider| Some(c.compute_aabb().merged(&c.shape().compute_aabb(&(to * *c.position_wrt_parent()?))).loosened(MOVER_REACH));
+                let swept = |c: &Collider| Some(c.compute_aabb().merged(&c.shape().compute_aabb(&(to * *c.position_wrt_parent()?))).loosened(margin));
                 self.bodies.get(handle)?.colliders().iter().filter_map(|&c| colliders.get(c)).filter_map(swept).reduce(|a, b| a.merged(&b))
             })
             .collect();

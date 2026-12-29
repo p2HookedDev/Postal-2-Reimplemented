@@ -5,7 +5,8 @@ const HALF: [f32; 3] = [300.0, 300.0, 150.0];
 const MAX_SPEED: f32 = 1000.0;
 const STEP: f32 = 1.0 / 60.0;
 
-fn add_room(world: &mut World) {
+fn room() -> World {
+    let mut world = World::new(GRAVITY.into());
     let [x, y, z] = HALF;
     let walls: [[[f32; 3]; 4]; 6] = [
         [[-x, -y, -z], [x, -y, -z], [x, y, -z], [-x, y, -z]],
@@ -18,6 +19,7 @@ fn add_room(world: &mut World) {
     let vertices: Vec<[f32; 3]> = walls.iter().flatten().copied().collect();
     let triangles = (0..6u32).flat_map(|w| [[w * 4, w * 4 + 1, w * 4 + 2], [w * 4, w * 4 + 2, w * 4 + 3]]).collect();
     world.add_static_mesh(&vertices, triangles).unwrap();
+    world
 }
 
 fn add_slab(world: &mut World, near: f32, far: f32) {
@@ -28,6 +30,12 @@ fn add_slab(world: &mut World, near: f32, far: f32) {
 
 fn outside(p: p2_math::Vector) -> f32 {
     (0..3).map(|i| p[i].abs() - HALF[i]).fold(f32::MIN, f32::max)
+}
+
+fn test_part(shape: Shape, location: p2_math::Vector, rotation: [f32; 4], length: f32) -> PartParams {
+    let mass = 0.05;
+    let inertia = p2_physics::shapes_inertia(std::slice::from_ref(&shape), mass).unwrap();
+    PartParams { shapes: vec![shape], location, rotation, mass, center_of_mass: [length / 2.0, 0.0, 0.0].into(), inertia, velocity: [0.0; 3].into() }
 }
 
 fn corpse(at: [f32; 3]) -> RagdollParams {
@@ -49,15 +57,7 @@ fn corpse(at: [f32; 3]) -> RagdollParams {
     for (i, &(parent, offset, length, radius)) in BONES.iter().enumerate() {
         origins[i] = [0, 1, 2].map(|k| origins[parent][k] + offset[k]);
         let shape = if length == 0.0 { Shape::Sphere([0.0; 3].into(), radius) } else { Shape::Capsule([0.0; 3].into(), [length, 0.0, 0.0].into(), radius) };
-        parts.push(PartParams {
-            shapes: vec![shape.clone()],
-            location: [0, 1, 2].map(|k| at[k] + origins[i][k]).into(),
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            mass: 0.05,
-            center_of_mass: [length / 2.0, 0.0, 0.0].into(),
-            inertia: p2_physics::shapes_inertia(&[shape], 0.05).unwrap(),
-            velocity: [0.0; 3].into(),
-        });
+        parts.push(test_part(shape, [0, 1, 2].map(|k| at[k] + origins[i][k]).into(), [0.0, 0.0, 0.0, 1.0], length));
         if i > 0 {
             joints.push(JointParams {
                 child: i,
@@ -66,11 +66,12 @@ fn corpse(at: [f32; 3]) -> RagdollParams {
                 child_axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()],
                 parent_anchor: offset.into(),
                 parent_axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()],
-                limit: JointLimit::Cone { swing: Some([1.3, 1.3]), twist: Some(0.4) },
+                limit: JointLimit::Cone { swing: Some(p2_physics::AngularLimit { angles: [1.3, 1.3], stiffness: 100.0, damping: 1.0 }), twist: Some(0.4) },
             });
         }
     }
-    RagdollParams { parts, joints, linear_damping: 0.2, angular_damping: 0.2, friction: 0.3, restitution: 0.0, asleep: false }
+    let no_collision = joints.iter().map(|j| [j.child, j.parent]).collect();
+    RagdollParams { parts, joints, no_collision, linear_damping: 0.2, angular_damping: 0.2, friction: 0.3, restitution: 0.0, asleep: false }
 }
 
 struct Lcg(u32);
@@ -104,8 +105,7 @@ fn length(v: p2_math::Vector) -> f32 {
 #[test]
 fn limbs_started_through_a_wall_come_back() {
     for frame in [STEP, 0.05] {
-        let mut world = World::new(GRAVITY.into());
-        add_room(&mut world);
+        let mut world = room();
         let bodies = world.add_ragdoll(&corpse([HALF[0] - 25.0, 0.0, -HALF[2] + 30.0]));
         for _ in 0..(3.0 / frame) as u32 {
             step(&mut world, &bodies, frame);
@@ -119,8 +119,7 @@ fn limbs_started_through_a_wall_come_back() {
 fn limbs_started_through_a_thin_wall_come_back_without_a_fling() {
     for thickness in [64.0, 0.0] {
         let (near, far) = (100.0 - thickness, 100.0);
-        let mut world = World::new(GRAVITY.into());
-        add_room(&mut world);
+        let mut world = room();
         add_slab(&mut world, near, far);
         let bodies = world.add_ragdoll(&corpse([near - 20.0, 0.0, -HALF[2] + 30.0]));
         let mut top = 0.0f32;
@@ -138,8 +137,7 @@ fn limbs_started_through_a_thin_wall_come_back_without_a_fling() {
 fn hard_kicks_in_a_corner_stay_in_the_room() {
     for seed in 1..=20 {
         let mut rng = Lcg(seed * 7919);
-        let mut world = World::new(GRAVITY.into());
-        add_room(&mut world);
+        let mut world = room();
         let bodies = world.add_ragdoll(&corpse([HALF[0] - 60.0, HALF[1] - 40.0, -HALF[2] + 20.0]));
         for frame in 0..240 {
             if frame % 12 == 0 && frame < 120 {
@@ -157,8 +155,7 @@ fn hard_kicks_in_a_corner_stay_in_the_room() {
 fn a_corpse_fired_at_a_thin_wall_stays_on_its_side() {
     for frame in [STEP, 0.05] {
         let (near, far) = (92.0, 100.0);
-        let mut world = World::new(GRAVITY.into());
-        add_room(&mut world);
+        let mut world = room();
         add_slab(&mut world, near, far);
         let bodies = world.add_ragdoll(&corpse([near - 60.0, 0.0, 0.0]));
         for &b in &bodies {
@@ -173,11 +170,7 @@ fn a_corpse_fired_at_a_thin_wall_stays_on_its_side() {
 }
 
 fn settled_pile(world: &mut World, count: usize) -> Vec<BodyId> {
-    add_room(world);
-    let mut all = Vec::new();
-    for i in 0..count {
-        all.extend(world.add_ragdoll(&corpse([(i % 3) as f32 * 8.0, (i / 3) as f32 * 8.0, -HALF[2] + 30.0 + i as f32 * 25.0])));
-    }
+    let all: Vec<_> = dropped_corpses(world, count).into_iter().flatten().collect();
     for _ in 0..1200 {
         world.step(STEP);
     }
@@ -185,9 +178,33 @@ fn settled_pile(world: &mut World, count: usize) -> Vec<BodyId> {
 }
 
 #[test]
+fn a_passing_mover_only_wakes_a_corpse_when_it_reaches_it() {
+    let mut world = room();
+    let parts = settled_pile(&mut world, 1);
+    assert!(asleep(&world, &parts));
+    let before = centres(&world, &parts);
+    let top = before.iter().map(|p| p.z).fold(f32::MIN, f32::max);
+    let rotation = [0.0, 0.0, 0.0, 1.0];
+    let start = [before[0].x, before[0].y, top + 36.0];
+    let mover = world.add_mover(&[Shape::Sphere([0.0; 3].into(), 16.0)], start.into(), rotation).unwrap();
+    let mut peak = 0.0f32;
+    for frame in 0..180 {
+        world.move_mover(mover, [start[0] + (frame as f32 * 0.1).sin(), start[1], start[2]].into(), rotation);
+        world.step(STEP);
+        for (&part, &at) in parts.iter().zip(&before) {
+            peak = peak.max((world.center_of_mass(part).unwrap() - at).size());
+        }
+    }
+    assert!(asleep(&world, &parts) && peak == 0.0, "peak displacement {peak}, wakes {}", world.wakes);
+    world.move_mover(mover, [start[0], start[1], before[0].z + 23.0].into(), rotation);
+    world.step(STEP);
+    assert!(!asleep(&world, &parts));
+}
+
+#[test]
 fn a_pile_of_corpses_goes_to_sleep() {
     for count in [2, 3, 5, 8] {
-        let mut world = World::new(GRAVITY.into());
+        let mut world = room();
         let all = settled_pile(&mut world, count);
         let awake = all.iter().filter(|&&b| !world.is_sleeping(b)).count();
         assert_eq!(awake, 0, "{count} corpses: {awake} of {} parts awake", all.len());
@@ -196,7 +213,7 @@ fn a_pile_of_corpses_goes_to_sleep() {
 
 #[test]
 fn a_kick_moves_a_sleeping_pile_at_full_strength() {
-    let mut world = World::new(GRAVITY.into());
+    let mut world = room();
     let all = settled_pile(&mut world, 8);
     let before = centres(&world, &all);
     world.apply_impulse(all[0], [0.0, 0.0, 60.0].into(), None);
@@ -236,15 +253,7 @@ fn kneeling(sink: f32) -> RagdollParams {
     let mut joints = Vec::new();
     for (i, &(parent, anchor, location, rotation, length, radius)) in bones.iter().enumerate() {
         let shape = if length == 0.0 { Shape::Sphere([0.0; 3].into(), radius) } else { Shape::Capsule([0.0; 3].into(), [length, 0.0, 0.0].into(), radius) };
-        parts.push(PartParams {
-            shapes: vec![shape.clone()],
-            location: location.into(),
-            rotation,
-            mass: 0.05,
-            center_of_mass: [length / 2.0, 0.0, 0.0].into(),
-            inertia: p2_physics::shapes_inertia(&[shape], 0.05).unwrap(),
-            velocity: [0.0; 3].into(),
-        });
+        parts.push(test_part(shape, location.into(), rotation, length));
         if i > 0 {
             joints.push(JointParams {
                 child: i,
@@ -253,18 +262,18 @@ fn kneeling(sink: f32) -> RagdollParams {
                 child_axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()],
                 parent_anchor: anchor.into(),
                 parent_axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()],
-                limit: JointLimit::Cone { swing: Some([1.8, 1.8]), twist: Some(0.4) },
+                limit: JointLimit::Cone { swing: Some(p2_physics::AngularLimit { angles: [1.8, 1.8], stiffness: 100.0, damping: 1.0 }), twist: Some(0.4) },
             });
         }
     }
-    RagdollParams { parts, joints, linear_damping: 0.2, angular_damping: 0.2, friction: 0.3, restitution: 0.0, asleep: false }
+    let no_collision = joints.iter().map(|j| [j.child, j.parent]).collect();
+    RagdollParams { parts, joints, no_collision, linear_damping: 0.2, angular_damping: 0.2, friction: 0.3, restitution: 0.0, asleep: false }
 }
 
 #[test]
 fn a_kneeling_corpse_is_not_thrown() {
     for sink in [-6.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 12.0, 20.0] {
-        let mut world = World::new(GRAVITY.into());
-        add_room(&mut world);
+        let mut world = room();
         let bodies = world.add_ragdoll(&kneeling(sink));
         let start = centres(&world, &bodies);
         let (mut top, mut rise) = (0.0f32, 0.0f32);
@@ -283,8 +292,7 @@ fn a_kneeling_corpse_is_not_thrown() {
 #[test]
 fn a_prop_with_its_origin_under_the_floor_stays_on_it() {
     let floor = -HALF[2];
-    let mut world = World::new(GRAVITY.into());
-    add_room(&mut world);
+    let mut world = room();
     let corners: Vec<[f32; 3]> = (0..8).map(|i| [if i & 1 == 0 { -20.0 } else { 20.0 }, if i & 2 == 0 { -20.0 } else { 20.0 }, if i & 4 == 0 { 10.0 } else { 50.0 }]).collect();
     let prop = world.add_body(&BodyParams {
         shapes: vec![Shape::Hull(corners)],
@@ -380,12 +388,8 @@ fn a_body_with_half_gravity_falls_half_as_far() {
 
 #[test]
 fn a_pile_goes_to_sleep_when_the_frame_times_vary() {
-    let mut world = World::new(GRAVITY.into());
-    add_room(&mut world);
-    let mut all = Vec::new();
-    for i in 0..5 {
-        all.extend(world.add_ragdoll(&corpse([(i % 3) as f32 * 8.0, (i / 3) as f32 * 8.0, -HALF[2] + 30.0 + i as f32 * 25.0])));
-    }
+    let mut world = room();
+    let all: Vec<_> = dropped_corpses(&mut world, 5).into_iter().flatten().collect();
     let mut random = Lcg(7);
     let mut time = 0.0;
     while time < 15.0 {
@@ -398,7 +402,6 @@ fn a_pile_goes_to_sleep_when_the_frame_times_vary() {
 }
 
 fn dropped_corpses(world: &mut World, count: usize) -> Vec<Vec<BodyId>> {
-    add_room(world);
     (0..count).map(|i| world.add_ragdoll(&corpse([(i % 3) as f32 * 8.0, (i / 3) as f32 * 8.0, -HALF[2] + 30.0 + i as f32 * 25.0]))).collect()
 }
 
@@ -408,7 +411,7 @@ fn asleep(world: &World, corpse: &[BodyId]) -> bool {
 
 #[test]
 fn corpses_of_a_pile_fall_asleep_one_by_one() {
-    let mut world = World::new(GRAVITY.into());
+    let mut world = room();
     let corpses = dropped_corpses(&mut world, 5);
     let mut some_before_all = false;
     for _ in 0..1200 {
@@ -422,8 +425,7 @@ fn corpses_of_a_pile_fall_asleep_one_by_one() {
 
 #[test]
 fn waking_one_part_wakes_the_sleeping_corpses_piled_with_it() {
-    let mut world = World::new(GRAVITY.into());
-    add_room(&mut world);
+    let mut world = room();
     let piled: Vec<Vec<BodyId>> = [0.0, 10.0].iter().map(|&x| world.add_ragdoll(&corpse([x, 0.0, 0.0]))).collect();
     let apart = world.add_ragdoll(&corpse([200.0, 0.0, 0.0]));
     for &part in piled.iter().flatten().chain(&apart) {
@@ -437,8 +439,7 @@ fn waking_one_part_wakes_the_sleeping_corpses_piled_with_it() {
 
 #[test]
 fn a_corpse_trembling_in_place_goes_to_rest() {
-    let mut world = World::new(GRAVITY.into());
-    add_room(&mut world);
+    let mut world = room();
     let parts = world.add_ragdoll(&corpse([0.0, 0.0, -HALF[2] + 30.0]));
     for step in 0..600 {
         if step >= 60 {
@@ -449,4 +450,34 @@ fn a_corpse_trembling_in_place_goes_to_rest() {
     }
     let awake = parts.iter().filter(|&&b| !world.is_sleeping(b)).count();
     assert_eq!(awake, 0, "{awake} of {} parts awake", parts.len());
+}
+
+#[test]
+fn isolated_falls_settle_without_waking_again() {
+    for offset in [0.0, 30000.0, 75000.0] {
+        check_isolated_falls(offset);
+    }
+}
+
+fn check_isolated_falls(offset: f32) {
+    let mut rng = Lcg(22);
+    let floor = [[-900., -900., 0.], [900., -900., 0.], [900., 900., 0.], [-900., 900., 0.]].map(|[x, y, z]| [x + offset, y + offset, z]);
+    let mut rig = corpse([offset, offset, 70.0]);
+    rig.friction = 0.5;
+    rig.restitution = 0.3;
+    for case in 0..32 {
+        let mut world = World::new(GRAVITY.into());
+        world.add_static_mesh(&floor, vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+        let parts = world.add_ragdoll(&rig);
+        let impulse = [(); 3].map(|_| rng.unit() * 16.0);
+        world.apply_impulse(parts[case % parts.len()], impulse.into(), None);
+        let mut sleeping = false;
+        for _ in 0..480 {
+            step(&mut world, &parts, STEP);
+            let resting = asleep(&world, &parts);
+            assert!(!sleeping || resting, "fall {case} at {offset} woke without a hit");
+            sleeping = resting;
+        }
+        assert!(sleeping, "fall {case} at {offset} never settled");
+    }
 }

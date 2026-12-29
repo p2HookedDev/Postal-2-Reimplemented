@@ -2,6 +2,8 @@ use p2_math::{Rotator, Vector};
 use p2_physics::{HingeDrive, HingeMotor, JointCollision, JointFrame, JointKind, PlacedJoint, Steering, Suspension};
 
 use super::{FORCE_SCALE, TORQUE_SCALE};
+use crate::classes::{KCarWheelJoint as Wheel, KTire};
+use p2_physics::{TireMaterial, WheelControl};
 use crate::enums::{EHingeType, EPhysics};
 use crate::states::Event;
 use crate::native::Field;
@@ -11,6 +13,21 @@ use crate::{Error, LoaderRef, ObjectId, ObjectStore, Value, Vm, classes};
 const KARMA_UNIT: f32 = p2_physics::UNITS_PER_METER;
 /// Script angles and turn rates count 65536 to a full turn.
 const ANGLE_UNIT: f32 = std::f32::consts::TAU / 65536.0;
+const WHEEL_UNIT: f32 = std::f32::consts::TAU / 65535.0;
+
+fn wheel_control(torque: f32, brake: f32, speed: f32, steer: f32, gap: f32, steer_speed: f32, steer_torque: f32) -> WheelControl {
+    let active = |t: f32| if t.abs() > 0.01 { t * TORQUE_SCALE } else { 0.0 };
+    WheelControl {
+        torque: active(torque),
+        brake: active(brake.max(0.0)),
+        speed: speed * WHEEL_UNIT,
+        // Retail projects the axle onto the negative third frame axis.
+        steer: -steer * WHEEL_UNIT,
+        gap: gap * WHEEL_UNIT,
+        steer_speed: steer_speed * WHEEL_UNIT,
+        steer_torque: steer_torque.abs() * TORQUE_SCALE,
+    }
+}
 /// Script hinge angles count the first body's turn against the second; ours count the second's against the first.
 const HINGE_TURN: f32 = -ANGLE_UNIT;
 const HALF_TURN: f32 = 32768.0;
@@ -102,6 +119,9 @@ impl<L: LoaderRef> Vm<L> {
         };
         let Some(first_body) = self.karma_body(first) else { return self.joint_failed(joint, "has no valid bodies") };
         let second_body = second.and_then(|actor| self.karma_body(actor));
+        if second.is_some() && second_body.is_none() && self.store.is_a(joint, JointClass::CarWheel.name()) {
+            return self.joint_failed(joint, "has no valid wheel body");
+        }
         if second_body == Some(first_body) {
             return self.joint_failed(joint, "joins a body to itself");
         }
@@ -182,9 +202,46 @@ impl<L: LoaderRef> Vm<L> {
         Some([force, torque * (KARMA_UNIT / TORQUE_SCALE)])
     }
 
-    pub(super) fn karma_hinges_tick(&mut self) {
+    pub(super) fn karma_wheel_controls(&mut self) {
+        let Some(world) = &mut self.karma.world else { return };
+        for (&joint, &id) in &self.karma.joints {
+            if !self.store.is_a(joint, JointClass::CarWheel.name()) {
+                continue;
+            }
+            let [torque, brake, speed, steer, gap, rate, limit] = [
+                Wheel::KMotorTorque, Wheel::KBraking, Wheel::KMaxSpeed, Wheel::KSteerAngle,
+                Wheel::KProportionalGap, Wheel::KMaxSteerSpeed, Wheel::KMaxSteerTorque,
+            ].map(|field| self.store.read_or(joint, field, 0.0));
+            world.set_wheel_control(id, wheel_control(torque, brake, speed, steer, gap, rate, limit));
+            let tire = wheel_tire(&self.store, joint);
+            world.set_tire_material(id, tire.map(|actor| {
+                let [roll, lateral, roll_slip, lateral_slip, min_slip, slip_rate, restitution] = [
+                    KTire::RollFriction, KTire::LateralFriction, KTire::RollSlip, KTire::LateralSlip,
+                    KTire::MinSlip, KTire::SlipRate, KTire::Restitution,
+                ].map(|field| self.store.read_or(actor, field, 0.0));
+                TireMaterial {
+                    friction: [roll, lateral], max_slip: [roll_slip, lateral_slip], min_slip, slip_rate, restitution,
+                    softness: self.store.read_or(actor, KTire::Softness, 0.0),
+                    adhesion: self.store.read_or(actor, KTire::Adhesion, 0.0) * FORCE_SCALE,
+                }
+            }));
+        }
+    }
+
+    pub(super) fn karma_joint_feedback(&mut self) {
         let super::Karma { world: Some(world), joints, hinge_motors, hinge_angles, .. } = &mut self.karma else { return };
         for (&joint, &id) in joints.iter() {
+            if let Some(state) = world.wheel_state(id) {
+                self.store.set(joint, Wheel::KWheelHeight, Value::Float(state.height));
+                self.store.set(joint, Wheel::KWheelOnGround, Value::Bool(state.slip.is_some()));
+                let Some(tire) = wheel_tire(&self.store, joint) else { continue };
+                self.store.set(tire, KTire::GroundSlipVel, Value::Float(state.slip.map_or(0.0, |v| v.size())));
+                if let Some(slip) = state.slip {
+                    self.store.set_vector(tire, KTire::GroundSlipVec, slip);
+                    self.store.set(tire, KTire::SpinSpeed, Value::Float(state.spin.abs() / WHEEL_UNIT));
+                }
+                continue;
+            }
             if !self.store.is_a(joint, JointClass::Hinge.name()) {
                 continue;
             }
@@ -223,6 +280,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
+fn wheel_tire(store: &ObjectStore, joint: ObjectId) -> Option<ObjectId> {
+    let tire = store.read_or(joint, classes::KConstraint::KConstraintActor2, None)?;
+    (store.is_a(tire, "KTire") && store.read_or(tire, KTire::WheelJoint, None) == Some(joint)).then_some(tire)
+}
+
 fn wanted_angle(store: &ObjectStore, joint: ObjectId) -> f32 {
     let wanted = if store.read_or(joint, classes::KHinge::KUseAltDesired, false) { classes::KHinge::KAltDesiredAngle } else { classes::KHinge::KDesiredAngle };
     store.read_or(joint, wanted, 0.0)
@@ -250,6 +312,16 @@ fn body_frame(anchor: Vector, axes: [Vector; 2], body: Option<(Vector, Rotator)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_units_and_dead_band_follow_the_actor_tick() {
+        let c = wheel_control(-2.0, 0.01, 65535.0, 16383.75, 0.0, 65535.0, 3.0);
+        assert_eq!((c.torque, c.brake, c.steer_torque), (-5000.0, 0.0, 7500.0));
+        assert!((c.speed - std::f32::consts::TAU).abs() < 1e-5);
+        assert!((c.steer + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        let c = wheel_control(-0.01, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!((c.torque, c.brake), (0.0, 2500.0));
+    }
 
     fn near(a: Vector, b: [f32; 3]) -> bool {
         (a - Vector::from(b)).size() < 1e-3
@@ -304,12 +376,9 @@ mod tests {
         assert_eq!(kind(EHingeType::Controlled), Some(JointKind::Hinge(HingeDrive::Motor(motor))));
     }
 
-    #[test]
-    fn every_hinge_writes_its_angle_through_whole_turns_and_a_controlled_one_drives_back_toward_the_wanted_angle() {
-        use p2_physics::{BodyParams, Bounce, Inertia, Shape, World};
-        let (mut vm, joint) = hinge_vm();
-        let mut world = World::new(Vector::ZERO);
-        let params = BodyParams {
+    fn test_body() -> p2_physics::BodyParams {
+        use p2_physics::{BodyParams, Bounce, Inertia, Shape};
+        BodyParams {
             shapes: vec![Shape::Box([10.0; 3].into())],
             location: Vector::ZERO,
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -324,8 +393,68 @@ mod tests {
             allow_yaw: false,
             inertia: Inertia::Shape,
             com_offset: Vector::ZERO,
-        };
-        let body = world.add_body(&params);
+        }
+    }
+
+    #[test]
+    fn live_wheel_fields_drive_the_tire_without_a_constraint_refresh() {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        let mut package = PackageBuilder::new("Fixture");
+        let actor = package.class("Actor", None);
+        let constraint = package.class("KConstraint", Some(actor));
+        package.property(constraint, "KConstraintActor2", PropertyType::Object, 0);
+        let wheel = package.class("KCarWheelJoint", Some(constraint));
+        for field in ["KMotorTorque", "KMaxSpeed", "KBraking", "KWheelHeight"] {
+            package.property(wheel, field, PropertyType::Float, 0);
+        }
+        package.property(wheel, "KWheelOnGround", PropertyType::Bool, 0);
+        let tire = package.class("KTire", Some(actor));
+        package.property(tire, "WheelJoint", PropertyType::Object, 0);
+        for field in ["SpinSpeed", "GroundSlipVel"] {
+            package.property(tire, field, PropertyType::Float, 0);
+        }
+        let dir = package.write_to_temp("karma-wheel-drive").unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let [joint, tire] = ["KCarWheelJoint", "KTire"].map(|name| {
+            let class = vm.find_class("Fixture", name).unwrap();
+            vm.new_object(class, None)
+        });
+        vm.store.set(joint, classes::KConstraint::KConstraintActor2, Value::Object(Some(tire)));
+        vm.store.set(tire, KTire::WheelJoint, Value::Object(Some(joint)));
+        let mut world = p2_physics::World::new(Vector::new(0.0, 0.0, -950.0));
+        world.add_static_mesh(&[[-100.0, -100.0, 0.0], [100.0, -100.0, 0.0], [0.0, 100.0, 0.0]], vec![[0, 1, 2]]).unwrap();
+        let first = world.add_body(&p2_physics::BodyParams { location: Vector::new(0.0, 0.0, 35.0), ..test_body() });
+        let second = world.add_body(&p2_physics::BodyParams {
+            shapes: vec![p2_physics::Shape::Sphere(Vector::ZERO, 10.0)], location: Vector::new(0.0, 0.0, 15.0), ..test_body()
+        });
+        let frame = |z| JointFrame { anchor: Vector::new(0.0, 0.0, z), axes: [Vector::new(0.0, 0.0, 1.0), Vector::new(0.0, 1.0, 0.0)] };
+        let suspension = Suspension { rest: 0.0, travel: [-5.0, 5.0], stiffness: 500.0, damping: 30.0 };
+        let kind = JointKind::CarWheel { suspension, steering: Steering::Locked };
+        let id = world.add_joint(&PlacedJoint { first, second: Some(second), frames: [frame(-20.0), frame(0.0)], kind, collision: JointCollision::Dropped });
+        vm.karma.world = Some(world);
+        vm.karma.joints.insert(joint, id);
+        vm.store.set(joint, Wheel::KMaxSpeed, Value::Float(65535.0));
+        for torque in [1.0, -1.0] {
+            vm.store.set(joint, Wheel::KMotorTorque, Value::Float(torque));
+            for _ in 0..45 {
+                vm.karma.world.as_mut().unwrap().set_inertia(second, [0.0; 6], None);
+                vm.karma_wheel_controls();
+                vm.karma.world.as_mut().unwrap().step(1.0 / 60.0);
+                vm.karma_joint_feedback();
+            }
+            assert!(vm.store.read_or(joint, Wheel::KWheelOnGround, false));
+            assert!(vm.store.read_or(tire, KTire::SpinSpeed, 0.0) > 10000.0);
+            assert!(vm.karma.world.as_ref().unwrap().wheel_state(id).unwrap().spin * torque > 0.0);
+        }
+    }
+
+    #[test]
+    fn every_hinge_writes_its_angle_through_whole_turns_and_a_controlled_one_drives_back_toward_the_wanted_angle() {
+        let (mut vm, joint) = hinge_vm();
+        let mut world = p2_physics::World::new(Vector::ZERO);
+        let body = world.add_body(&test_body());
         let frame = JointFrame { anchor: Vector::ZERO, axes: [Vector::new(1.0, 0.0, 0.0), Vector::new(0.0, 1.0, 0.0)] };
         let kind = JointKind::Hinge(HingeDrive::Free);
         let id = world.add_joint(&PlacedJoint { first: body, second: None, frames: [frame; 2], kind, collision: JointCollision::Kept });
@@ -338,7 +467,7 @@ mod tests {
         let turned_to = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, angle: f32, sign: f32| {
             let (sin, cos) = (angle * ANGLE_UNIT / 2.0).sin_cos();
             vm.karma.world.as_mut().unwrap().set_pose(body, Vector::ZERO, [sign * sin, 0.0, 0.0, sign * cos]);
-            vm.karma_hinges_tick();
+            vm.karma_joint_feedback();
             (vm.store.read_or(joint, classes::KHinge::KCurrentAngle, 0.0), vm.karma.hinge_motors.get(&joint).copied())
         };
         let near = |a: f32, b: f32| (a - b).abs() < 0.5;

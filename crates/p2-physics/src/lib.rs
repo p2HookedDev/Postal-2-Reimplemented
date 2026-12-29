@@ -8,17 +8,18 @@ use rapier3d::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 mod bodies;
-mod hit;
 mod joints;
 mod level_contact;
 mod parts;
 mod ragdoll;
 mod stepping;
+mod wheels;
 
-pub use hit::{Hit, Throw};
+pub use wheels::{TireMaterial, WheelControl, WheelState};
+
 pub use joints::{HingeDrive, HingeMotor, JointCollision, JointFrame, JointId, JointKind, PlacedJoint, Steering, Suspension};
 pub use parts::{Parts, SegmentHit};
-pub use ragdoll::{JointLimit, JointParams, PartParams, RagdollParams, shapes_inertia};
+pub use ragdoll::{JointLimit, JointParams, PartParams, RagdollParams, AngularLimit, shapes_inertia};
 
 pub const UNITS_PER_METER: f32 = 50.0;
 /// Fixed, as a varying step keeps resting piles trembling awake; at 30 Hz ragdolls sink on landing.
@@ -153,6 +154,7 @@ struct Started {
 
 #[derive(Default)]
 struct Hooks {
+    tires: FxHashMap<RigidBodyHandle, wheels::Tire>,
     started: Mutex<Vec<Started>>,
     impacts: Mutex<Vec<Impact>>,
     disabled: FxHashSet<(RigidBodyHandle, RigidBodyHandle)>,
@@ -257,6 +259,9 @@ impl PhysicsHooks for Hooks {
 
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
         level_contact::push_to_front(context);
+        if !self.tires.is_empty() {
+            self.tire_contact(context);
+        }
         self.record_impacts(context);
     }
 }
@@ -279,13 +284,16 @@ pub struct World {
     dormant: FxHashSet<RigidBodyHandle>,
     /// The linear and angular velocity a disabled body takes back when woken; Rapier zeroes a fixed body's.
     held: FxHashMap<RigidBodyHandle, (Vector, Vector)>,
+    pending_impulses: FxHashMap<RigidBodyHandle, Vector>,
     forced: Vec<RigidBodyHandle>,
     level: Vec<ColliderHandle>,
     started: Vec<Started>,
     moving: FxHashMap<RigidBodyHandle, Pose>,
     cones: Vec<ragdoll::Cone>,
     side_motors: FxHashMap<ImpulseJointHandle, ImpulseJointHandle>,
+    wheels: FxHashMap<ImpulseJointHandle, wheels::Wheel>,
     ragdolls: Vec<ragdoll::Resting>,
+    rest_poses: Vec<Pose>,
     ground: Option<RigidBodyHandle>,
     pub rest_broken: [u32; 2],
     pub wakes: u32,
@@ -324,13 +332,16 @@ impl World {
             hooks: Hooks::default(),
             dormant: FxHashSet::default(),
             held: FxHashMap::default(),
+            pending_impulses: FxHashMap::default(),
             forced: Vec::new(),
             level: Vec::new(),
             started: Vec::new(),
             moving: FxHashMap::default(),
             cones: Vec::new(),
             side_motors: FxHashMap::default(),
+            wheels: FxHashMap::default(),
             ragdolls: Vec::new(),
+            rest_poses: Vec::new(),
             ground: None,
             rest_broken: [0; 2],
             wakes: 0,
@@ -515,7 +526,7 @@ mod tests {
         let mut world = World::new([0.0, 0.0, -950.0].into());
         world.add_static_hull(&slab_corners(0.0)).unwrap();
         let springy = world.add_static_hull(&slab_corners(500.0)).unwrap();
-        world.set_static_material(springy, 1.0, 1.0);
+        world.set_material(Solid::Static(springy), 1.0, 1.0);
         let bodies = [0.0, 500.0].map(|x| world.add_body(&BodyParams { restitution: 1.0, ..crate_box([x, 0.0, 200.0].into()) }));
         let mut highest = [0.0_f32; 2];
         let mut landed = [false; 2];
@@ -607,7 +618,6 @@ mod tests {
         assert!(body == near && (time - 84.0 / 400.0).abs() < 1e-4 && normal[0] < -0.99, "{time} {normal:?}");
         assert!(parts.segment_hit([0.0, 50.0, 0.0].into(), [400.0, 50.0, 0.0].into()).is_none());
         assert!(world.parts(&[far]).segment_hit([0.0; 3].into(), [150.0, 0.0, 0.0].into()).is_none());
-        assert_eq!(parts.nearest_body([190.0, 0.0, 0.0].into()), Some(far));
         world.set_pose(near, [100.0, 300.0, 0.0].into(), [0.0, 0.0, 0.0, 1.0]);
         assert!(parts.segment_hit([0.0; 3].into(), [150.0, 0.0, 0.0].into()).is_some());
     }
@@ -732,7 +742,7 @@ mod tests {
         let [awake, disabled] = [0.0, 100.0].map(|x| world.add_body(&crate_box([x, 0.0, 0.0].into())));
         world.disable(disabled);
         let velocity = p2_math::Vector::new(50.0, 0.0, 0.0);
-        world.set_ragdoll_velocity(&[awake, disabled], velocity);
+        world.set_ragdoll_velocity(&[awake, disabled], velocity, false);
         assert!(world.is_sleeping(disabled) && world.velocity(awake) == Some(velocity));
         world.wake(disabled);
         assert_eq!(world.velocity(disabled), Some(velocity));
@@ -774,6 +784,16 @@ mod tests {
         assert_eq!(from_rapier(world.bodies[id.0].local_center_of_mass()), offset);
         world.set_inertia(id, tensor, Some(p2_math::Vector::ZERO));
         assert_eq!(from_rapier(world.bodies[id.0].local_center_of_mass()), p2_math::Vector::ZERO);
+    }
+
+    #[test]
+    fn karma_bounds_absolute_moments_on_creation_and_refresh() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let id = world.add_body(&BodyParams { mass: 3.0, inertia: Inertia::Tensor([0.0; 6]), ..crate_box([0.0; 3].into()) });
+        let moments = |world: &World| world.bodies[id.0].mass_properties().local_mprops.principal_inertia();
+        assert!((moments(&world) - Vector::splat(25.0)).length() < 0.001);
+        world.set_inertia(id, [100000.0, 0.0, 0.0, 100000.0, 0.0, 100000.0], None);
+        assert!((moments(&world) - Vector::splat(250000.0)).length() < 0.1);
     }
 
     #[test]

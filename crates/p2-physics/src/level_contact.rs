@@ -6,7 +6,9 @@ pub(crate) const ONE_SIDED: u128 = 1;
 const SAME_FACE: Real = 0.99;
 const KARMA_SLOP: Real = 0.75;
 const KARMA_PUSH_DEPTH: Real = 5.0;
-const KARMA_ROW_COMPLIANCE: Real = 0.001 + 0.005 / crate::STEP;
+pub(super) const ROW_EPSILON: Real = 0.001;
+pub(super) const CONTACT_SOFTNESS: Real = 0.005;
+const KARMA_ROW_COMPLIANCE: Real = ROW_EPSILON + CONTACT_SOFTNESS / crate::STEP;
 const SOFT_STOP: Real = 1.0 / (2.0 * crate::KARMA_CONTACT.damping_ratio * std::f32::consts::TAU * crate::KARMA_CONTACT.natural_frequency);
 const IMPACT_SPEED: Real = 150.0;
 
@@ -23,7 +25,7 @@ fn over_triangle(point: Vector, [a, b, c]: [Vector; 3], front: Vector) -> bool {
     [(a, b), (b, c), (c, a)].into_iter().all(|(from, to)| (to - from).cross(point - from).dot(front) >= 0.0)
 }
 
-fn inverse_effective_mass(props: &RigidBodyMassProps, point: Vector, normal: Vector) -> Real {
+pub(super) fn inverse_effective_mass(props: &RigidBodyMassProps, point: Vector, normal: Vector) -> Real {
     let lever = (point - props.world_com).cross(normal);
     (props.effective_inv_mass * normal).dot(normal) + lever.dot(props.effective_world_inv_inertia * lever)
 }
@@ -77,56 +79,57 @@ pub(crate) fn push_to_front(context: &mut ContactModificationContext) {
         return;
     };
     let Some(mesh) = level.shape().as_trimesh() else { return };
+    if contacts.solver_contacts.is_empty() {
+        return;
+    }
     let normal = *contacts.normal;
-    let rule = |contact: &SolverContact| {
+    // Rapier reduces each manifold to this many points before invoking the hook.
+    let mut buffer = [FaceRule::Keep; MAX_MANIFOLD_POINTS];
+    let rules = &mut buffer[..contacts.solver_contacts.len()];
+    let mut side = FaceRule::Keep;
+    for (contact, slot) in contacts.solver_contacts.iter().zip(rules.iter_mut()) {
         let on_level = if outward > 0.0 { contact.anchor1 } else { contact.anchor2 };
         let (projection, _) = mesh.project_local_point_and_get_feature(level.position().inverse_transform_point(on_level));
-        face_rule(level, mesh, part, projection.subshape, normal, outward)
-    };
-    let in_front = contacts.solver_contacts.iter().find_map(|contact| match rule(contact) {
-        FaceRule::InFront { normal: face } => Some(face),
-        _ => None,
-    });
-    let nearest_side = contacts
-        .solver_contacts
-        .iter()
-        .filter_map(|contact| match rule(contact) {
-            FaceRule::Front { normal: face, dist } => Some((face, dist)),
-            _ => None,
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1));
-    match (in_front, nearest_side) {
-        (Some(side), _) => contacts.solver_contacts.retain(|contact| match rule(contact) {
-            FaceRule::Drop => false,
-            FaceRule::Front { normal: face, .. } => face.dot(side) > 0.0,
-            FaceRule::Keep | FaceRule::InFront { .. } => true,
-        }),
-        (None, None) => contacts.solver_contacts.retain(|contact| rule(contact) != FaceRule::Drop),
-        (None, Some((pushed, _))) => {
-            contacts.solver_contacts.retain_mut(|contact| match rule(contact) {
-                FaceRule::Front { normal: face, dist } if face.dot(pushed) > SAME_FACE => {
-                    contact.dist = dist;
-                    true
-                }
-                FaceRule::Keep => normal.dot(pushed) > SAME_FACE,
-                _ => false,
-            });
-            *contacts.normal = pushed;
-        }
+        *slot = face_rule(level, mesh, part, projection.subshape, normal, outward);
+        side = match (side, *slot) {
+            (FaceRule::InFront { .. }, _) => side,
+            (FaceRule::Front { dist: old, .. }, FaceRule::Front { dist, .. }) if old.total_cmp(&dist).is_gt() => side,
+            (_, FaceRule::InFront { .. } | FaceRule::Front { .. }) => *slot,
+            _ => side,
+        };
     }
+    if let FaceRule::Front { normal: pushed, .. } = side {
+        *contacts.normal = pushed;
+    }
+    let mut rules = rules.iter();
+    contacts.solver_contacts.retain_mut(|contact| match (side, rules.next()) {
+        (_, Some(FaceRule::Drop)) => false,
+        (FaceRule::InFront { normal: front }, Some(FaceRule::Front { normal: face, .. })) => face.dot(front) > 0.0,
+        (FaceRule::Front { normal: pushed, .. }, Some(FaceRule::Front { normal: face, dist })) => {
+            contact.dist = *dist;
+            face.dot(pushed) > SAME_FACE
+        }
+        (FaceRule::Front { normal: pushed, .. }, _) => normal.dot(pushed) > SAME_FACE,
+        _ => true,
+    });
     let Some(body) = body.and_then(|handle| context.bodies.get(handle)).filter(|body| body.is_dynamic()) else { return };
     let deepest = if part.shape().as_capsule().is_some() { body.linvel().length() * crate::STEP + KARMA_PUSH_DEPTH } else { Real::MAX };
     let normal = *contacts.normal;
     for contact in contacts.solver_contacts.iter_mut() {
         let point = (contact.anchor1 + contact.anchor2) * 0.5;
+        let approach = -body.velocity_at_point(point).dot(normal * outward);
+        if contact.dist >= -KARMA_SLOP && approach <= IMPACT_SPEED {
+            continue;
+        }
         let inverse_mass = inverse_effective_mass(body.mass_properties(), point, normal);
         if contact.dist < -KARMA_SLOP {
             contact.dist = -(-contact.dist - KARMA_SLOP).min(deepest) * inverse_mass - KARMA_SLOP;
         }
-        let approach = -body.velocity_at_point(point).dot(normal * outward);
-        let travel = approach * crate::STEP * KARMA_ROW_COMPLIANCE / inverse_mass;
-        if approach > IMPACT_SPEED && travel < approach * SOFT_STOP && contact.dist < travel {
-            contact.dist = travel;
+        if approach > IMPACT_SPEED {
+            let travel = approach * crate::STEP * KARMA_ROW_COMPLIANCE / inverse_mass;
+            if travel < approach * SOFT_STOP && contact.dist < travel {
+                contact.dist = travel;
+            }
         }
     }
 }

@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use p2_assets::pose::Frame;
 use p2_assets::{KarmaAsset, read_karma_assets};
-use p2_physics::{BodyId, Hit, JointParams, PartParams, Parts, Throw};
+use p2_physics::{BodyId, JointParams, PartParams, Parts};
 
 use p2_math::Vector;
 use crate::enums::EPhysics;
@@ -21,21 +21,8 @@ use rig::scale_frames;
 use crate::classes;
 
 const MAX_SPEED: f32 = 20.0 * p2_physics::UNITS_PER_METER;
-const CORPSE_FRICTION: f32 = 0.55;
-const CONE_SCALE: f32 = 1.3;
-const MAX_CONE: f32 = 1.55;
-const MIN_TWIST: f32 = 0.1;
-const AIR_THROW: Throw = Throw { per_damage: 5.0, ceiling: 700.0, lift: 0.6, tumble: true };
-const MELEE_THROW: Throw = Throw { per_damage: 10.0, ceiling: 550.0, lift: 0.25, tumble: false };
-const SHOT_THROW: Throw = Throw { per_damage: 10.0, ceiling: 600.0, lift: 0.15, tumble: false };
-const HIT_TICKS: u64 = 2;
 const CUT_SCALE: f32 = 0.01;
 
-struct SeenHit {
-    actor: ObjectId,
-    tick: u64,
-    hit: Hit,
-}
 const MAX_JOINT_ERROR: f32 = 50.0;
 
 #[derive(Default)]
@@ -45,8 +32,8 @@ pub(crate) struct Ragdolls {
     kept: FxHashMap<ObjectId, (Arc<PosedMesh>, Arc<[Frame]>)>,
     frozen: FxHashMap<ObjectId, Option<(Vector, Vector)>>,
     failed: FxHashSet<ObjectId>,
-    tick: u64,
-    hits: Vec<SeenHit>,
+    #[cfg(debug_assertions)]
+    logged_impulses: u8,
 }
 
 impl Ragdolls {
@@ -54,8 +41,16 @@ impl Ragdolls {
         Self { assets: self.assets.take(), ..Default::default() }
     }
 
+    pub(crate) fn parts(&self, actor: ObjectId) -> Option<&[BodyId]> {
+        self.live.get(&actor).map(|ragdoll| ragdoll.all.as_ref())
+    }
+
+    pub(crate) fn groups(&self) -> impl Iterator<Item = (ObjectId, &[BodyId])> {
+        self.live.iter().map(|(&actor, ragdoll)| (actor, ragdoll.all.as_ref()))
+    }
+
     pub(crate) fn bodies(&self) -> impl Iterator<Item = (ObjectId, BodyId)> + '_ {
-        self.live.iter().flat_map(|(&actor, ragdoll)| ragdoll.all.iter().map(move |&id| (actor, id)))
+        self.groups().flat_map(|(actor, parts)| parts.iter().map(move |&id| (actor, id)))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -89,7 +84,7 @@ struct Ragdoll {
     scales: ResolvedScales,
     cut_refused: bool,
     root_offset: Option<(usize, Frame)>,
-    last_hit: Option<BodyId>,
+    last_hit: Option<(BodyId, Vector)>,
 }
 
 #[derive(Default)]
@@ -165,11 +160,11 @@ impl<L: LoaderRef> Vm<L> {
         }
         let Some(ragdoll) = self.karma.ragdolls.live.get_mut(&actor) else { return Some(None) };
         let hit = ragdoll.parts.segment_hit(start, end).filter(|hit| hit.time <= share);
-        ragdoll.last_hit = hit.map(|hit| hit.body);
-        Some(hit.map(|hit| p2_collision::Hit {
-            time: hit.time,
-            location: [0, 1, 2].map(|i| start[i] + (end[i] - start[i]) * hit.time).into(),
-            normal: hit.normal,
+        ragdoll.last_hit = None;
+        Some(hit.map(|hit| {
+            let location = start + (end - start) * hit.time;
+            ragdoll.last_hit = Some((hit.body, location));
+            p2_collision::Hit { time: hit.time, location, normal: hit.normal }
         }))
     }
 
@@ -206,6 +201,7 @@ impl<L: LoaderRef> Vm<L> {
 struct Built {
     parts: Vec<PartParams>,
     joint_params: Vec<JointParams>,
+    no_collision: Vec<[usize; 2]>,
     part_of_bone: Vec<Option<usize>>,
     joints: Vec<TrackedJoint>,
 }

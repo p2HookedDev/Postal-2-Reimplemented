@@ -1,6 +1,6 @@
 use rapier3d::prelude::*;
 
-use crate::{BodyId, World, from_rapier, to_rapier};
+use crate::{BodyId, World, to_rapier};
 
 impl World {
     pub fn parts(&self, bodies: &[BodyId]) -> Parts {
@@ -11,11 +11,9 @@ impl World {
 
     pub fn parts_into(&self, bodies: &[BodyId], parts: &mut Parts) {
         parts.colliders.clear();
-        parts.centres.clear();
         parts.bounds = None;
         for &id in bodies {
             let Some(body) = self.bodies.get(id.0) else { continue };
-            parts.centres.push((id, from_rapier(body.center_of_mass())));
             for part in body.colliders().iter().filter_map(|&c| self.colliders.get(c)) {
                 let aabb = part.compute_aabb();
                 parts.bounds = Some(parts.bounds.map_or(aabb, |bounds| bounds.merged(&aabb)));
@@ -44,7 +42,6 @@ pub struct SegmentHit {
 pub struct Parts {
     colliders: Vec<Part>,
     bounds: Option<Aabb>,
-    centres: Vec<(BodyId, p2_math::Vector)>,
 }
 
 impl Parts {
@@ -67,10 +64,5 @@ impl Parts {
                 Some(SegmentHit { body: part.body, time: hit.time_of_impact, normal: hit.normal.to_array().into() })
             })
             .min_by(|a, b| a.time.total_cmp(&b.time))
-    }
-
-    pub fn nearest_body(&self, point: p2_math::Vector) -> Option<BodyId> {
-        let distance = |c: &p2_math::Vector| (*c - point).size_squared();
-        self.centres.iter().min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1))).map(|&(id, _)| id)
     }
 }

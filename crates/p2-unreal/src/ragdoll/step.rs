@@ -5,7 +5,7 @@ use p2_math::Vector;
 use crate::enums::EPhysics;
 use p2_math::matrix_to_quat;
 use crate::{Encroachment, Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
-use super::{CORPSE_FRICTION, Corpse, MAX_JOINT_ERROR, MAX_SPEED, Ragdoll, ResolvedScales};
+use super::{Corpse, MAX_JOINT_ERROR, MAX_SPEED, Ragdoll, ResolvedScales};
 use super::rig::{body_axes, build, cut_of, frame_scale, scale_frames};
 use crate::classes;
 
@@ -55,6 +55,12 @@ impl<L: LoaderRef> Vm<L> {
         self.rebuild_cut_ragdolls();
     }
 
+    fn resolve_ragdoll_scales(&self, scales: Vec<(NameId, f32)>, mesh: &crate::bones::PosedMesh) -> ResolvedScales {
+        let own = self.scales_on_mesh(&scales, mesh);
+        let cut = cut_of(own.as_deref(), &mesh.parents);
+        ResolvedScales { read: scales.into_iter().map(|(bone, scale)| (bone, scale.to_bits())).collect(), own, cut }
+    }
+
     fn rebuild_cut_ragdolls(&mut self) {
         let changed: Vec<(ObjectId, ResolvedScales)> = self
             .karma
@@ -64,9 +70,7 @@ impl<L: LoaderRef> Vm<L> {
             .filter_map(|(&actor, ragdoll)| {
                 let scales: Vec<_> = self.bone_scales(actor).collect();
                 (!ragdoll.scales.holds(&scales)).then(|| {
-                    let own = self.scales_on_mesh(&scales, &ragdoll.mesh);
-                    let cut = cut_of(own.as_deref(), &ragdoll.mesh.parents);
-                    (actor, ResolvedScales { read: scales.iter().map(|&(bone, scale)| (bone, scale.to_bits())).collect(), own, cut })
+                    (actor, self.resolve_ragdoll_scales(scales, &ragdoll.mesh))
                 })
             })
             .collect();
@@ -94,17 +98,28 @@ impl<L: LoaderRef> Vm<L> {
                 ragdoll.cut_refused = true;
                 continue;
             }
+            let Some(world) = self.karma.world.as_ref() else { continue };
+            let motion: Vec<_> = ragdoll.bodies.iter().map(|body| body.and_then(|id| world.part_motion(id))).collect();
             let frames = ragdoll.frames.to_vec();
             self.end_ragdoll(actor, Corpse::Gone);
             self.init_ragdoll(actor, Some(frames));
+            // Body indices change when bones disappear. Match surviving parts by mesh bone.
+            if let (Some(world), Some(rebuilt)) = (self.karma.world.as_mut(), self.karma.ragdolls.live.get(&actor)) {
+                for (&body, previous) in rebuilt.bodies.iter().zip(motion) {
+                    if let (Some(id), Some((velocity, spin))) = (body, previous) {
+                        world.set_velocity(id, velocity);
+                        world.set_spin(id, spin);
+                    }
+                }
+            }
         }
     }
 
-    pub(crate) fn ragdolls_after_step(&mut self) -> Vec<(String, Error)> {
+    pub(crate) fn ragdolls_after_step(&mut self, stepped: bool) -> Vec<(String, Error)> {
         let mut errors = Vec::new();
         let actors: Vec<ObjectId> = self.karma.ragdolls.live.keys().copied().collect();
         for actor in actors {
-            let Some((location, velocity, torn)) = self.pose_ragdoll(actor) else { continue };
+            let Some((location, velocity, torn)) = self.pose_ragdoll(actor, stepped) else { continue };
             self.store.set_vector(actor, classes::Actor::Velocity, velocity);
             self.store.set(actor, classes::Actor::Rotation, Value::Rotator([0; 3].into()));
             if self.store.vector(actor, classes::Actor::Location) != location
@@ -119,18 +134,17 @@ impl<L: LoaderRef> Vm<L> {
         errors
     }
 
-    fn pose_ragdoll(&mut self, actor: ObjectId) -> Option<(Vector, Vector, bool)> {
+    fn pose_ragdoll(&mut self, actor: ObjectId, stepped: bool) -> Option<(Vector, Vector, bool)> {
         let world = self.karma.world.as_mut()?;
         let ragdoll = self.karma.ragdolls.live.get_mut(&actor)?;
-        ragdoll.fresh = false;
-        ragdoll.ticks += 1;
+        // World::pose interpolates between fixed steps, so moving bones are sampled without one.
+        if !stepped && (ragdoll.fresh || ragdoll.posed_asleep.is_some()) {
+            return None;
+        }
         let asleep = ragdoll.all.iter().all(|&id| world.is_sleeping(id));
         if asleep && let Some(torn) = ragdoll.posed_asleep {
             let root = ragdoll.bodies.iter().flatten().next().copied()?;
             return Some(((world.pose(root)?.0), [0.0; 3].into(), torn));
-        }
-        for &id in ragdoll.all.iter() {
-            world.limit_speed(id, MAX_SPEED);
         }
         let (mesh, scale) = (&ragdoll.mesh, ragdoll.scale);
         let root = ragdoll.root_offset.and_then(|(anchor, offset)| {
@@ -146,6 +160,14 @@ impl<L: LoaderRef> Vm<L> {
                     None => root.unwrap_or(frames[bone]),
                 },
             };
+        }
+        if !stepped {
+            return None;
+        }
+        ragdoll.fresh = false;
+        ragdoll.ticks += 1;
+        for &id in ragdoll.all.iter() {
+            world.limit_speed(id, MAX_SPEED);
         }
         let unit = |frame: &Frame| Frame { axes: frame.axes.map(|a| a.map(|c| c / scale)), origin: frame.origin };
         let torn = ragdoll.joints.iter().any(|joint| {
@@ -174,28 +196,28 @@ impl<L: LoaderRef> Vm<L> {
             self.karma.ragdolls.failed.insert(actor);
             return;
         };
-        let own = self.scales_on_mesh(&self.bone_scales(actor).collect::<Vec<_>>(), &mesh);
+        let scales = self.resolve_ragdoll_scales(self.bone_scales(actor).collect(), &mesh);
         let frames: Arc<[Frame]> = match pose.filter(|pose| pose.len() == animated.len()) {
             Some(mut pose) => {
-                if let Some(own) = &own {
+                if let Some(own) = &scales.own {
                     scale_frames(&mut pose, own, &mesh.parents);
                 }
                 pose.into()
             }
             None => animated,
         };
-        let cut = cut_of(own.as_deref(), &mesh.parents);
         let (linear_damping, angular_damping) = (self.store.read_or(params, classes::KarmaParams::KLinearDamping, 0.0), self.store.read_or(params, classes::KarmaParams::KAngularDamping, 0.0));
-        // No `KRestitution`: it made corpses hop.
-        let (friction, restitution) = (CORPSE_FRICTION, 0.0);
+        // Level geometry has zero restitution. Dynamic pairs multiply their materials.
+        let friction = self.store.read_or(params, classes::KarmaParamsCollision::KFriction, crate::karma::DEFAULT_FRICTION);
+        let restitution = self.store.read_or(params, classes::KarmaParamsCollision::KRestitution, crate::karma::DEFAULT_RESTITUTION);
         let asleep = !self.store.read_or(params, classes::KarmaParams::KStartEnabled, false);
         let velocity = self.store.vector(actor, classes::Actor::Velocity);
-        let Some(built) = build(&asset, &mesh.names, &frames, velocity, &cut) else {
+        let Some(built) = build(&asset, &mesh.names, &frames, velocity, &scales.cut) else {
             self.diagnostics.log.push(format!("(Karma): KInitSkeletonKarma: no part of {} fits a bone of {}", asset.id, self.store.object(actor).path));
             self.karma.ragdolls.failed.insert(actor);
             return;
         };
-        let params = RagdollParams { parts: built.parts, joints: built.joint_params, linear_damping, angular_damping, friction, restitution, asleep };
+        let params = RagdollParams { parts: built.parts, joints: built.joint_params, no_collision: built.no_collision, linear_damping, angular_damping, friction, restitution, asleep };
         self.karma_world();
         let Some(world) = self.karma.world.as_mut() else { return };
         let all = world.add_ragdoll(&params);
@@ -210,7 +232,7 @@ impl<L: LoaderRef> Vm<L> {
             Some((anchor, body.inverse()?.then(&frames[0])))
         });
         let ragdoll =
-            Ragdoll { bodies, all: all.into(), joints: built.joints, mesh, scale, frames, fresh: true, ticks: 0, posed_asleep: None, parts, scales: ResolvedScales::default(), cut_refused: false, root_offset, last_hit: None };
+            Ragdoll { bodies, all: all.into(), joints: built.joints, mesh, scale, frames, fresh: true, ticks: 0, posed_asleep: None, parts, scales, cut_refused: false, root_offset, last_hit: None };
         self.karma.ragdolls.live.insert(actor, ragdoll);
         self.karma.ragdolls.kept.remove(&actor);
         for (property, value) in [(classes::Actor::bCollideActors, true), (classes::Actor::bBlockActors, false), (classes::Actor::bBlockPlayers, false), (classes::Actor::bCollideWorld, false), (classes::Actor::bProjTarget, true)] {

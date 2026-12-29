@@ -6,7 +6,15 @@ use crate::{
     body_collider, body_pair, collider, from_rapier, level_contact, pose, stepping::Motion, to_rapier, vectors, with_material,
 };
 
-fn tensor_matrix([xx, xy, xz, yy, yz, zz]: [f32; 6]) -> Matrix {
+// Karma bounds absolute moments. Rapier interprets zero inertia as locked rotation.
+fn tensor_matrix([xx, xy, xz, yy, yz, zz]: [f32; 6], mass: f32) -> Matrix {
+    let unit = crate::UNITS_PER_METER.powi(2);
+    let [xx, yy, zz] = [xx, yy, zz].map(|v| (v * mass).clamp(unit / 100.0, unit * 100.0));
+    let [xy, xz, yz] = [xy, xz, yz].map(|v| v * mass);
+    symmetric_matrix([xx, xy, xz, yy, yz, zz])
+}
+
+pub(super) fn symmetric_matrix([xx, xy, xz, yy, yz, zz]: [f32; 6]) -> Matrix {
     Matrix::from_cols_array(&[xx, xy, xz, xy, yy, yz, xz, yz, zz])
 }
 
@@ -52,10 +60,18 @@ impl World {
         Ok(id)
     }
 
-    pub fn set_static_material(&mut self, id: StaticId, friction: f32, restitution: f32) {
-        if let Some(collider) = self.colliders.get_mut(id.0) {
-            collider.set_friction(friction);
-            collider.set_restitution(restitution);
+    pub fn set_material(&mut self, solid: Solid, friction: f32, restitution: f32) {
+        let apply = |c: &mut Collider| {
+            c.set_friction(friction);
+            c.set_restitution(restitution);
+        };
+        match solid {
+            Solid::Body(id) => self.each_collider(id, apply),
+            Solid::Static(id) => {
+                if let Some(c) = self.colliders.get_mut(id.0) {
+                    apply(c);
+                }
+            }
         }
     }
 
@@ -114,7 +130,7 @@ impl World {
                     let m = shaped.reconstruct_inertia_matrix();
                     MassProperties::new(shaped.local_com + com, shaped.mass(), Vector::splat(m.x_axis.x.max(m.y_axis.y).max(m.z_axis.z)))
                 }
-                Inertia::Tensor(tensor) => MassProperties::with_inertia_matrix(com, shaped.mass(), tensor_matrix(tensor) * shaped.mass()),
+                Inertia::Tensor(tensor) => MassProperties::with_inertia_matrix(com, shaped.mass(), tensor_matrix(tensor, shaped.mass())),
             };
             self.set_mass_properties(handle, props);
         }
@@ -124,7 +140,24 @@ impl World {
     pub fn set_inertia(&mut self, id: BodyId, tensor: [f32; 6], com_offset: Option<p2_math::Vector>) {
         let Some(body) = self.bodies.get(id.0) else { return };
         let (mass, com) = (body.mass(), com_offset.map_or(body.mass_properties().local_mprops.local_com, to_rapier));
-        self.set_mass_properties(id.0, MassProperties::with_inertia_matrix(com, mass, tensor_matrix(tensor) * mass));
+        let matrix = tensor_matrix(tensor, mass);
+        // A zero script tensor tips a large tire sideways before Rapier can enforce the axle lock,
+        // so only this case takes the sphere's inertia across the axle.
+        let props = if tensor == [0.0; 6]
+            && let Some(tire) = self.hooks.tires.get(&id.0)
+            && let [collider] = body.colliders()
+            && let Some(ball) = self.colliders[*collider].shape().as_ball()
+        {
+            let spin = matrix.x_axis.x;
+            let transverse = (0.4 * mass * ball.radius.powi(2)).max(spin);
+            let frame = Rotation::from_rotation_arc(Vector::Y, tire.local_axle);
+            MassProperties::with_principal_inertia_frame(com, mass, Vector::new(transverse, spin, transverse), frame)
+        } else {
+            MassProperties::with_inertia_matrix(com, mass, matrix)
+        };
+        if body.mass_properties().local_mprops != props {
+            self.set_mass_properties(id.0, props);
+        }
     }
 
     pub fn is_constrained(&self, id: BodyId) -> bool {
@@ -164,6 +197,7 @@ impl World {
     }
 
     pub fn remove_body(&mut self, id: BodyId) {
+        self.hooks.tires.remove(&id.0);
         self.hooks.disabled.retain(|&(a, b)| a != id.0 && b != id.0);
         self.hooks.disabled_statics.retain(|&(b, _)| b != id.0);
         self.hooks.level_only.remove(&id.0);
@@ -178,11 +212,17 @@ impl World {
     pub(crate) fn take_out_body(&mut self, id: BodyId) {
         self.dormant.remove(&id.0);
         self.held.remove(&id.0);
+        self.pending_impulses.remove(&id.0);
         self.bodies.remove(id.0, &mut self.islands, &mut self.colliders, &mut self.impulse_joints, &mut self.multibody_joints, &mut self.soft_bodies, true);
     }
 
     pub fn apply_impulse(&mut self, id: BodyId, impulse: p2_math::Vector, point: Option<p2_math::Vector>) {
-        self.push(id, to_rapier(impulse), point.map(to_rapier));
+        self.wake(id);
+        let Some(body) = self.bodies.get_mut(id.0) else { return };
+        match point {
+            Some(at) => body.apply_impulse_at_point(to_rapier(impulse), to_rapier(at), true),
+            None => body.apply_impulse(to_rapier(impulse), true),
+        }
     }
 
     pub fn add_force(&mut self, id: BodyId, force: p2_math::Vector, point: Option<p2_math::Vector>) {
@@ -225,14 +265,6 @@ impl World {
         }
         props.set_mass(mass, true);
         self.set_mass_properties(id.0, props);
-    }
-
-    pub fn set_friction(&mut self, id: BodyId, friction: f32) {
-        self.each_collider(id, |c| c.set_friction(friction));
-    }
-
-    pub fn set_restitution(&mut self, id: BodyId, restitution: f32) {
-        self.each_collider(id, |c| c.set_restitution(restitution));
     }
 
     pub fn set_damping(&mut self, id: BodyId, linear: f32, angular: f32) {

@@ -5,7 +5,7 @@ use p2_math::Vector;
 use crate::collision::box_corners;
 use crate::natives::orthogonal_rotation;
 use p2_math::matrix_to_quat;
-use super::{Built, CONE_SCALE, CUT_SCALE, MAX_CONE, MIN_TWIST, TrackedJoint};
+use super::{Built, CUT_SCALE, TrackedJoint};
 
 pub(super) fn cut_of(own: Option<&[f32]>, parents: &[usize]) -> Vec<bool> {
     let Some(own) = own else { return Vec::new() };
@@ -73,8 +73,7 @@ pub(super) fn build(asset: &KarmaAsset, names: &[String], frames: &[Frame], velo
             continue;
         }
         let frame = &frames[bone];
-        let file_inertia = [model.inertia[0], model.inertia[3], model.inertia[5]].map(|i| i * asset.mass_scale * to_unreal * to_unreal).into();
-        let inertia = p2_physics::shapes_inertia(&shapes, model.mass * asset.mass_scale).unwrap_or(file_inertia);
+        let inertia = model.inertia.map(|i| i * asset.mass_scale * to_unreal * to_unreal);
         part_of_bone[bone] = Some(parts.len());
         part_bones.push((part.id.as_str(), bone));
         parts.push(PartParams {
@@ -91,39 +90,36 @@ pub(super) fn build(asset: &KarmaAsset, names: &[String], frames: &[Frame], velo
         return None;
     }
     let part_index = |name: &str| part_bones.iter().position(|(p, _)| p.eq_ignore_ascii_case(name)).map(|part| (part, part_bones[part].1));
-    let unit = |bone: usize| {
-        let axes = body_axes(frames[bone].axes.map(Vector::from)).map(<[f32; 3]>::from);
-        Frame { axes, origin: frames[bone].origin }
-    };
     let mut joints = Vec::new();
     let mut tracked = Vec::new();
     for joint in &asset.joints {
         let (Some((child, child_bone)), Some((parent, parent_bone))) = (part_index(&joint.parts[0]), part_index(&joint.parts[1])) else { continue };
         let limit = match joint.kind {
-            KaJointKind::Hinge { low, high, limited, .. } => JointLimit::Hinge(limited.then_some([low, high])),
+            KaJointKind::Hinge { low, high, limited, low_stiffness, high_stiffness } => {
+                // Rapier shares one spring between the two stops.
+                let stiffness = (low_stiffness.abs() + high_stiffness.abs()) * 0.5;
+                JointLimit::Hinge(limited.then_some(p2_physics::AngularLimit { angles: [low, high], stiffness, damping: 0.0 }))
+            }
             // Cone half angle X about the third axis, Y about the orthogonal axis (unverified); a slot limits X only.
-            KaJointKind::Skeletal { cone_type, cone_half_angles, twist_type, twist_half_angle, .. } => {
-                let [x, y] = cone_half_angles.map(|a| (a * CONE_SCALE).min(MAX_CONE));
+            KaJointKind::Skeletal { cone_type, cone_half_angles, cone_stiffness, cone_damping, twist_type, twist_half_angle, .. } => {
+                let [x, y] = cone_half_angles;
                 JointLimit::Cone {
                     swing: match cone_type {
                         KaConeType::Free => None,
                         KaConeType::Slot => Some([0.0, x]),
                         KaConeType::Fixed => Some([0.0, 0.0]),
                         KaConeType::Cone => Some([y, x]),
-                    },
+                    }.map(|angles| p2_physics::AngularLimit { angles, stiffness: cone_stiffness, damping: cone_damping }),
                     twist: match twist_type {
                         KaTwistType::Free => None,
-                        KaTwistType::Limited => Some(twist_half_angle.max(MIN_TWIST)),
-                        KaTwistType::Fixed => Some(MIN_TWIST),
+                        KaTwistType::Limited => Some(twist_half_angle),
+                        KaTwistType::Fixed => Some(0.0),
                     },
                 }
             }
             KaJointKind::Other(_) => JointLimit::Cone { swing: None, twist: None },
         };
-        // Retail takes the parent's end from the asset, up to ~8 units off the bones; ours has no jolt at the start.
-        let child_anchor = unreal(joint.positions[0].into());
-        let world_anchor = unit(child_bone).transform_point(child_anchor.into());
-        let parent_anchor = unit(parent_bone).inverse().map_or(child_anchor, |inv| inv.transform_point(world_anchor).into());
+        let [child_anchor, parent_anchor] = joint.positions.map(|p| unreal(p.into()));
         tracked.push(TrackedJoint { child: child_bone, parent: parent_bone, at_child: child_anchor, at_parent: parent_anchor });
         joints.push(JointParams {
             child,
@@ -135,7 +131,11 @@ pub(super) fn build(asset: &KarmaAsset, names: &[String], frames: &[Frame], velo
             limit,
         });
     }
-    Some(Built { parts, joint_params: joints, part_of_bone, joints: tracked })
+    let no_collision = asset.no_collision.iter().filter_map(|[a, b]| {
+        let (a, b) = (part_index(a)?.0, part_index(b)?.0);
+        (a != b && !parts[a].shapes.is_empty() && !parts[b].shapes.is_empty()).then_some([a, b])
+    }).collect();
+    Some(Built { parts, no_collision, joint_params: joints, part_of_bone, joints: tracked })
 }
 
 pub(super) fn body_axes(axes: [Vector; 3]) -> [Vector; 3] {

@@ -453,8 +453,8 @@ rows! {
         vm: [KSkeleton],
     }
     KCarWheelJoint {
-        vm: [bKSteeringLocked, KSuspLowLimit, KSuspHighLimit, KSuspStiffness, KSuspDamping, KSuspRef],
-        unused: [
+        vm: [
+            bKSteeringLocked, KSuspLowLimit, KSuspHighLimit, KSuspStiffness, KSuspDamping, KSuspRef,
             KSteerAngle, KProportionalGap, KMaxSteerTorque, KMaxSteerSpeed, KMotorTorque, KMaxSpeed, KBraking,
             KWheelOnGround, KWheelHeight,
         ],
@@ -478,9 +478,9 @@ rows! {
         ],
     }
     KTire {
-        unused: [
-            WheelJoint, RollFriction, LateralFriction, RollSlip, LateralSlip, MinSlip, SlipRate, Softness, Adhesion,
-            Restitution, GroundSlipVel, GroundSlipVec, SpinSpeed,
+        vm: [
+            WheelJoint, RollFriction, LateralFriction, RollSlip, LateralSlip, MinSlip, SlipRate,
+            Restitution, Softness, Adhesion, GroundSlipVel, GroundSlipVec, SpinSpeed,
         ],
     }
     KVehicle {

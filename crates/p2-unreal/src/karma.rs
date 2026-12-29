@@ -25,8 +25,8 @@ const MAX_KARMA_TICK: f32 = 0.05;
 const OLD_CORPSE_TICKS: u32 = 1000;
 const FORCE_SCALE: f32 = UNITS_PER_METER;
 const TORQUE_SCALE: f32 = UNITS_PER_METER * UNITS_PER_METER;
-const DEFAULT_FRICTION: f32 = 0.7;
-const DEFAULT_RESTITUTION: f32 = 0.3;
+pub(crate) const DEFAULT_FRICTION: f32 = 0.7;
+pub(crate) const DEFAULT_RESTITUTION: f32 = 0.3;
 const DEFAULT_IMPACT_THRESHOLD: f32 = 250.0;
 
 #[derive(Default)]
@@ -181,8 +181,8 @@ impl<L: LoaderRef> Vm<L> {
         actors.clear();
         self.karma.found = actors;
         self.karma_joints_tick(joints);
+        self.karma_wheel_controls();
         self.ragdolls_before_step(ragdolls);
-        self.ragdoll_leftover_hits();
         let mut errors = self.limbs_before_step(flying, delta.min(MAX_KARMA_TICK));
         self.karma_movers_tick();
         self.karma_gravity();
@@ -193,7 +193,7 @@ impl<L: LoaderRef> Vm<L> {
             return errors;
         }
         let timed = self.diagnostics.count_work.then(std::time::Instant::now);
-        world.step_into(delta.min(MAX_KARMA_TICK), &mut self.karma.impacts);
+        let stepped = world.step_into(delta.min(MAX_KARMA_TICK), &mut self.karma.impacts);
         if let Some(started) = timed {
             self.count_n(Work::KarmaStepMicros, usize::try_from(started.elapsed().as_micros()).unwrap_or(usize::MAX));
         }
@@ -201,7 +201,7 @@ impl<L: LoaderRef> Vm<L> {
         let phase = self.profile_start();
         let impacts = std::mem::take(&mut self.karma.impacts);
         let part = self.profile_start();
-        errors.extend(self.ragdolls_after_step());
+        errors.extend(self.ragdolls_after_step(stepped));
         self.profile_phase("karma: ragdolls after step", part);
         let part = self.profile_start();
         errors.extend(self.limbs_after_step());
@@ -216,7 +216,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         bodies.clear();
         self.karma.following = bodies;
-        self.karma_hinges_tick();
+        self.karma_joint_feedback();
         errors.extend(self.karma_joint_forces());
         for impact in impacts {
             let Some(actor) = self.karma_solid_actor(impact.body) else { continue };
@@ -476,12 +476,17 @@ impl<L: LoaderRef> Vm<L> {
         let friction = self.karma_model_param(actor, classes::KarmaParamsCollision::KFriction, DEFAULT_FRICTION);
         let restitution = self.karma_model_param(actor, classes::KarmaParamsCollision::KRestitution, DEFAULT_RESTITUTION);
         let (Some(friction), Some(restitution), Some(world)) = (friction, restitution, self.karma.world.as_mut()) else { return };
+        if let Some(body) = self.karma.bodies.get(&actor) {
+            world.set_material(Solid::Body(body.id), friction, restitution);
+        }
+        if let Some(parts) = self.karma.ragdolls.parts(actor) {
+            world.set_ragdoll_material(parts, friction, restitution);
+        }
         for &id in self.karma.statics.get(&actor).into_iter().flatten() {
-            world.set_static_material(id, friction, restitution);
+            world.set_material(Solid::Static(id), friction, restitution);
         }
         if let Some(Some(body)) = self.karma.movers.get(&actor) {
-            world.set_friction(body.id, friction);
-            world.set_restitution(body.id, restitution);
+            world.set_material(Solid::Body(body.id), friction, restitution);
         }
     }
 
@@ -518,15 +523,18 @@ impl<L: LoaderRef> Vm<L> {
 
     fn karma_gravity(&mut self) {
         let base = crate::physics::DEFAULT_GRAVITY.z;
-        let props = self.karma.bodies.iter().map(|(&actor, body)| (actor, body.id));
-        let pulls: Vec<(BodyId, Vector)> = props.chain(self.karma.ragdolls.bodies()).map(|(actor, id)| (id, self.gravity_of(actor))).collect();
-        let Some(world) = &mut self.karma.world else { return };
-        for (id, pull) in pulls {
-            world.set_gravity_scale(id, pull.z / base);
-            if pull.x != 0.0 || pull.y != 0.0 {
-                world.add_acceleration(id, Vector::new(pull.x, pull.y, 0.0));
+        let Some(mut world) = self.karma.world.take() else { return };
+        let props = self.karma.bodies.iter().map(|(&actor, body)| (actor, std::slice::from_ref(&body.id)));
+        for (actor, parts) in props.chain(self.karma.ragdolls.groups()) {
+            let pull = self.gravity_of(actor);
+            for &id in parts {
+                world.set_gravity_scale(id, pull.z / base);
+                if pull.x != 0.0 || pull.y != 0.0 {
+                    world.add_acceleration(id, Vector::new(pull.x, pull.y, 0.0));
+                }
             }
         }
+        self.karma.world = Some(world);
     }
 
     /// Unlike retail, every mover that blocks actors blocks Karma bodies, not only those with `bBlockKarma`.
@@ -711,7 +719,6 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(result) = self.ragdoll_native(native, this, args) {
             return result;
         }
-        let params = self.store.read_or(this, classes::Actor::KParams, None);
         let body = self.karma_body(this);
         if body_command(&mut self.karma.world, native, body, args) {
             return Ok(None);
@@ -750,37 +757,31 @@ impl<L: LoaderRef> Vm<L> {
                     *out = Value::Vector(centre);
                 }
             }
-            group::Karma::KSetFriction | group::Karma::KSetRestitution => {
-                self.karma_params_native(native, params, body, args)?;
-                self.karma_model_material(this);
-            }
-            _ => return self.karma_params_native(native, params, body, args),
+            _ => return self.karma_params_native(native, this, body, args),
         }
         Ok(None)
     }
 
-    fn karma_params_native(&mut self, native: group::Karma, params: Option<ObjectId>, body: Option<BodyId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    fn karma_params_native(&mut self, native: group::Karma, actor: ObjectId, body: Option<BodyId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+        let params = self.store.read_or(actor, classes::Actor::KParams, None);
         let param = |vm: &Self, name: Field<f32>| params.map_or(0.0, |k| vm.store.read_or(k, name, 0.0));
         let karma = params.filter(|&k| self.store.is_a(k, crate::Kind::KarmaParams));
         let world = &mut self.karma.world;
         let value = match native {
             group::Karma::KSetMass => {
                 let mass = float_arg(args, 0);
-                change_body(world, karma.and(body), move |w, id| w.set_mass(id, mass.max(1e-3)));
                 set_param(&mut self.store, karma, classes::KarmaParams::KMass, Value::Float(mass));
+                if let (Some(world), Some(id)) = (world, karma.and(body)) {
+                    world.set_mass(id, mass.max(1e-3));
+                    self.karma_refresh_inertia(actor);
+                }
                 None
             }
             group::Karma::KGetMass => Some(Value::Float(karma.map_or(0.0, |k| self.store.read_or(k, classes::KarmaParams::KMass, 0.0)))),
-            group::Karma::KSetFriction => {
-                let friction = float_arg(args, 0);
-                change_body(world, body, move |w, id| w.set_friction(id, friction));
-                set_param(&mut self.store, params, classes::KarmaParamsCollision::KFriction, Value::Float(friction));
-                None
-            }
-            group::Karma::KSetRestitution => {
-                let restitution = float_arg(args, 0);
-                change_body(world, body, move |w, id| w.set_restitution(id, restitution));
-                set_param(&mut self.store, params, classes::KarmaParamsCollision::KRestitution, Value::Float(restitution));
+            group::Karma::KSetFriction | group::Karma::KSetRestitution => {
+                let field = if native == group::Karma::KSetFriction { classes::KarmaParamsCollision::KFriction } else { classes::KarmaParamsCollision::KRestitution };
+                set_param(&mut self.store, params, field, Value::Float(float_arg(args, 0)));
+                self.karma_model_material(actor);
                 None
             }
             group::Karma::KSetDampingProps => {

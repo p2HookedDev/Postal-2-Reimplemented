@@ -4,7 +4,7 @@ use crate::ragdoll::{Cone, axes_rotation};
 use crate::{BodyId, World, body_pair, from_rapier, to_rapier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct JointId(ImpulseJointHandle);
+pub struct JointId(pub(super) ImpulseJointHandle);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JointFrame {
@@ -129,6 +129,7 @@ impl World {
             }
             (JointKind::ConeLimit { .. }, _) => data.limit_axes.remove(JointAxesMask::ANG_Y | JointAxesMask::ANG_Z),
             (JointKind::CarWheel { suspension, steering }, _) => {
+                self.wheels.entry(id.0).or_insert_with(|| super::wheels::Wheel::new(frames));
                 let [low, high] = suspension.travel;
                 data.locked_axes.set(JointAxesMask::ANG_X, steering == Steering::Locked);
                 data.set_limits(JointAxis::LinX, [low, high.max(low)])
@@ -171,8 +172,12 @@ impl World {
     }
 
     pub fn remove_joint(&mut self, id: JointId) {
+        self.wheels.remove(&id.0);
         self.set_side_motor(id, None);
         if let Some(joint) = self.impulse_joints.remove(id.0, true) {
+            if self.hooks.tires.get(&joint.body2()).is_some_and(|t| t.joint == id) {
+                self.hooks.tires.remove(&joint.body2());
+            }
             let bodies = [joint.body1(), joint.body2()];
             self.cones.retain(|cone| [cone.parent, cone.child] != bodies);
         }
@@ -203,7 +208,7 @@ impl World {
         Some([force, torque].map(from_rapier))
     }
 
-    fn limit_softness(&self, bodies: [RigidBodyHandle; 2], stiffness: f32, damping: f32) -> SpringCoefficients<Real> {
+    pub(super) fn limit_softness(&self, bodies: [RigidBodyHandle; 2], stiffness: f32, damping: f32) -> SpringCoefficients<Real> {
         let inertia = |body: &RigidBody| body.mass_properties().local_mprops.principal_inertia().element_sum() / 3.0;
         let ease: f32 = bodies.iter().filter_map(|&b| self.bodies.get(b)).map(inertia).filter(|&i| i > 0.0).map(f32::recip).sum();
         SpringCoefficients::new((stiffness * ease).sqrt() / std::f32::consts::TAU, damping * (ease / stiffness).sqrt() / 2.0)
@@ -353,6 +358,124 @@ mod tests {
         }
         let angle = world.hinge_angle(id).expect("a hinge");
         assert!((angle - 1.0).abs() < 0.1, "turned {angle} rad");
+    }
+
+    #[test]
+    fn a_driven_wheel_steers_through_full_turns_coasts_brakes_and_reverses() {
+        let mut world = World::new([0.0; 3].into());
+        let mut chassis = crate_at([0.0; 3]);
+        chassis.mass = 1000.0;
+        let first = world.add_body(&chassis);
+        let second = world.add_body(&crate_at([0.0; 3]));
+        let suspension = Suspension { rest: 0.0, travel: [-1.0, 1.0], stiffness: 95.0, damping: 20.0 };
+        let kind = JointKind::CarWheel { suspension, steering: Steering::Held };
+        let id = world.add_joint(&PlacedJoint { first, second: Some(second), frames: [frame([0.0; 3]); 2], kind, collision: JointCollision::Dropped });
+        let mut control = crate::WheelControl { torque: 5000.0, speed: 12.0, brake: 0.0, steer: 0.35, gap: 0.2, steer_speed: 1.0, steer_torque: 50000.0 };
+        let mut run = |control, steps| {
+            world.wake(second);
+            world.set_wheel_control(id, control);
+            for _ in 0..steps {
+                world.step(1.0 / 60.0);
+            }
+            world.wheel_state(id).unwrap()
+        };
+        let state = run(control, 150);
+        assert!((state.angle - 0.35).abs() < 0.04, "angle {}", state.angle);
+        assert!((state.spin - 12.0).abs() < 0.5, "spin {}", state.spin);
+        control.torque = 0.0;
+        assert!(run(control, 30).spin > 10.0);
+        control.torque = -5000.0;
+        control.brake = 5000.0;
+        control.steer = 0.0;
+        let stopped = run(control, 90);
+        assert!(stopped.spin.abs() < 0.2 && stopped.angle.abs() < 0.04);
+        control.brake = 0.0;
+        assert!(run(control, 60).spin < -10.0);
+        world.remove_joint(id);
+        assert!(world.wheel_state(id).is_none());
+    }
+
+    #[test]
+    fn zero_tensor_tire_keeps_axle_inertia_and_resists_sideways_tipping() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let chassis = world.add_body(&crate_at([0.0; 3]));
+        let tire = world.add_body(&BodyParams {
+            shapes: vec![Shape::Sphere(p2_math::Vector::ZERO, 40.0)], mass: 3.0, ..crate_at([0.0; 3])
+        });
+        let suspension = Suspension { rest: 0.0, travel: [-1.0, 1.0], stiffness: 95.0, damping: 20.0 };
+        let kind = JointKind::CarWheel { suspension, steering: Steering::Held };
+        let mut rotated = frame([0.0; 3]);
+        rotated.axes[1] = [0.0, 0.0, 1.0].into();
+        let id = world.add_joint(&PlacedJoint { first: chassis, second: Some(tire), frames: [rotated; 2], kind, collision: JointCollision::Dropped });
+        world.set_tire_material(id, Some(crate::TireMaterial::default()));
+        let inertia = |world: &World| world.bodies[tire.0].mass_properties().local_mprops.reconstruct_inertia_matrix();
+        world.set_inertia(tire, [0.0; 6], None);
+        let m = inertia(&world);
+        assert!((m.z_axis.z - 25.0).abs() < 0.01 && (m.x_axis.x - 1920.0).abs() < 0.01 && (m.y_axis.y - 1920.0).abs() < 0.01);
+        world.set_inertia(tire, [100.0, 0.0, 0.0, 100.0, 0.0, 100.0], None);
+        assert!((inertia(&world).x_axis.x - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn four_wheels_drive_turn_and_brake_at_different_tick_rates() {
+        check_drive(None);
+        check_drive(Some([0.0; 6]));
+    }
+
+    fn check_drive(tensor: Option<[f32; 6]>) {
+        let mut distances = Vec::new();
+        for hz in [30, 60, 120] {
+            let mut world = World::new([0.0, 0.0, -950.0].into());
+            let floor = [[-3000.0, -3000.0, 0.0], [3000.0, -3000.0, 0.0], [3000.0, 3000.0, 0.0], [-3000.0, 3000.0, 0.0]];
+            world.add_static_mesh(&floor, vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+            let curb = Shape::Box([5.0, 150.0, 1.0].into());
+            world.add_static_shape(&curb, [110.0, 0.0, 1.0].into(), [0.0, 0.0, 0.0, 1.0], Blocks::AllBodies).unwrap();
+            let chassis = world.add_body(&BodyParams {
+                shapes: vec![Shape::Box([45.0, 20.0, 5.0].into())], mass: 10.0, ..crate_at([0.0, 0.0, 45.0])
+            });
+            let suspension = Suspension { rest: 0.0, travel: [-10.0, 10.0], stiffness: 800.0, damping: 45.0 };
+            let up = |at: [f32; 3]| JointFrame { anchor: at.into(), axes: [p2_math::Vector::new(0.0, 0.0, 1.0), p2_math::Vector::new(0.0, 1.0, 0.0)] };
+            let wheels = [(35.0, 30.0), (35.0, -30.0), (-35.0, 30.0), (-35.0, -30.0)].map(|(x, y)| {
+                let tire = world.add_body(&BodyParams { shapes: vec![Shape::Sphere(p2_math::Vector::ZERO, 12.0)], ..crate_at([x, y, 30.0]) });
+                let steering = if x > 0.0 { Steering::Held } else { Steering::Locked };
+                let joint = world.add_joint(&PlacedJoint {
+                    first: chassis, second: Some(tire), frames: [up([x, y, -15.0]), up([0.0; 3])],
+                    kind: JointKind::CarWheel { suspension, steering }, collision: JointCollision::Dropped,
+                });
+                world.set_tire_material(joint, Some(crate::TireMaterial {
+                    friction: [1.5, 1.25], max_slip: [0.06, 0.04], min_slip: 0.001, slip_rate: 0.0005, softness: 0.005, ..Default::default()
+                }));
+                if let Some(tensor) = tensor {
+                    world.set_inertia(tire, tensor, None);
+                }
+                joint
+            });
+            for tick in 0..hz * 4 {
+                for id in wheels {
+                    world.set_wheel_control(id, crate::WheelControl {
+                        torque: 12000.0, speed: 15.0, brake: if tick >= 3 * hz { 30000.0 } else { 0.0 },
+                        steer: if tick >= 2 * hz { 0.25 } else { 0.0 }, gap: 0.1, steer_speed: 1.0, steer_torque: 50000.0,
+                    });
+                }
+                world.step(1.0 / hz as f32);
+                if tick == hz / 30 - 1 {
+                    assert!(wheels.iter().all(|&id| world.wheel_state(id).unwrap().slip.is_none()));
+                }
+                if tick == 2 * hz - 1 {
+                    let at = world.pose(chassis).unwrap().0;
+                    assert!(at.x > 155.0 && at.y.abs() < 5.0, "{hz} Hz, {at:?}");
+                    distances.push(at.x);
+                    for id in wheels {
+                        let s = world.wheel_state(id).unwrap();
+                        assert!(s.slip.is_some() && s.spin > 5.0 && s.height.abs() < 10.0, "{hz} Hz, spin {}, height {}, slip {:?}", s.spin, s.height, s.slip);
+                    }
+                }
+            }
+            let at = world.pose(chassis).unwrap().0;
+            let speed = world.velocity(chassis).unwrap().size();
+            assert!(at.y > 5.0 && speed < 40.0, "{hz} Hz, {at:?}, speed {speed}");
+        }
+        assert!(distances.iter().all(|x| (x - distances[0]).abs() < 1.0), "{distances:?}");
     }
 
     #[test]

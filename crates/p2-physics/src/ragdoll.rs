@@ -13,14 +13,23 @@ pub struct PartParams {
     pub rotation: [f32; 4],
     pub mass: f32,
     pub center_of_mass: p2_math::Vector,
-    pub inertia: p2_math::Vector,
+    /// Absolute moments in Unreal units, ordered XX, XY, XZ, YY, YZ, ZZ.
+    pub inertia: [f32; 6],
     pub velocity: p2_math::Vector,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JointLimit {
-    Hinge(Option<[f32; 2]>),
-    Cone { swing: Option<[f32; 2]>, twist: Option<f32> },
+    Hinge(Option<AngularLimit>),
+    Cone { swing: Option<AngularLimit>, twist: Option<f32> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AngularLimit {
+    /// Hinge stops or cone half angles in radians. Spring coefficients use Karma units.
+    pub angles: [f32; 2],
+    pub stiffness: f32,
+    pub damping: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +47,7 @@ pub struct JointParams {
 pub struct RagdollParams {
     pub parts: Vec<PartParams>,
     pub joints: Vec<JointParams>,
+    pub no_collision: Vec<[usize; 2]>,
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub friction: f32,
@@ -53,25 +63,17 @@ const REST_TURN: f32 = 0.1;
 const REST_STEPS: u32 = (SLEEP_TIME / crate::STEP + 0.5) as u32;
 const PILE_REACH: f32 = 2.0;
 const SLEEP_ANGULAR_SPEED: f32 = 0.032;
-const SLEEP_TIME: f32 = 1.0;
-const MASS_RATIO: [f32; 2] = [0.8, 1.2];
+const SLEEP_TIME: f32 = 0.5;
 const LIMIT_HZ: f32 = 15.0;
 const LIMIT_DAMPING: f32 = 5.0;
 const CONE_HOLD: f32 = 0.3;
 const CONE_RESTING: f32 = 1.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Rest {
-    Settling,
-    Frozen,
-    Woken,
-}
-
 pub(crate) struct Resting {
     parts: Vec<RigidBodyHandle>,
     marks: Vec<Pose>,
+    separating: Vec<(RigidBodyHandle, RigidBodyHandle)>,
     steps: u32,
-    rest: Rest,
 }
 
 pub(crate) struct Cone {
@@ -94,55 +96,38 @@ fn swing_excess(d: Vector, [about_y, about_z]: [f32; 2]) -> Option<(f32, Vector)
 
 const INERTIA_RATIO: f32 = 25.0;
 
-fn stabilize(parts: &[PartParams], joints: &[JointParams]) -> Vec<(f32, p2_math::Vector)> {
-    let n = parts.len();
-    let mut parent = vec![None; n];
-    for joint in joints.iter().filter(|j| j.child < n && j.parent < n) {
-        parent[joint.child].get_or_insert(joint.parent);
+// A light part between two heavy neighbours otherwise spins out of its constraint.
+fn mass_properties(params: &RagdollParams) -> Vec<MassProperties> {
+    let mut props: Vec<_> = params.parts.iter().map(|part| {
+        let com = to_rapier(part.center_of_mass);
+        let [xx, xy, xz, yy, yz, zz] = part.inertia;
+        if xy == 0.0 && xz == 0.0 && yz == 0.0 {
+            MassProperties::new(com, part.mass, Vector::new(xx, yy, zz))
+        } else {
+            MassProperties::with_inertia_matrix(com, part.mass, crate::bodies::symmetric_matrix(part.inertia))
+        }
+    }).collect();
+    let mut least = vec![0.0_f32; props.len()];
+    for joint in &params.joints {
+        let (a, b) = (joint.child, joint.parent);
+        if a < props.len() && b < props.len() {
+            least[a] = least[a].max(props[b].principal_inertia().max_element() / INERTIA_RATIO);
+            least[b] = least[b].max(props[a].principal_inertia().max_element() / INERTIA_RATIO);
+        }
     }
-    let walks: Vec<(usize, f32)> = (0..n)
-        .map(|mut i| {
-            let (mut depth, mut ratio) = (0, 1.0);
-            while let Some(p) = parent[i].filter(|_| depth < n) {
-                let own = parts[i].mass / parts[p].mass;
-                ratio *= if own.is_nan() { 1.0 } else { own.clamp(MASS_RATIO[0], MASS_RATIO[1]) };
-                (i, depth) = (p, depth + 1);
-            }
-            (i, ratio)
-        })
-        .collect();
-    let (mut total, mut ratios) = (vec![0.0; n], vec![0.0; n]);
-    for (part, &(root, ratio)) in parts.iter().zip(&walks) {
-        total[root] += part.mass;
-        ratios[root] += ratio;
+    for (prop, floor) in props.iter_mut().zip(least) {
+        if floor > 0.0 {
+            prop.inv_principal_inertia = prop.inv_principal_inertia.min(Vector::splat(floor.recip()));
+        }
     }
-    let mut evened: Vec<(f32, p2_math::Vector)> = parts
-        .iter()
-        .zip(&walks)
-        .map(|(part, &(root, ratio))| {
-            let mass = ratio * total[root] / ratios[root];
-            let scale = mass / part.mass;
-            let scale = if scale.is_finite() { scale } else { 1.0 };
-            (mass, part.inertia * scale)
-        })
-        .collect();
-    let largest = |inertia: p2_math::Vector| inertia.x.max(inertia.y).max(inertia.z);
-    let mut least = vec![0.0_f32; n];
-    for joint in joints.iter().filter(|j| j.child < n && j.parent < n) {
-        least[joint.child] = least[joint.child].max(largest(evened[joint.parent].1) / INERTIA_RATIO);
-        least[joint.parent] = least[joint.parent].max(largest(evened[joint.child].1) / INERTIA_RATIO);
-    }
-    for ((_, inertia), least) in evened.iter_mut().zip(least) {
-        *inertia = inertia.map(|axis| axis.max(least));
-    }
-    evened
+    props
 }
 
-pub fn shapes_inertia(shapes: &[Shape], mass: f32) -> Option<p2_math::Vector> {
+pub fn shapes_inertia(shapes: &[Shape], mass: f32) -> Option<[f32; 6]> {
     let props = shapes.iter().filter_map(collider).map(|builder| builder.build().mass_properties()).reduce(|a, b| a + b)?;
     let scale = mass / props.mass();
     let mean = props.principal_inertia().element_sum() * scale / 3.0;
-    scale.is_finite().then(|| [mean; 3].into())
+    scale.is_finite().then_some([mean, 0.0, 0.0, mean, 0.0, mean])
 }
 
 impl World {
@@ -162,7 +147,10 @@ impl World {
             let inverse_inertia = |body: &RigidBody| axis.dot(body.mass_properties().effective_world_inv_inertia * axis);
             let resistance = inverse_inertia(parent) + inverse_inertia(child);
             let spin = child.angvel() - parent.angvel();
-            let (speed, wanted) = (spin.dot(axis), if spin.length() > CONE_RESTING { -CONE_HOLD * excess / dt } else { 0.0 });
+            let speed = spin.dot(axis);
+            // Ramp in the restoring impulse so crossing the resting speed cannot kick a limb.
+            let blend = (spin.length() / CONE_RESTING - 1.0).clamp(0.0, 1.0);
+            let wanted = -CONE_HOLD * excess / dt * blend;
             if speed > wanted && resistance > 0.0 {
                 impulses.push((cone.parent, cone.child, axis * ((wanted - speed) / resistance)));
             }
@@ -227,24 +215,17 @@ impl World {
 
     pub fn add_ragdoll(&mut self, params: &RagdollParams) -> Vec<BodyId> {
         let lift = self.spawn_lift(&params.parts);
-        let lifted;
-        let params = if lift > 0.0 {
-            let parts = params.parts.iter().map(|part| PartParams { location: part.location + p2_math::Vector::new(0.0, 0.0, lift + SPAWN_CLEARANCE), ..part.clone() }).collect();
-            lifted = RagdollParams { parts, ..params.clone() };
-            &lifted
-        } else {
-            params
-        };
-        let masses = stabilize(&params.parts, &params.joints);
+        let offset = p2_math::Vector::new(0.0, 0.0, if lift > 0.0 { lift + SPAWN_CLEARANCE } else { 0.0 });
+        let masses = mass_properties(params);
         let mut activation = RigidBodyActivation::active();
         activation.normalized_linear_threshold = SLEEP_SPEED / self.parameters.length_unit;
         activation.angular_threshold = SLEEP_ANGULAR_SPEED;
         activation.time_until_sleep = SLEEP_TIME;
-        let bodies: Vec<BodyId> = params.parts.iter().zip(masses).map(|(part, (mass, inertia))| self.ragdoll_body(part, mass, inertia, params, activation)).collect();
+        let bodies: Vec<BodyId> = params.parts.iter().zip(masses).map(|(part, mass)| self.ragdoll_body(part, mass, offset, params, activation)).collect();
         for joint in &params.joints {
             self.ragdoll_joint(joint, &bodies);
         }
-        self.filter_self_collision(&params.joints, &bodies);
+        let separating = self.exclude_self_contacts(params, &bodies);
         if params.asleep {
             for id in &bodies {
                 if let Some(body) = self.bodies.get_mut(id.0) {
@@ -252,55 +233,93 @@ impl World {
                 }
             }
         }
-        self.ragdolls.push(Resting { parts: bodies.iter().map(|id| id.0).collect(), marks: Vec::new(), steps: 0, rest: Rest::Settling });
+        self.ragdolls.push(Resting { parts: bodies.iter().map(|id| id.0).collect(), marks: Vec::new(), separating, steps: 0 });
         bodies
     }
 
+    fn exclude_self_contacts(&mut self, params: &RagdollParams, bodies: &[BodyId]) -> Vec<(RigidBodyHandle, RigidBodyHandle)> {
+        let mut separating = Vec::new();
+        // Stock rigs often exclude a limb from every other shaped part.
+        let shaped = params.parts.iter().filter(|part| !part.shapes.is_empty()).count();
+        let mut excluded = vec![0; bodies.len()];
+        for &[a, b] in &params.no_collision {
+            if a < bodies.len() && b < bodies.len() && a != b {
+                excluded[a] += 1;
+                excluded[b] += 1;
+            }
+        }
+        let joined: FxHashSet<_> = params.joints.iter().map(|j| (j.child.min(j.parent), j.child.max(j.parent))).collect();
+        for &[a, b] in &params.no_collision {
+            let (Some(&first), Some(&second)) = (bodies.get(a), bodies.get(b)) else { continue };
+            let blanket = shaped > 2 && excluded[a].max(excluded[b]) == shaped - 1;
+            let pair = body_pair(first.0, second.0);
+            if blanket && !joined.contains(&(a.min(b), a.max(b))) {
+                if !Self::parts_overlap(&self.bodies, &self.colliders, pair) {
+                    continue;
+                }
+                separating.push(pair);
+            }
+            self.hooks.disabled.insert(pair);
+        }
+        separating
+    }
+
+    fn parts_overlap(bodies: &RigidBodySet, colliders: &ColliderSet, (a, b): (RigidBodyHandle, RigidBodyHandle)) -> bool {
+        bodies[a].colliders().iter().any(|&i| {
+            let first = &colliders[i];
+            bodies[b].colliders().iter().any(|&j| {
+                let second = &colliders[j];
+                first.compute_aabb().intersects(&second.compute_aabb())
+                    && rapier3d::parry::query::intersection_test(first.position(), first.shape(), second.position(), second.shape())
+                        .map_or(true, |hit| hit.intersecting)
+            })
+        })
+    }
+
     pub(crate) fn settle_ragdolls(&mut self) {
-        let (mut frozen, mut woken) = (Vec::new(), Vec::new());
+        let mut frozen = Vec::new();
         for ragdoll in &mut self.ragdolls {
-            if ragdoll.rest == Rest::Frozen {
-                ragdoll.rest = Rest::Woken;
-                woken.extend(&ragdoll.parts);
+            let awake = |&part: &RigidBodyHandle| self.bodies.get(part).filter(|body| body.is_dynamic() && !body.is_sleeping()).map(|body| *body.position());
+            let poses = &mut self.rest_poses;
+            poses.clear();
+            poses.extend(ragdoll.parts.iter().map_while(awake));
+            if poses.len() != ragdoll.parts.len() {
+                ragdoll.marks.clear();
                 continue;
             }
-            let awake = |&part: &RigidBodyHandle| self.bodies.get(part).filter(|body| body.is_dynamic() && !body.is_sleeping()).map(|body| *body.position());
-            let Some(poses) = ragdoll.parts.iter().map(awake).collect::<Option<Vec<Pose>>>() else {
-                ragdoll.marks.clear();
-                ragdoll.rest = Rest::Settling;
-                continue;
-            };
-            let moved = ragdoll.marks.iter().zip(&poses).any(|(mark, pose)| mark.translation.distance(pose.translation) > REST_REACH);
-            let turned = ragdoll.marks.iter().zip(&poses).any(|(mark, pose)| mark.rotation.angle_between(pose.rotation) > REST_TURN);
+            // A folded spawn pose needs clearance once.
+            ragdoll.separating.retain(|&pair| {
+                if Self::parts_overlap(&self.bodies, &self.colliders, pair) {
+                    return true;
+                }
+                self.hooks.disabled.remove(&pair);
+                false
+            });
+            let moved = ragdoll.marks.iter().zip(poses.iter()).any(|(mark, pose)| mark.translation.distance(pose.translation) > REST_REACH);
+            let turned = !moved && ragdoll.marks.iter().zip(poses.iter()).any(|(mark, pose)| mark.rotation.angle_between(pose.rotation) > REST_TURN);
             if ragdoll.marks.len() != poses.len() || moved || turned {
                 self.rest_broken[0] += u32::from(moved);
-                self.rest_broken[1] += u32::from(turned && !moved);
-                (ragdoll.marks, ragdoll.steps, ragdoll.rest) = (poses, 0, Rest::Settling);
+                self.rest_broken[1] += u32::from(turned);
+                std::mem::swap(&mut ragdoll.marks, poses);
+                ragdoll.steps = 0;
             } else {
                 ragdoll.steps += 1;
-                match ragdoll.rest {
-                    Rest::Settling if ragdoll.steps >= REST_STEPS / 2 => {
-                        frozen.extend(&ragdoll.parts);
-                        ragdoll.rest = Rest::Frozen;
-                    }
-                    Rest::Woken if ragdoll.steps >= REST_STEPS => frozen.extend(&ragdoll.parts),
-                    _ => {}
+                if ragdoll.steps >= REST_STEPS {
+                    frozen.extend(&ragdoll.parts);
+                    ragdoll.marks.clear();
+                    ragdoll.steps = 0;
                 }
             }
         }
         for handle in frozen {
             self.sleep(BodyId(handle));
         }
-        for handle in woken {
-            if self.dormant.contains(&handle) && !self.out_of_collision(handle) {
-                self.wake_body(handle);
-            }
-        }
     }
 
     pub(crate) fn forget_ragdoll_part(&mut self, handle: RigidBodyHandle) {
         for ragdoll in &mut self.ragdolls {
             ragdoll.parts.retain(|&part| part != handle);
+            ragdoll.separating.retain(|&(a, b)| a != handle && b != handle);
         }
         self.ragdolls.retain(|ragdoll| !ragdoll.parts.is_empty());
     }
@@ -310,6 +329,9 @@ impl World {
     }
 
     pub(crate) fn dormant_pile(&self, handle: RigidBodyHandle) -> Vec<RigidBodyHandle> {
+        if self.dormant.is_empty() {
+            return Vec::new();
+        }
         let is_dormant = |ragdoll: &Resting| ragdoll.parts.iter().any(|&part| self.dormant.contains(&part) && !self.out_of_collision(part));
         let Some(first) = self.ragdolls.iter().position(|ragdoll| ragdoll.parts.contains(&handle)).filter(|_| self.ragdolls.iter().any(is_dormant)) else {
             return Vec::new();
@@ -333,10 +355,9 @@ impl World {
         pile.into_iter().flat_map(|(ragdoll, _)| &self.ragdolls[ragdoll].parts).copied().filter(|part| self.dormant.contains(part)).collect()
     }
 
-    fn ragdoll_body(&mut self, part: &PartParams, mass: f32, inertia: p2_math::Vector, params: &RagdollParams, activation: RigidBodyActivation) -> BodyId {
-        let mass = MassProperties::new(to_rapier(part.center_of_mass), mass, to_rapier(inertia));
+    fn ragdoll_body(&mut self, part: &PartParams, mass: MassProperties, offset: p2_math::Vector, params: &RagdollParams, activation: RigidBodyActivation) -> BodyId {
         let body = RigidBodyBuilder::dynamic()
-            .pose(pose(part.location, part.rotation))
+            .pose(pose(part.location + offset, part.rotation))
             .linvel(to_rapier(part.velocity))
             .additional_mass_properties(mass)
             .linear_damping(params.linear_damping)
@@ -364,50 +385,38 @@ impl World {
             Pose::from_parts(to_rapier(anchor), axes_rotation(to_rapier(primary), to_rapier(orthogonal)))
         };
         let (parent_frame, child_frame) = (frame(joint.parent_anchor, joint.parent_axes), frame(joint.child_anchor, joint.child_axes));
-        let build = |axes: JointAxesMask| GenericJointBuilder::new(axes).local_frame1(parent_frame).local_frame2(child_frame).contacts_enabled(false);
+        let build = |axes: JointAxesMask| GenericJointBuilder::new(axes).local_frame1(parent_frame).local_frame2(child_frame).contacts_enabled(true);
         let locked = match joint.limit {
             JointLimit::Hinge(_) => JointAxesMask::LIN_AXES | JointAxesMask::ANG_Y | JointAxesMask::ANG_Z,
             JointLimit::Cone { .. } => JointAxesMask::LIN_AXES,
         };
         self.impulse_joints.insert(parent.0, child.0, build(locked).build(), true);
-        if let JointLimit::Cone { swing: Some(half_angles), .. } = joint.limit
-            && half_angles.iter().all(|&a| a > 0.0)
-        {
-            self.cones.push(Cone { parent: parent.0, child: child.0, parent_frame: parent_frame.rotation, child_frame: child_frame.rotation, half_angles });
-        }
-        let limits = match joint.limit {
-            JointLimit::Hinge(None) | JointLimit::Cone { swing: None, twist: None } => None,
-            JointLimit::Hinge(Some(limits)) => Some(build(JointAxesMask::empty()).limits(JointAxis::AngX, limits)),
+        let limit = || build(JointAxesMask::empty());
+        let spring = |stop: AngularLimit| {
+            let unit = crate::UNITS_PER_METER.powi(2);
+            let s = self.limit_softness([parent.0, child.0], stop.stiffness * unit, stop.damping * unit);
+            SpringCoefficients::new(s.natural_frequency.min(LIMIT_HZ), s.damping_ratio.max(LIMIT_DAMPING))
+        };
+        let insert = |world: &mut Self, limits: GenericJointBuilder, softness| {
+            world.impulse_joints.insert(parent.0, child.0, limits.softness(softness).build(), true);
+        };
+        match joint.limit {
+            JointLimit::Hinge(Some(stop)) if stop.stiffness > 0.0 => {
+                let softness = spring(stop);
+                insert(self, limit().limits(JointAxis::AngX, stop.angles), softness);
+            }
+            JointLimit::Hinge(_) => {}
             JointLimit::Cone { swing, twist } => {
-                let mut cone = build(JointAxesMask::empty());
-                if let Some([y, z]) = swing {
-                    cone = cone.limits(JointAxis::AngY, [-y, y]).limits(JointAxis::AngZ, [-z, z]);
+                if let Some(stop) = swing.filter(|s| s.stiffness > 0.0) {
+                    let softness = spring(stop);
+                    let [y, z] = stop.angles;
+                    if y > 0.0 && z > 0.0 {
+                        self.cones.push(Cone { parent: parent.0, child: child.0, parent_frame: parent_frame.rotation, child_frame: child_frame.rotation, half_angles: stop.angles });
+                    }
+                    insert(self, limit().limits(JointAxis::AngY, [-y, y]).limits(JointAxis::AngZ, [-z, z]), softness);
                 }
                 if let Some(twist) = twist {
-                    cone = cone.limits(JointAxis::AngX, [-twist, twist]);
-                }
-                Some(cone)
-            }
-        };
-        if let Some(limits) = limits {
-            self.impulse_joints.insert(parent.0, child.0, limits.softness(SpringCoefficients::new(LIMIT_HZ, LIMIT_DAMPING)).build(), true);
-        }
-    }
-
-    fn filter_self_collision(&mut self, joints: &[JointParams], bodies: &[BodyId]) {
-        let n = bodies.len();
-        let mut jointed = vec![false; n * n];
-        for joint in joints {
-            if joint.child < n && joint.parent < n {
-                jointed[joint.child * n + joint.parent] = true;
-                jointed[joint.parent * n + joint.child] = true;
-            }
-        }
-        let two_hops = |i: usize, j: usize| (0..n).any(|k| jointed[i * n + k] && jointed[k * n + j]);
-        for (i, a) in bodies.iter().enumerate() {
-            for (j, b) in bodies.iter().enumerate().skip(i + 1) {
-                if jointed[i * n + j] || (two_hops(i, j) && self.overlapping(*a, *b)) {
-                    self.hooks.disabled.insert(body_pair(a.0, b.0));
+                    insert(self, limit().limits(JointAxis::AngX, [-twist, twist]), SpringCoefficients::new(LIMIT_HZ, LIMIT_DAMPING));
                 }
             }
         }
@@ -432,12 +441,50 @@ impl World {
         }
     }
 
-    pub fn set_ragdoll_velocity(&mut self, bodies: &[BodyId], velocity: p2_math::Vector) {
+    pub fn set_ragdoll_material(&mut self, bodies: &[BodyId], friction: f32, restitution: f32) {
+        for &id in bodies {
+            self.set_material(crate::Solid::Body(id), friction, restitution);
+        }
+    }
+
+    /// Karma accumulates impulses separately from `KSetSkelVel` until the next solve.
+    pub fn queue_ragdoll_impulse(&mut self, id: BodyId, impulse: p2_math::Vector, contact: Option<p2_math::Vector>) {
+        self.wake(id);
+        let Some(body) = self.bodies.get_mut(id.0) else { return };
+        let impulse = to_rapier(impulse);
+        *self.pending_impulses.entry(id.0).or_default() += impulse;
+        // KSetSkelVel replaces only linear velocity, so spin can apply now.
+        let Some(point) = contact.map(to_rapier) else { return };
+        let closest = body.colliders().iter().map(|&handle| {
+            let c = &self.colliders[handle];
+            c.shape().project_point(c.position(), point, true).point
+        }).min_by(|a, b| a.distance_squared(point).total_cmp(&b.distance_squared(point)));
+        if let Some(at) = closest {
+            body.apply_torque_impulse((at - body.center_of_mass()).cross(impulse), false);
+        }
+    }
+
+    pub fn part_motion(&self, id: BodyId) -> Option<(p2_math::Vector, p2_math::Vector)> {
+        let body = self.bodies.get(id.0)?;
+        let (linear, angular) = self.held.get(&id.0).copied().unwrap_or_else(|| (body.linvel(), body.angvel()));
+        // Preserve the pending kick if a cut rebuilds the body before the next step.
+        let linear = self.pending_impulses.get(&id.0).map_or(linear, |j| linear + *j * body.mass_properties().effective_inv_mass);
+        Some((crate::from_rapier(linear), crate::from_rapier(angular)))
+    }
+
+    /// Keeps a faster launch in the same direction while the killing hit's impulse is pending.
+    pub fn set_ragdoll_velocity(&mut self, bodies: &[BodyId], velocity: p2_math::Vector, traced_followup: bool) {
+        let velocity = to_rapier(velocity);
+        if traced_followup && bodies.iter().any(|id| {
+            self.pending_impulses.contains_key(&id.0) && self.bodies.get(id.0).is_some_and(|body| body.linvel().dot(velocity) > velocity.length_squared())
+        }) {
+            return;
+        }
         for &id in bodies {
             if self.dormant.contains(&id.0) {
-                self.held.entry(id.0).or_default().0 = to_rapier(velocity);
+                self.held.entry(id.0).or_default().0 = velocity;
             } else if let Some(body) = self.bodies.get_mut(id.0) {
-                body.set_linvel(to_rapier(velocity), false);
+                body.set_linvel(velocity, false);
             }
         }
     }
@@ -459,16 +506,6 @@ impl World {
         colliders.iter().filter_map(|&c| self.colliders.get(c)).any(|c| c.collision_groups() == InteractionGroups::none())
     }
 
-    fn overlapping(&self, a: BodyId, b: BodyId) -> bool {
-        let colliders = |id: BodyId| self.bodies.get(id.0).map_or(&[][..], RigidBody::colliders);
-        let (first, second) = (colliders(a), colliders(b));
-        first.iter().filter_map(|&h| self.colliders.get(h)).any(|c1| {
-            second.iter().filter_map(|&h| self.colliders.get(h)).any(|c2| {
-                rapier3d::parry::query::intersection_test(c1.position(), c1.shape(), c2.position(), c2.shape())
-                    .is_ok_and(|hit| hit.intersecting)
-            })
-        })
-    }
 }
 
 pub(crate) fn axes_rotation(primary: Vector, orthogonal: Vector) -> Rotation {
@@ -484,7 +521,7 @@ mod tests {
     #[test]
     fn inertia_from_shapes_is_the_shapes_at_the_parts_mass() {
         let inertia = shapes_inertia(&[Shape::Sphere(p2_math::Vector::ZERO, 10.0)], 2.0).expect("a sphere has inertia");
-        for axis in <[f32; 3]>::from(inertia) {
+        for axis in [inertia[0], inertia[3], inertia[5]] {
             assert!((axis - 0.4 * 2.0 * 100.0).abs() < 1e-3, "{inertia:?}");
         }
         assert_eq!(shapes_inertia(&[], 2.0), None);
@@ -502,9 +539,17 @@ mod tests {
             rotation: [0.0, 0.0, 0.0, 1.0],
             mass: 0.07,
             center_of_mass: [20.0, 0.0, 0.0].into(),
-            inertia: [2.0, 10.0, 10.0].into(),
+            inertia: [2.0, 0.0, 0.0, 10.0, 0.0, 10.0],
             velocity,
         }
+    }
+
+    fn hinge(angles: [f32; 2]) -> JointLimit {
+        JointLimit::Hinge(Some(AngularLimit { angles, stiffness: 100.0, damping: 0.0 }))
+    }
+
+    fn cone(angles: [f32; 2], twist: Option<f32>) -> JointLimit {
+        JointLimit::Cone { swing: Some(AngularLimit { angles, stiffness: 100.0, damping: 1.0 }), twist }
     }
 
     fn chain(height: f32, limit: JointLimit, velocity: p2_math::Vector) -> RagdollParams {
@@ -523,6 +568,7 @@ mod tests {
         RagdollParams {
             parts,
             joints,
+            no_collision: vec![[0, 1], [1, 2]],
             linear_damping: 0.2,
             angular_damping: 0.2,
             friction: 0.8,
@@ -540,9 +586,62 @@ mod tests {
     }
 
     #[test]
+    fn blanket_exclusions_keep_joint_neighbours_and_initial_overlap() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let mut params = chain(0.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+        params.no_collision.push([2, 0]);
+        let ids = world.add_ragdoll(&params);
+        assert!(world.hooks.disabled.contains(&body_pair(ids[0].0, ids[1].0)));
+        assert!(!world.hooks.disabled.contains(&body_pair(ids[0].0, ids[2].0)));
+        params.parts[2].location = params.parts[0].location;
+        let folded = world.add_ragdoll(&params);
+        assert!(world.hooks.disabled.contains(&body_pair(folded[0].0, folded[2].0)));
+    }
+
+    #[test]
+    fn separated_parts_stop_at_each_other_even_with_blanket_exclusions() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let mut params = chain(0.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+        params.no_collision.push([0, 2]);
+        params.joints.clear();
+        params.parts[2].location = params.parts[0].location;
+        params.parts[1].location.y = 100.0;
+        let ids = world.add_ragdoll(&params);
+        let pair = body_pair(ids[0].0, ids[2].0);
+        world.step(crate::STEP);
+        assert!(world.hooks.disabled.contains(&pair));
+        world.set_pose(ids[2], [80.0, 0.0, 0.0].into(), params.parts[2].rotation);
+        world.step(crate::STEP);
+        assert!(!world.hooks.disabled.contains(&pair));
+        world.set_velocity(ids[2], [-200.0, 0.0, 0.0].into());
+        for _ in 0..60 {
+            world.step(crate::STEP);
+            let gap = world.center_of_mass(ids[2]).unwrap().x - world.center_of_mass(ids[0]).unwrap().x;
+            assert!(gap > 48.0, "capsules passed through each other, gap {gap}");
+        }
+        assert!(world.velocity(ids[0]).unwrap().x < -10.0);
+    }
+
+    #[test]
+    fn exclusions_are_local_to_each_rig_and_removed_with_it() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let mut params = chain(0.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+        params.no_collision = vec![[0, 2]];
+        let a = world.add_ragdoll(&params);
+        let b = world.add_ragdoll(&params);
+        let pair = |i: BodyId, j: BodyId| body_pair(i.0, j.0);
+        assert!(world.hooks.disabled.contains(&pair(a[0], a[2])));
+        assert!(!world.hooks.disabled.contains(&pair(a[0], a[1])));
+        assert!(!world.hooks.disabled.contains(&pair(a[0], b[2])));
+        world.remove_ragdoll(&a);
+        assert_eq!(world.hooks.disabled.len(), 1);
+        assert!(world.hooks.disabled.contains(&pair(b[0], b[2])));
+    }
+
+    #[test]
     fn a_diagonal_swing_stops_at_the_ellipse_not_the_box_corner() {
         let mut world = World::new([0.0; 3].into());
-        let limit = JointLimit::Cone { swing: Some([0.5, 0.5]), twist: Some(0.1) };
+        let limit = cone([0.5, 0.5], Some(0.1));
         let bodies = world.add_ragdoll(&chain(0.0, limit, [0.0; 3].into()));
         world.set_spin(bodies[2], [0.0, 6.0, 6.0].into());
         let mut widest = 0.0_f32;
@@ -564,7 +663,7 @@ mod tests {
             let mut world = World::new([0.0, 0.0, -1500.0].into());
             let vertices = [[-4000.0, -4000.0, 0.0], [4000.0, -4000.0, 0.0], [4000.0, 4000.0, 0.0], [-4000.0, 4000.0, 0.0]];
             world.add_static_mesh(&vertices, vec![[0, 1, 2], [0, 2, 3]]).unwrap();
-            let cone = JointLimit::Cone { swing: Some([1.55, 1.55]), twist: Some(0.1) };
+            let cone = cone([1.55, 1.55], Some(0.1));
             let mut params = chain(250.0, cone, [0.0; 3].into());
             params.parts = (0..6)
                 .map(|i| {
@@ -592,7 +691,7 @@ mod tests {
     fn chain_falls_holds_together_and_sleeps() {
         let mut world = World::new([0.0, 0.0, -950.0].into());
         floor(&mut world);
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let cone = cone([0.7, 0.7], Some(0.3));
         let bodies = world.add_ragdoll(&chain(150.0, cone, [0.0; 3].into()));
         let mut slept = None;
         for frame in 0..300 {
@@ -617,7 +716,7 @@ mod tests {
     #[test]
     fn a_removed_body_leaves_its_ragdoll() {
         let mut world = World::new([0.0, 0.0, -950.0].into());
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let cone = cone([0.7, 0.7], Some(0.3));
         let mut bodies = world.add_ragdoll(&chain(150.0, cone, [0.0; 3].into()));
         let removed = bodies.pop().unwrap();
         world.remove_body(removed);
@@ -633,7 +732,7 @@ mod tests {
     fn a_resting_corpse_keeps_its_ground_contacts_to_wake_from() {
         let mut world = World::new([0.0, 0.0, -950.0].into());
         floor(&mut world);
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let cone = cone([0.7, 0.7], Some(0.3));
         let bodies = world.add_ragdoll(&chain(30.0, cone, [0.0; 3].into()));
         for _ in 0..600 {
             world.step(1.0 / 60.0);
@@ -652,7 +751,7 @@ mod tests {
     fn midget_shoulders(neck_radius: f32) -> RagdollParams {
         let mass = 0.0647;
         let part = |shapes: Vec<Shape>, location: [f32; 3]| {
-            let inertia = shapes_inertia(&shapes, mass).unwrap_or([32.35; 3].into());
+            let inertia = shapes_inertia(&shapes, mass).unwrap_or([32.35, 0.0, 0.0, 32.35, 0.0, 32.35]);
             PartParams { shapes, location: location.into(), rotation: [0.0, 0.0, 0.0, 1.0], mass, center_of_mass: [0.0; 3].into(), inertia, velocity: [0.0; 3].into() }
         };
         let arm = |side: f32| Shape::Capsule([0.0; 3].into(), [0.0, side * 11.5, 0.0].into(), 4.0);
@@ -677,16 +776,17 @@ mod tests {
                 limit,
             }
         };
-        let cone = JointLimit::Cone { swing: Some([1.4, 0.4]), twist: Some(0.1) };
+        let cone = cone([1.4, 0.4], Some(0.1));
         let joints = vec![
-            joint(1, 0, JointLimit::Hinge(Some([-0.4, 0.4]))),
-            joint(2, 1, JointLimit::Hinge(Some([-0.4, 0.4]))),
-            joint(3, 1, JointLimit::Hinge(Some([-0.1, 0.1]))),
-            joint(4, 1, JointLimit::Hinge(Some([-0.1, 0.1]))),
+            joint(1, 0, hinge([-0.4, 0.4])),
+            joint(2, 1, hinge([-0.4, 0.4])),
+            joint(3, 1, hinge([-0.1, 0.1])),
+            joint(4, 1, hinge([-0.1, 0.1])),
             joint(5, 3, cone),
             joint(6, 4, cone),
         ];
-        RagdollParams { parts, joints, linear_damping: 0.2, angular_damping: 0.2, friction: 0.8, restitution: 0.0, asleep: false }
+        let no_collision = vec![[0, 1], [0, 2], [1, 2], [1, 3], [1, 4], [3, 5], [4, 6]];
+        RagdollParams { parts, joints, no_collision, linear_damping: 0.2, angular_damping: 0.2, friction: 0.8, restitution: 0.0, asleep: false }
     }
 
     #[test]
@@ -708,7 +808,7 @@ mod tests {
 
     #[test]
     fn hinge_bends_one_way_within_its_limits() {
-        let hinge = JointLimit::Hinge(Some([0.0, 0.5]));
+        let hinge = hinge([0.0, 0.5]);
         let mut params = chain(500.0, hinge, [0.0; 3].into());
         params.parts.truncate(2);
         params.joints.truncate(1);
@@ -734,7 +834,7 @@ mod tests {
     fn ragdolls_stack_on_each_other_and_carry_props() {
         let mut world = World::new([0.0, 0.0, -950.0].into());
         floor(&mut world);
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: None };
+        let cone = cone([0.7, 0.7], None);
         let mut low = chain(5.0, cone, [0.0; 3].into());
         for (i, part) in low.parts.iter_mut().enumerate() {
             part.location = [60.0, i as f32 * 40.0 - 60.0, 5.0].into();
@@ -768,27 +868,25 @@ mod tests {
     }
 
     #[test]
-    fn stabilize_evens_masses_and_keeps_the_total() {
-        let params = uneven_chain(0.0);
-        let stable = stabilize(&params.parts, &params.joints);
-        let total: f32 = stable.iter().map(|s| s.0).sum();
-        assert!((total - UNEVEN.iter().map(|u| u.0).sum::<f32>()).abs() < 1e-5, "total {total}");
-        for joint in &params.joints {
-            let ratio = stable[joint.child].0 / stable[joint.parent].0;
-            assert!((0.8 - 1e-5..=1.2 + 1e-5).contains(&ratio), "ratio {ratio}");
+    fn authored_masses_survive_large_joint_ratios() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let bodies = world.add_ragdoll(&uneven_chain(0.0));
+        for (id, (mass, _)) in bodies.into_iter().zip(UNEVEN) {
+            assert!((world.mass(id).unwrap() - mass).abs() < 1e-6);
         }
     }
 
     const UNEVEN: [(f32, f32); 4] = [(0.43, 435.0), (0.005, 0.05), (0.43, 435.0), (0.0027, 0.03)];
 
     fn uneven_chain(height: f32) -> RagdollParams {
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let cone = cone([0.7, 0.7], Some(0.3));
         let mut params = chain(height, cone, [0.0; 3].into());
         params.parts.push(limb([120.0, 0.0, height].into(), [0.0; 3].into()));
+        params.no_collision.push([2, 3]);
         params.joints.push(JointParams { child: 3, parent: 2, ..params.joints[0].clone() });
         for (part, (mass, inertia)) in params.parts.iter_mut().zip(UNEVEN) {
             part.mass = mass;
-            part.inertia = [inertia; 3].into();
+            part.inertia = [inertia, 0.0, 0.0, inertia, 0.0, inertia];
         }
         params
     }
@@ -802,6 +900,145 @@ mod tests {
                 (0..3).map(|i| (a.0[i] + end[i] - b[i]).powi(2)).sum::<f32>().sqrt()
             })
             .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_moving_ragdoll_has_intermediate_poses_between_solves() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let mut params = chain(0.0, JointLimit::Hinge(None), [120.0, 0.0, 0.0].into());
+        params.linear_damping = 0.0;
+        let bodies = world.add_ragdoll(&params);
+        world.step(crate::STEP);
+        let mut last = origin(&world, bodies[0]).x;
+        for _ in 0..8 {
+            world.step(crate::STEP / 4.0);
+            let x = origin(&world, bodies[0]).x;
+            assert!((x - last - 0.5).abs() < 0.001, "step from {last} to {x}");
+            last = x;
+        }
+    }
+
+    #[test]
+    fn traced_impulses_turn_the_part_without_changing_linear_momentum() {
+        let run = |offset| {
+            let mut world = World::new(p2_math::Vector::ZERO);
+            let mut params = chain(0.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+            params.parts.truncate(1);
+            params.joints.clear();
+            params.no_collision.clear();
+            params.linear_damping = 0.0;
+            let ids = world.add_ragdoll(&params);
+            let id = ids[0];
+            let at = world.center_of_mass(id).unwrap() + p2_math::Vector::new(0.0, offset, 0.0);
+            for _ in 0..2 {
+                world.set_ragdoll_velocity(&ids, p2_math::Vector::ZERO, false);
+                world.queue_ragdoll_impulse(id, [1.0, 0.0, 0.0].into(), Some(at));
+            }
+            world.step(crate::STEP);
+            let (velocity, spin) = world.part_motion(id).unwrap();
+            assert!((velocity.x * world.mass(id).unwrap() - 2.0).abs() < 0.001);
+            spin.z
+        };
+        assert!(run(0.0).abs() < 0.001);
+        let edge = run(5.0);
+        assert!(edge < 0.0);
+        assert!((run(-5.0) + edge).abs() < 0.001);
+        assert!((run(500.0) - edge).abs() < 0.001);
+    }
+
+    #[test]
+    fn traced_followup_preserves_launch_until_the_first_solve() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let mut params = chain(0.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+        params.linear_damping = 0.0;
+        let ids = world.add_ragdoll(&params);
+        let launch = p2_math::Vector::new(-139.08842, 56.164143, 0.0);
+        let followup = p2_math::Vector::new(-20.0, 20.0, -20.0);
+        world.set_ragdoll_velocity(&ids, launch, false);
+        world.queue_ragdoll_impulse(ids[0], [-50.0, 50.0, 0.0].into(), None);
+        world.step(crate::STEP * 0.5);
+        world.set_ragdoll_velocity(&ids, followup, true);
+        world.queue_ragdoll_impulse(ids[1], [-50.0, 50.0, -50.0].into(), None);
+        world.step(crate::STEP * 0.5);
+        let momentum = ids.iter().map(|&id| world.velocity(id).unwrap() * world.mass(id).unwrap()).fold(p2_math::Vector::ZERO, |a, b| a + b);
+        let expected = launch * 0.21 + p2_math::Vector::new(-100.0, 100.0, -50.0);
+        assert!((momentum - expected).size() < 0.01, "{momentum:?}");
+        world.set_ragdoll_velocity(&ids, followup, true);
+        assert_eq!(world.velocity(ids[0]), Some(followup));
+    }
+
+    #[test]
+    fn a_second_pellet_changes_base_velocity_without_erasing_the_first_impulse() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let mut params = uneven_chain(0.0);
+        params.linear_damping = 0.0;
+        let bodies = world.add_ragdoll(&params);
+        let x = |v| p2_math::Vector::new(v, 0.0, 0.0);
+        world.set_ragdoll_velocity(&bodies, x(150.0), false);
+        world.queue_ragdoll_impulse(bodies[0], x(50.0), None);
+        assert!(!world.step_into(crate::STEP * 0.5, &mut Vec::new()));
+        world.set_ragdoll_velocity(&bodies, x(20.0), false);
+        world.queue_ragdoll_impulse(bodies[1], x(25.0), None);
+        world.queue_ragdoll_impulse(bodies[1], x(25.0), None);
+        let expected = 20.0 * UNEVEN.iter().map(|p| p.0).sum::<f32>() + 100.0;
+        let momentum = |w: &World| bodies.iter().map(|&id| w.part_motion(id).unwrap().0.x * w.mass(id).unwrap()).sum::<f32>();
+        assert!((momentum(&world) - expected).abs() < 0.01);
+        for dt in [crate::STEP * 0.5, crate::STEP] {
+            world.step(dt);
+            assert!((momentum(&world) - expected).abs() < 0.01, "momentum {}", momentum(&world));
+        }
+    }
+
+    #[test]
+    fn a_light_limb_shares_the_same_impulse_at_high_frame_rates() {
+        let run = |frames| {
+            let mut world = World::new(p2_math::Vector::ZERO);
+            let bodies = world.add_ragdoll(&uneven_chain(0.0));
+            world.queue_ragdoll_impulse(bodies[1], [0.0, 50.0, 0.0].into(), None);
+            let mut steps = 0;
+            for _ in 0..frames {
+                if world.step_into(crate::STEP / frames as f32, &mut Vec::new()) {
+                    steps += 1;
+                    for &id in &bodies {
+                        world.limit_speed(id, 1000.0);
+                    }
+                }
+            }
+            assert_eq!(steps, 1);
+            bodies.iter().map(|&id| world.velocity(id).unwrap().y * world.mass(id).unwrap()).sum::<f32>()
+        };
+        let momentum = run(1);
+        assert!(momentum > 49.0, "delivered {momentum}");
+        for frames in [2, 4] {
+            assert_eq!(run(frames), momentum);
+        }
+    }
+
+    #[test]
+    fn a_script_impulse_wakes_once_and_only_accelerates_the_selected_part() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let bodies = world.add_ragdoll(&uneven_chain(0.0));
+        for &id in &bodies {
+            world.sleep(id);
+        }
+        let velocity = p2_math::Vector::new(6.0, 0.0, 0.0);
+        world.set_ragdoll_velocity(&bodies, velocity, false);
+        assert_eq!(world.part_motion(bodies[1]), Some((velocity, p2_math::Vector::ZERO)));
+        world.queue_ragdoll_impulse(bodies[1], [1.0, 0.0, 0.0].into(), None);
+        assert_eq!(world.wakes, 1);
+        for (i, &id) in bodies.iter().enumerate() {
+            let expected = if i == 1 { velocity.x + 1.0 / UNEVEN[i].0 } else { velocity.x };
+            assert!((world.part_motion(id).unwrap().0.x - expected).abs() < 0.001);
+            assert_eq!(world.bodies[id.0].angvel(), Vector::ZERO);
+        }
+    }
+
+    #[test]
+    fn off_diagonal_inertia_keeps_the_authored_principal_frame() {
+        let mut params = chain(0.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+        params.parts[0].inertia = [24.0, 2.0, 0.0, 32.0, 0.0, 40.0];
+        let tensor = mass_properties(&params)[0].reconstruct_inertia_matrix();
+        assert!((tensor - crate::bodies::symmetric_matrix(params.parts[0].inertia)).to_cols_array().iter().all(|v| v.abs() < 0.001));
     }
 
     #[test]
@@ -860,10 +1097,31 @@ mod tests {
     }
 
     #[test]
+    fn material_updates_reach_all_ragdoll_parts_without_waking_them() {
+        let mut world = World::new(p2_math::Vector::ZERO);
+        let mut params = chain(20.0, JointLimit::Hinge(None), p2_math::Vector::ZERO);
+        params.asleep = true;
+        params.restitution = 0.25;
+        let parts = world.add_ragdoll(&params);
+        for (friction, restitution) in [(0.8, 0.25), (0.3, 0.6)] {
+            if friction != params.friction {
+                world.set_ragdoll_material(&parts, friction, restitution);
+            }
+            for &id in &parts {
+                assert!(world.is_sleeping(id));
+                for &handle in world.bodies[id.0].colliders() {
+                    let c = &world.colliders[handle];
+                    assert_eq!((c.friction(), c.restitution()), (friction, restitution));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_disabled_ragdoll_holds_still_without_collision_until_a_wake() {
         let mut world = World::new([0.0, 0.0, -950.0].into());
         floor(&mut world);
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let cone = cone([0.7, 0.7], Some(0.3));
         let disabled = world.add_ragdoll(&chain(14.0, cone, [0.0; 3].into()));
         world.disable_ragdoll(&disabled);
         let held: Vec<p2_math::Vector> = disabled.iter().map(|&b| origin(&world, b)).collect();
@@ -905,7 +1163,7 @@ mod tests {
     }
 
     fn lowest_on_a_one_unit_slab(speed: f32) -> f32 {
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let cone = cone([0.7, 0.7], Some(0.3));
         let mut world = World::new([0.0, 0.0, -950.0].into());
         slab(&mut world, 1.0);
         let bodies = world.add_ragdoll(&chain(100.0, cone, [0.0, 0.0, -speed].into()));
@@ -927,7 +1185,7 @@ mod tests {
         let mut world = World::new([0.0, 0.0, -1500.0].into());
         let vertices = [-2000.0f32, 2000.0].map(|x| [[x, -2000.0, x * rise], [x, 2000.0, x * rise]]);
         world.add_static_mesh(&[vertices[0][0], vertices[1][0], vertices[1][1], vertices[0][1]], vec![[0, 1, 2], [0, 2, 3]]).unwrap();
-        let cone = JointLimit::Cone { swing: Some([0.7, 0.7]), twist: Some(0.3) };
+        let cone = cone([0.7, 0.7], Some(0.3));
         let bodies = world.add_ragdoll(&chain(10.0, cone, [0.0; 3].into()));
         for &b in &bodies {
             let (location, rotation) = world.pose(b).unwrap();

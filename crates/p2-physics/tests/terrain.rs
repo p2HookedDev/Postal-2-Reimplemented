@@ -74,7 +74,7 @@ fn part(location: [f32; 3], length: f32, radius: f32, velocity: [f32; 3]) -> Par
         rotation: [0.0, 0.0, 0.0, 1.0],
         mass: 0.05,
         center_of_mass: [length / 2.0, 0.0, 0.0].into(),
-        inertia: [0.5, 2.0, 2.0].into(),
+        inertia: [0.5, 0.0, 0.0, 2.0, 0.0, 2.0],
         velocity: velocity.into(),
     }
 }
@@ -96,10 +96,11 @@ fn chain(start: [f32; 3], velocity: [f32; 3]) -> RagdollParams {
             child_axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()],
             parent_anchor: [CHAIN[i - 1].0, 0.0, 0.0].into(),
             parent_axes: [[1.0, 0.0, 0.0].into(), [0.0, 1.0, 0.0].into()],
-            limit: JointLimit::Cone { swing: Some([1.2, 1.2]), twist: Some(0.5) },
+            limit: JointLimit::Cone { swing: Some(p2_physics::AngularLimit { angles: [1.2, 1.2], stiffness: 100.0, damping: 1.0 }), twist: Some(0.5) },
         })
         .collect();
     RagdollParams {
+        no_collision: (1..parts.len()).map(|i| [i - 1, i]).collect(),
         parts,
         joints,
         linear_damping: 0.2,
