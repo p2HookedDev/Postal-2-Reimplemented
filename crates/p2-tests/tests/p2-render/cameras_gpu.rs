@@ -3,7 +3,7 @@ mod common;
 use bevy::app::App;
 use bevy::asset::{Assets, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{Camera, Camera3d, ClearColorConfig, RenderTarget};
+use bevy::camera::{Camera, Camera3d, ClearColorConfig, RenderTarget, ShadowLodOrigin};
 use bevy::color::Color;
 use bevy::image::Image;
 use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
@@ -13,7 +13,7 @@ use bevy::mesh::{Mesh, Mesh3d};
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::prelude::Transform;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::render::view::Msaa;
+use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 
 fn pixel_image() -> Image {
     Image::new(Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, TextureDimension::D2, vec![255; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default())
@@ -29,12 +29,12 @@ fn the_games_cameras_render_with_many_lamps_and_decals() {
     let world = app.world_mut();
     world.resource_mut::<GlobalClusterSettings>().gpu_clustering = None;
     let target = world.resource_mut::<Assets<Image>>().add(Image::new_target_texture(256, 256, TextureFormat::Rgba8UnormSrgb, None));
-    let at_target = || RenderTarget::Image(target.clone().into());
     let eye = Transform::from_xyz(0.0, 0.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y);
-    world.spawn((Camera3d::default(), Camera { order: -1, ..Default::default() }, at_target(), Msaa::Off, eye, RenderLayers::layer(2), ClusterConfig::None));
-    world.spawn((Camera3d::default(), Camera::default(), at_target(), Msaa::Off, eye));
-    world.spawn((Camera3d::default(), Camera { order: 1, clear_color: ClearColorConfig::None, ..Default::default() }, at_target(), Msaa::Off, eye, RenderLayers::layer(3), ClusterConfig::None));
-    world.spawn((Camera3d::default(), Camera { order: 2, clear_color: ClearColorConfig::None, ..Default::default() }, at_target(), Msaa::Off, eye, RenderLayers::layer(1)));
+    let view = || (Camera3d::default(), RenderTarget::Image(target.clone().into()), Msaa::Off, Tonemapping::None, DebandDither::Disabled, eye);
+    world.spawn((view(), Camera { order: -1, ..Default::default() }, RenderLayers::layer(2), ClusterConfig::None));
+    world.spawn((view(), ShadowLodOrigin));
+    world.spawn((view(), Camera { order: 1, clear_color: ClearColorConfig::None, ..Default::default() }, RenderLayers::layer(3), ClusterConfig::None));
+    world.spawn((view(), Camera { order: 2, clear_color: ClearColorConfig::None, ..Default::default() }, RenderLayers::layer(1)));
     let quad = world.resource_mut::<Assets<Mesh>>().add(common::quad(30.0, 0.0, [1.0; 4]));
     let material = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
     for layer in 0..4 {

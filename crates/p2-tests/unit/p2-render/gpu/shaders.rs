@@ -345,14 +345,18 @@ fn only_a_bindless_main_pipeline_over_coloured_vertices_reads_the_cached_lamps()
             ..Default::default()
         };
         mark_cached_lamps(&mut descriptor, &layout);
-        descriptor.fragment.expect("a fragment stage").shader_defs.contains(&ShaderDefVal::from("CACHED_LAMPS"))
+        [ShaderDef::CachedLamps, ShaderDef::LampChart].map(|def| fragment_has(&descriptor, def))
     };
     let coloured = || vec![Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_COLOR.id];
     let bindless: &[&str] = &["BINDLESS"];
-    assert!(marked(coloured(), &[], bindless));
-    assert!(!marked(vec![Mesh::ATTRIBUTE_POSITION.id], &[], bindless));
-    assert!(!marked(coloured(), &["PREPASS_PIPELINE"], bindless));
-    assert!(!marked(coloured(), &[], &[]));
+    assert_eq!(marked(coloured(), &[], bindless), [true, false]);
+    assert_eq!(marked(vec![Mesh::ATTRIBUTE_POSITION.id], &[], &["BINDLESS", "COMBINER_STAGES"]), [false, false]);
+    assert_eq!(marked(coloured(), &["PREPASS_PIPELINE"], bindless), [false, false]);
+    assert_eq!(marked(coloured(), &[], &[]), [false, false]);
+    for (defs, cached) in [(&["BINDLESS", "COMBINER_STAGES"][..], true), (&["COMBINER_STAGES"][..], false)] {
+        assert_eq!(marked(coloured(), &[], defs), [cached, true]);
+        assert_eq!(marked(coloured(), &["PREPASS_PIPELINE"], defs), [false, true]);
+    }
 }
 
 #[test]

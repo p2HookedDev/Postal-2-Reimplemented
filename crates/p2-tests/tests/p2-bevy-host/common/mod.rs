@@ -21,7 +21,7 @@ use p2_bevy_host::play::PlayPlugin;
 #[path = "../../p2-render/common/mod.rs"]
 mod renderer;
 #[allow(unused_imports, reason = "each test binary uses a part of this module")]
-pub(crate) use renderer::{compiling, headless_renderer, quad};
+pub(crate) use renderer::{CapturedFrame, compiling, headless_renderer, offscreen_renderer, quad};
 
 pub(crate) fn game_dir() -> Option<PathBuf> {
     let dir = std::env::var_os("P2_GAME_DIR").map(PathBuf::from);

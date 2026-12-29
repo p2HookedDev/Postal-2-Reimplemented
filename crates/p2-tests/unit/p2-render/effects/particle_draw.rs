@@ -546,7 +546,7 @@ fn mesh_particles_born_after_a_switch_draw_its_present_choice() {
     ] {
         let mut burst = MeshBurst::new(use_particle_color, switched_section);
         let glow = burst.app.world_mut().resource_mut::<Assets<bevy::image::Image>>().add(bevy::image::Image::default());
-        let state = RenderState { two_sided: true, depth: Some(Depth { write: false, test: false }), ..masked() };
+        let state = RenderState { switch: Some(1), two_sided: true, depth: Some(Depth { write: false, test: false }), ..masked() };
         let now = SectionView { glow: Some(glow), ..section_of(&Handle::default(), DARK, state) };
         burst.switch(now.clone());
         burst.show(&[ORANGE, WHITE]);

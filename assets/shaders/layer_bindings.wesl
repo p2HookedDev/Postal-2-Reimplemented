@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     forward_io::VertexOutput,
+    mesh_functions::get_world_from_local,
     mesh_view_bindings::view,
     pbr_bindings,
     pbr_functions::main_pass_post_lighting_processing,
@@ -9,7 +10,7 @@ import package::p2_render::shader_layers::{detail, glow, specular};
 import package::p2_render::color::{DISPLAY_GAMMA, to_display, to_linear};
 import package::p2_render::modern::{GLASS_CLASS, is_see_through, mirrors_screen, sky_mask};
 import package::p2_render::sky_view::sky_before_near;
-import package::p2_render::layer_types::{ShaderLayers, StageData};
+import package::p2_render::layer_types::{DecorationParams, ShaderLayers, StageData, SWITCHABLE};
 @if(BINDLESS)
 import package::p2_render::layer_types::LayerIndices;
 @if(BINDLESS)
@@ -93,6 +94,23 @@ fn transformed_uv(in: VertexOutput, pbr_input: pbr_types::PbrInput) -> vec2<f32>
 
 fn premultiplied(flags: u32) -> bool {
     return (flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
+}
+
+fn decoration_alpha(in: VertexOutput, placement: DecorationParams) -> f32 {
+    if placement.enabled == 0u {
+        return 1.0;
+    }
+    let origin = get_world_from_local(in.instance_index)[3].xyz;
+    let d = distance(view.world_position.xyz, origin);
+    let radius = placement.fadeout_radius;
+    if d > radius.y {
+        discard;
+    }
+    var alpha = f32(placement.color >> 24u);
+    if d > radius.x {
+        alpha = floor(alpha * (1.0 - (d - radius.x) / (radius.y - radius.x)));
+    }
+    return alpha / 255.0;
 }
 
 fn test_blend_alpha(cutoff: f32, alpha: f32) {
@@ -219,6 +237,10 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
         reflection = to_display(texel.rgb);
 }
         out = specular(out, reflection, mask);
+    }
+    if layers.decoration.enabled != 0u {
+        let color = unpack4x8unorm(layers.decoration.color);
+        out = lit_color(layers, out, to_linear(2.0 * color.rgb));
     }
     return vec4(out, alpha);
 }
@@ -373,6 +395,10 @@ fn late_layers(in: VertexOutput) -> LateLayers {
     return LateLayers((*layers).detail, (*layers).specular, (*layers).secondary_u, (*layers).secondary_v, (*layers).moving_row);
 }
 
+fn base_vertex_alpha(alpha: f32, flags: u32) -> f32 {
+    return select(alpha, 1.0, (flags & SWITCHABLE) != 0u);
+}
+
 fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
 @if(COMBINER_STAGES) {
     let current = stage_result(in, pbr_input, layers);
@@ -394,7 +420,7 @@ fn combined_base(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: Shade
 fn stage_result(in: VertexOutput, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
     let count = min(layers.stage_count, 8u);
     var diffuse = vec4(1.0);
-@if(VERTEX_COLORS && COMBINER_STAGES)
+@if(VERTEX_COLORS && COMBINER_STAGES && !LAMP_CHART)
     diffuse.a = in.color.a;
     let camera = env_direction(pbr_input, false);
     let world = env_direction(pbr_input, true);

@@ -320,7 +320,8 @@ fn section_material(
 
 fn needs_layers(section: &SectionView) -> bool {
     let layers = &section.layers;
-    layers.switchable
+    layers.params.switchable()
+        || layers.params.decoration.enabled != 0
         || section.glow.is_some()
         || layers.detail.is_some()
         || layers.specular.is_some()

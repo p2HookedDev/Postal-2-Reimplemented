@@ -9,6 +9,13 @@ struct StageData {
 
 const LIGHT_1X: u32 = 1u;
 const LIGHT_UNLIT: u32 = 2u;
+const SWITCHABLE: u32 = 4u;
+
+struct DecorationParams {
+    color: u32,
+    enabled: u32,
+    fadeout_radius: vec2<f32>,
+}
 
 struct ShaderLayers {
     detail: vec4<f32>,
@@ -16,9 +23,10 @@ struct ShaderLayers {
     secondary_u: vec4<f32>,
     secondary_v: vec4<f32>,
     blend: vec4<f32>,
+    decoration: DecorationParams,
     stage_count: u32,
     moving_row: u32,
-    lighting: u32,
+    flags: u32,
     blend_cutoff: f32,
     factor: vec4<f32>,
     base_u: vec4<f32>,

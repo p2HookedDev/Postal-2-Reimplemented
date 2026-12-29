@@ -41,7 +41,7 @@ fn the_detail_binding_distinguishes_a_missing_image_from_zero_scale() {
 fn a_shader_lights_at_1x_only_when_its_diffuse_fills_every_stage() {
     let lit = |flag: Option<bool>, count: usize| {
         let state = RenderState { static_light_1x: flag, ..RenderState::default() };
-        Layers::for_state(None, None, &state).with_stages(staged(count)).params.lighting
+        Layers::for_state(None, None, &state).with_stages(staged(count)).params.flags
     };
     assert_eq!(lit(Some(true), MAX_STAGES), 1);
     assert_eq!(lit(Some(true), MAX_STAGES - 1), 0);
@@ -53,11 +53,21 @@ fn a_shader_lights_at_1x_only_when_its_diffuse_fills_every_stage() {
 fn an_unmasked_self_lit_choice_skips_even_a_full_set_of_lighting_stages() {
     let state = RenderState { unlit: true, static_light_1x: Some(true), ..Default::default() };
     let layers = Layers::for_state(None, None, &state);
-    assert_eq!(layers.params.lighting, LIGHT_UNLIT);
-    assert_eq!(layers.with_stages(staged(MAX_STAGES)).params.lighting, LIGHT_UNLIT);
+    assert_eq!(layers.params.flags, LIGHT_UNLIT);
+    assert_eq!(layers.with_stages(staged(MAX_STAGES)).params.flags, LIGHT_UNLIT);
     let masked = RenderState { unlit: false, glow_from_base: Some(p2_assets::GlowMask::BaseAlpha), ..state };
     let layers = Layers::for_state(None, None, &masked);
-    assert_eq!((layers.params.lighting, layers.params.detail.z), (0, 3.0));
+    assert_eq!((layers.params.flags, layers.params.detail.z), (0, 3.0));
+}
+
+#[test]
+fn switching_preserves_the_lighting_of_full_and_short_programs() {
+    for (unlit, full, short) in [(true, LIGHT_UNLIT, LIGHT_UNLIT), (false, LIGHT_1X, 0)] {
+        let state = RenderState { switch: Some(1), unlit, static_light_1x: Some(true), ..Default::default() };
+        let layers = Layers::for_state(None, None, &state).with_stages(staged(MAX_STAGES));
+        assert_eq!(layers.params.flags, SWITCHABLE | full);
+        assert_eq!(layers.with_stages(staged(MAX_STAGES - 1)).params.flags, SWITCHABLE | short);
+    }
 }
 
 #[test]
@@ -101,11 +111,11 @@ fn a_staged_reflection_leaves_vertex_alpha_diffuse_tint_and_glow_alone() {
     assert!(matches!(reflected.vertex_colors(&colors, &mesh), Cow::Borrowed(_)));
     assert!(reflected.flat_specular.is_none() && reflected.specular.is_none());
     assert_eq!(reflected.params.stage_role(), Some(StageRole::Specular));
-    assert_eq!((reflected.params.lighting, reflected.params.detail.z, reflected.params.specular.x), (0, 3.0, 4.0));
+    assert_eq!((reflected.params.flags, reflected.params.detail.z, reflected.params.specular.x), (0, 3.0, 4.0));
     assert_eq!(diffuse.params.stage_role(), Some(StageRole::Diffuse));
     assert!(diffuse.lit(material).base_color_texture.is_none());
     assert!(matches!(diffuse.vertex_colors(&colors, &mesh), Cow::Owned(_)));
-    assert_eq!((diffuse.params.lighting, diffuse.params.detail.z), (1, 0.0));
+    assert_eq!((diffuse.params.flags, diffuse.params.detail.z), (1, 0.0));
 }
 
 #[test]
@@ -119,5 +129,6 @@ fn stage_coordinates_keep_their_shader_codes() {
 fn rust_structs_match_the_shader_structs() {
     use crate::gpu::shader_layouts::shader_layout;
     shader_layout!(StageData as "StageData" in crate::gpu::shaders::LAYER_TYPES_FILE, { ops, args, u, v });
-    shader_layout!(ShaderLayers as "ShaderLayers" in crate::gpu::shaders::LAYER_TYPES_FILE, { detail, specular, secondary_u, secondary_v, blend, stage_count, moving_row, lighting, blend_cutoff, factor, base_u, base_v, stages });
+    shader_layout!(DecorationParams as "DecorationParams" in crate::gpu::shaders::LAYER_TYPES_FILE, { color, enabled, fadeout_radius });
+    shader_layout!(ShaderLayers as "ShaderLayers" in crate::gpu::shaders::LAYER_TYPES_FILE, { detail, specular, secondary_u, secondary_v, blend, decoration, stage_count, moving_row, flags, blend_cutoff, factor, base_u, base_v, stages });
 }

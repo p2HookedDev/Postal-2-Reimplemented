@@ -446,29 +446,66 @@ fn canvas_attachments_use_the_light_bounds_of_the_matching_draw_in_both_modes() 
 
 #[test]
 fn a_canvas_attachment_drops_its_vertex_light_and_keeps_its_vertex_mask() {
+    use bevy::ecs::system::RunSystemOnce;
     use bevy::mesh::VertexAttributeValues;
     use p2_assets::combiner::{Combine, Source, Stage, StageProgram};
+    use crate::world::components::FIRST_OVERLAY_LAYER;
     use crate::world::shader_layers::{StageCoords, StageImages, StageRole, Staged};
 
-    let shape = Arc::new(StaticMesh { positions: vec![[0.0; 3]; 3], alphas: [0, 51, 255].map(|alpha| [9, 9, 9, alpha]).to_vec(), ..Default::default() });
-    let mut alpha = Combine::PASS;
-    alpha.arg1.source = Source::Diffuse;
-    let staged = |vertex_opacity| {
+    let shape = Arc::new(StaticMesh {
+        positions: vec![[0.0; 3]; 3],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        alphas: [0, 51, 255].map(|alpha| [9, 9, 9, alpha]).to_vec(),
+        ..Default::default()
+    });
+    let staged = |role, vertex_opacity| {
+        let mut alpha = Combine::PASS;
+        alpha.arg1.source = Source::Diffuse;
         let program = StageProgram { stages: vec![Stage { texture: None, color: Combine::PASS, alpha }], factor: None };
-        let images = Arc::new(StageImages { role: StageRole::Diffuse, program, textures: Vec::new(), cube: None, vertex_opacity, glow_mask: false });
+        let images = Arc::new(StageImages { role, program, textures: Vec::new(), cube: None, vertex_opacity, glow_mask: false });
         Layers::default().with_stages(Staged { images, outer_uv: Vec::new(), inherited: StageCoords::Inherited, tint: [1.0; 4] })
     };
-    for (layers, alphas) in [(staged(true), [0.0, 0.2, 1.0]), (staged(false), [1.0; 3]), (Layers::default(), [1.0; 3])] {
+    let mut switch = Layers::default();
+    switch.params.mark_switchable();
+    let fades = [0.0, 0.2, 1.0];
+    for (layers, alphas) in [
+        (staged(StageRole::Diffuse, true), fades),
+        (staged(StageRole::Diffuse, false), fades),
+        (switch, fades),
+        (staged(StageRole::Specular, false), [1.0; 3]),
+        (Layers::default(), [1.0; 3]),
+    ] {
+        let mut world = light_world(vec![[0.25; 3]; 3]);
         let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all());
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, shape.positions.clone());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.5, 0.25, 2.0, 0.1]; 3]);
-        let mut meshes = Assets::<Mesh>::default();
-        let target = meshes.add(mesh);
-        let mut lit = ActorLit::static_mesh(ObjectId::from_index(1), Arc::clone(&shape), [1.0; 3].into(), Vector::ZERO).with_layers(layers);
-        attach_to_hud_base(&mut lit, &mut ActorLightCache::default(), &Mesh3d(target.clone()), (1.0, 4, None), &mut meshes);
-        assert!(matches!(lit.shading, Shading::Tint));
-        let Some(VertexAttributeValues::Float32x4(colors)) = meshes.get(&target).unwrap().attribute(Mesh::ATTRIBUTE_COLOR) else { panic!() };
-        assert_eq!(*colors, alphas.map(|alpha| [1.0, 1.0, 1.0, alpha]));
+        let target = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let [base, part] = [1, 2].map(ObjectId::from_index);
+        let layer = RenderLayers::layer(FIRST_OVERLAY_LAYER);
+        let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: Rotator::ZERO, glow: 10 };
+        let lit = ActorLit::static_mesh(part, Arc::clone(&shape), [1.0; 3].into(), Vector::ZERO).with_layers(layers.clone()).with_look(ActorLook::Canvas);
+        let frame = ActorFrame { place: Some(place), base: Some(LightBase::Canvas((base, 0))) };
+        let child = world.spawn((lit, frame, Mesh3d(target.clone()), CanvasDrawn(1), layer.clone())).id();
+        let colors = |world: &bevy::ecs::world::World| {
+            let mesh = world.resource::<Assets<Mesh>>().get(&target).unwrap();
+            let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!() };
+            colors.clone()
+        };
+
+        world.run_system_once(light_actors::<With<CanvasDrawn>>).unwrap();
+        assert!(matches!(world.get::<ActorLit>(child).unwrap().shading, Shading::Vertices { .. }));
+        assert_eq!(colors(&world).iter().map(|c| c[3]).collect::<Vec<_>>(), alphas);
+        assert!(colors(&world).iter().all(|c| c[..3] != [1.0; 3]));
+
+        let body = ActorLit::new(base, 4, 1.0, Shading::Tint);
+        world.spawn((body, ActorFrame { place: Some(place), base: None }, Mesh3d::default(), CanvasDrawn(0), layer));
+        world.run_system_once(light_actors::<With<CanvasDrawn>>).unwrap();
+        assert!(matches!(world.get::<ActorLit>(child).unwrap().shading, Shading::Tint));
+        assert_eq!(colors(&world), alphas.map(|alpha| [1.0, 1.0, 1.0, alpha]));
+        let drawn = world.get::<MeshMaterial3d<ActorLitMaterial>>(child).unwrap();
+        let extension = &world.resource::<Assets<ActorLitMaterial>>().get(&drawn.0).unwrap().extension;
+        assert!(extension.overlay);
+        assert_eq!(extension.layers.stage_role(), layers.params.stage_role());
+        assert_eq!(extension.layers.switchable(), layers.params.switchable());
     }
 }
 

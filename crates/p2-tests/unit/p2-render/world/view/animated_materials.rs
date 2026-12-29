@@ -278,6 +278,12 @@ fn live_tint_scales_the_outer_color_of_a_fade_before_sampling() {
 }
 
 fn switching_section(base: &Handle<Image>, film: &Handle<Image>) -> SectionView {
+    let mut section = staged_section(base, film);
+    section.layers.params.mark_switchable();
+    section
+}
+
+fn staged_section(base: &Handle<Image>, film: &Handle<Image>) -> SectionView {
     use crate::world::scene::MaterialImages;
     use crate::world::shader_layers::{StageCoords, StageImages, StageRole, StageSlot};
     use p2_assets::combiner::{Combine, Stage, StageProgram};
@@ -294,7 +300,6 @@ fn switching_section(base: &Handle<Image>, film: &Handle<Image>) -> SectionView 
     };
     let skin = Some(SkinColor { color: [107, 57, 178, 215], ..Default::default() });
     let mut section = SectionView::textured(Handle::default(), Some(MaterialImages { image: base.clone(), stages: Some(stages.into()), skin, ..Default::default() }));
-    section.layers.switchable = true;
     section.layers.stages.as_mut().expect("the stages").outer_uv = pan;
     section
 }
@@ -360,9 +365,7 @@ fn retired_materials_leave_every_table_once_and_a_survivor_still_switches() {
 }
 
 fn cutout_section(base: &Handle<Image>, film: &Handle<Image>) -> SectionView {
-    let mut section = SectionView { alpha_mode: AlphaMode::Mask(0.5), ..switching_section(base, film) };
-    section.layers.switchable = false;
-    section
+    SectionView { alpha_mode: AlphaMode::Mask(0.5), ..staged_section(base, film) }
 }
 
 #[test]

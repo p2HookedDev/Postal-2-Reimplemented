@@ -1,15 +1,17 @@
 mod common;
+#[path = "common/alpha_bitmap.rs"]
+mod alpha_bitmap;
 
 use p2_render::lighting::actor_light::ActorLightRecord;
 use p2_render::modern::ModernFlags;
-use std::sync::{Arc, Mutex};
+use p2_render::post::debug_view::DebugView;
+use std::sync::Arc;
 
 use bevy::app::App;
-use bevy::asset::{Assets, RenderAssetUsages};
+use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{Camera, Camera3d, RenderTarget};
+use bevy::camera::{Camera, Camera3d};
 use bevy::color::LinearRgba;
-use bevy::ecs::observer::On;
 use bevy::ecs::world::World;
 use bevy::image::Image;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
@@ -17,8 +19,7 @@ use bevy::math::{Quat, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::prelude::Transform;
-use bevy::render::gpu_readback::{Readback, ReadbackComplete};
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use bevy::math::Vec4;
 use p2_render::lighting::actor_light::{ActorLitMaterial, HardwareLightUniform, HardwareLighting, SkinnedLighting};
@@ -26,7 +27,7 @@ use p2_render::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use bevy::light::AmbientLight;
 use p2_handoff::ObjectId;
 use p2_assets::LightMap;
-use p2_host::settings::{MODERN_GRAPHICS, Settings};
+use p2_host::settings::{MODERN_AO, MODERN_CONTACT_SHADOWS, MODERN_GRAPHICS, Settings};
 use p2_render::lighting::lamps::grid::{ShadowSurface, Sides};
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
 use p2_math::Rotator;
@@ -53,6 +54,7 @@ fn quad(half: f32, z: f32, light: f32) -> Mesh {
 #[derive(Clone, Copy, PartialEq)]
 enum Ground {
     StaticMesh,
+    RaisedSheet(DebugView),
     Indoor,
     Actor,
     Bsp(SunRoof),
@@ -100,6 +102,19 @@ fn ground_with_flag(flag: u32, ground_kind: Ground) -> (u8, u8) {
     (last[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize], last[((4 * SIZE + 4) * 4) as usize])
 }
 
+fn spawn_raised_sheet(world: &mut World, mesh: Handle<Mesh>, facing_up: Transform) {
+    let sheet = alpha_bitmap::section(world, mesh, vec![([4; 2], alpha_bitmap::block(0xf800, 0xff).to_vec())]);
+    let base = sheet.layers.lit(StandardMaterial {
+        base_color_texture: sheet.texture,
+        alpha_mode: sheet.alpha_mode,
+        ..Default::default()
+    });
+    let material = MeshLitMaterial { base, extension: DynamicLit::new(&sheet.layers) };
+    let material = world.resource_mut::<Assets<MeshLitMaterial>>().add(material);
+    let strip = facing_up.with_translation(Vec3::Y * (CASTER_HEIGHT + 3.0)).with_scale(Vec3::new(0.03, 1.0, 1.0));
+    world.spawn((Mesh3d(sheet.mesh), MeshMaterial3d(material), strip));
+}
+
 fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
     let actor = ground_kind == Ground::Actor;
     let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
@@ -107,8 +122,20 @@ fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
     common::headless_renderer(&mut app);
     app.add_plugins((p2_render::world::mesh_light::MeshLightPlugin, p2_render::lighting::actor_light::ActorLightPlugin, LightmappedPlugin, LampsPlugin, WorldPassPlugin));
     let bsp = matches!(ground_kind, Ground::Bsp(_));
-    app.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
-    app.insert_resource(ModernFlags { bits: flag, ..Default::default() });
+    let occlusion = ground_kind == Ground::RaisedSheet(DebugView::Occlusion);
+    app.insert_resource(Settings::read(|query| match query {
+        MODERN_GRAPHICS => "True".to_owned(),
+        MODERN_AO if occlusion => "3".to_owned(),
+        MODERN_CONTACT_SHADOWS if occlusion => "0".to_owned(),
+        _ => String::new(),
+    }));
+    let mut flags = ModernFlags { bits: flag, ..Default::default() };
+    if let Ground::RaisedSheet(view) = ground_kind {
+        const DEBUG_VIEW_SHIFT: u32 = 12;
+        flags.key.debug_views = view != DebugView::Off;
+        flags.bits |= (view as u32) << DEBUG_VIEW_SHIFT;
+    }
+    app.insert_resource(flags);
     let mut lights = FxHashMap::default();
     if bsp {
         let down = Rotator { pitch: -16384, yaw: 0, roll: 0 };
@@ -118,7 +145,7 @@ fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
     let shadow_surfaces: Arc<[ShadowSurface]> = if bsp { Arc::new([ground_chart()]) } else { Arc::new([]) };
     app.insert_resource(ShownScene { lighting: Some(Arc::new(environment)), shadow_surfaces, ..ShownScene::default() });
     let level_casters = match ground_kind {
-        Ground::StaticMesh => common::roof(CASTER_HALF, CASTER_HEIGHT).to_vec(),
+        Ground::StaticMesh | Ground::RaisedSheet(DebugView::Off) => common::roof(CASTER_HALF, CASTER_HEIGHT).to_vec(),
         Ground::Bsp(SunRoof::OverNearHalf) => near_half_roof(),
         _ => Vec::new(),
     };
@@ -132,18 +159,11 @@ fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
     app.finish();
     app.cleanup();
     let world = app.world_mut();
-    let mut target = Image::new_target_texture(size, size, TextureFormat::Rgba8UnormSrgb, None);
-    target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-    let target = world.resource_mut::<Assets<Image>>().add(target);
-    let frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let store = frames.clone();
-    world.spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
-        store.lock().expect("lock").push(event.data.clone());
-    });
+    let target = common::CapturedFrame::target(world, size);
     world.spawn((
         Camera3d::default(),
         Camera::default(),
-        RenderTarget::Image(target.into()),
+        target,
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
@@ -164,6 +184,9 @@ fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     ));
+    if matches!(ground_kind, Ground::RaisedSheet(_)) {
+        spawn_raised_sheet(world, ground.clone(), facing_up);
+    }
     let base = StandardMaterial { base_color_texture: Some(texture), ..StandardMaterial::default() };
     if actor {
         let mut lighting = SkinnedLighting { ambient: Vec3::splat(0.1), count: 1, ..Default::default() };
@@ -180,13 +203,17 @@ fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
         spawn_bsp_ground(world, base, facing_up);
     } else {
         let material = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base, extension });
+        if occlusion {
+            let ridge = facing_up.with_translation(Vec3::Y * 3.0).with_scale(Vec3::new(1.0, 0.045, 1.0));
+            world.spawn((Mesh3d(ground.clone()), MeshMaterial3d(material.clone()), ridge));
+        }
         world.spawn((Mesh3d(ground), MeshMaterial3d(material), facing_up));
     }
     let caster = world.resource_mut::<Assets<Mesh>>().add(quad(CASTER_HALF, 0.0, 1.0));
     let plain = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
     let over = facing_up.with_translation(Vec3::new(0.0, CASTER_HEIGHT, 0.0));
     match ground_kind {
-        Ground::StaticMesh => {}
+        Ground::StaticMesh | Ground::RaisedSheet(_) => {}
         Ground::Actor | Ground::Bsp(_) => {
             let actor = FollowActor { actor: ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
             world.spawn((Mesh3d(caster), MeshMaterial3d(plain), over, RenderLayers::layer(MOVER_LAYER), actor));
@@ -196,26 +223,26 @@ fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
         }
     }
     world.spawn(common::modern_sun(LinearRgba::rgb(SUN_TERM, SUN_TERM, SUN_TERM), Vec3::NEG_Y));
+    settled_ground(&mut app, size)
+}
+
+fn settled_ground(app: &mut App, size: u32) -> Vec<u8> {
     let red = |frame: &[u8], x: u32, y: u32| frame[((y * size + x) * 4) as usize];
-    let mut shown = None;
+    let mut ready = 0;
     let start = std::time::Instant::now();
-    for frame in 0.. {
-        assert!(start.elapsed() < std::time::Duration::from_secs(60), "never settled: compiling {}", common::compiling(&app));
-        common::update_and_wait(&mut app);
-        let frames = frames.lock().expect("lock");
-        let drawn = |last: &[u8]| [4, size - 5].iter().any(|&at| ![0, CLEAR].contains(&red(last, at, at)));
-        if shown.is_none() && frames.last().is_some_and(|last| drawn(last)) {
-            shown = Some(frame);
-        }
-        if shown.is_some_and(|shown| frame > shown + common::ATLAS_FRAMES) && !common::compiling(&app) {
-            break;
+    loop {
+        assert!(start.elapsed() < std::time::Duration::from_secs(60), "ground never settled after {ready} ready frames: {}", common::stuck_pipelines(app));
+        common::update_and_wait(app);
+        let frame = common::CapturedFrame::take(app.world_mut());
+        if common::compiling(app) {
+            ready = 0;
+        } else if let Some(frame) = frame && [4, size - 5].iter().any(|&at| ![0, CLEAR].contains(&red(&frame, at, at))) {
+            ready += 1;
+            if ready > common::ATLAS_FRAMES {
+                return frame;
+            }
         }
     }
-    let frames = frames.lock().expect("lock");
-    let last = frames.last().expect("no frame read back");
-    let pixel = |x: u32, y: u32| &last[((y * size + x) * 4) as usize..((y * size + x) * 4 + 4) as usize];
-    assert!(shown.is_some(), "the ground never drew: pixel (4, 4) {:?}, centre {:?}", pixel(4, 4), pixel(size / 2, size / 2));
-    last.clone()
 }
 
 #[test]
@@ -224,6 +251,45 @@ fn a_static_mesh_takes_the_suns_shadow_from_the_cube_atlas() {
     let (under, beside) = ground_with_flag(7, Ground::StaticMesh);
     assert!(beside > 0, "the ground did not draw");
     assert!(under + 10 < beside, "no atlas sun shadow on a static mesh: under {under}, beside {beside}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_sun_shadow_on_the_ground_stops_at_a_blended_sheet_above_the_roof() {
+    let frame = ground_picture(5, Ground::RaisedSheet(DebugView::Off), SIZE);
+    let pixel = |x: u32, y: u32| {
+        let start = ((y * SIZE + x) * 4) as usize;
+        (frame[start], frame[start + 1])
+    };
+    let middle = SIZE / 2;
+    let floor = middle + 8;
+    let (shaded, _) = pixel(floor, middle);
+    let (lit, _) = pixel(floor, 4);
+    assert!(lit.saturating_sub(shaded) > 10, "missing shadow on exposed ground: {shaded} vs {lit}");
+    let (over_shadow, _) = pixel(middle, middle);
+    let (over_light, green) = pixel(middle, 4);
+    assert!(over_light.saturating_sub(green) > 30, "the red sheet did not draw: {over_light}, {green}");
+    assert!(over_shadow.abs_diff(over_light) <= 2, "ground shadow crossed the sheet: {over_shadow} vs {over_light}");
+}
+
+#[test]
+#[ignore = "needs a GPU with bindless textures"]
+fn ground_occlusion_stops_at_a_blended_sheet_above_the_ridge() {
+    let frame = ground_picture(5, Ground::RaisedSheet(DebugView::Occlusion), SIZE);
+    let visibility = |x: u32, y: u32| frame[((y * SIZE + x) * 4) as usize];
+    let middle = SIZE / 2;
+    let clear = visibility(middle + 8, 4);
+    assert!(clear >= 250, "unobstructed ground visibility: {clear}");
+    for y in [middle - 8, middle + 8] {
+        for x in [middle - 8, middle + 8] {
+            let floor = visibility(x, y);
+            assert!(clear.saturating_sub(floor) > 20, "no occlusion beside the ridge at ({x}, {y}): {floor}");
+        }
+        for x in middle - 2..=middle + 2 {
+            let sheet = visibility(x, y);
+            assert!(clear.abs_diff(sheet) <= 2, "ground occlusion crossed the sheet at ({x}, {y}): {sheet} vs {clear}");
+        }
+    }
 }
 
 #[test]

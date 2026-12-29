@@ -107,7 +107,7 @@ const ENTRIES: &[(&str, &[&str])] = &[
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"]),
     ("reflections_prepass", &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"]),
     ("lightmapped", &["LIGHTMAP", "COMBINER_STAGES"]),
-    ("lightmapped", &["CACHED_LAMPS", "SUBGROUP_LAMPS", "COMBINER_STAGES"]),
+    ("lightmapped", &["CACHED_LAMPS", "SUBGROUP_LAMPS", "COMBINER_STAGES", "LAMP_CHART", "VERTEX_COLORS"]),
     ("mesh_light", &["COMBINER_STAGES", "SUBGROUP_LAMPS"]),
     ("terrain_layer", &["TERRAIN_LAYER", "COMBINER_STAGES"]),
     ("blended", &["COMBINER_STAGES"]),
@@ -296,6 +296,8 @@ fn staged_cutouts_sample_the_combiner_in_the_depth_and_normal_passes() {
     let Some(sources) = Sources::find() else { return };
     let variants: &[&[&str]] = &[
         &[],
+        &["LIGHTMAP", "LAMP_CHART"],
+        &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "LIGHTMAP", "LAMP_CHART"],
         &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"],
         &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"],
         &["PREPASS_FRAGMENT", "MOTION_VECTOR_PREPASS", "ACTOR_SHADING"],

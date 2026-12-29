@@ -5,7 +5,7 @@ use bevy::asset::Handle;
 use bevy::color::Color;
 use bevy::image::Image;
 use bevy::material::AlphaMode;
-use bevy::math::{UVec4, Vec4};
+use bevy::math::{UVec4, Vec2, Vec4};
 use bevy::pbr::StandardMaterial;
 use bevy::reflect::Reflect;
 use p2_assets::combiner::{Arg, MAX_STAGES, StageProgram};
@@ -20,6 +20,7 @@ const ARG_COMPLEMENT: u32 = 16;
 // Match layer_types.wesl. Zero uses the ordinary lighting of the section.
 const LIGHT_1X: u32 = 1;
 const LIGHT_UNLIT: u32 = 2;
+const SWITCHABLE: u32 = 4;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct StageData {
@@ -27,6 +28,13 @@ pub(crate) struct StageData {
     pub(crate) args: UVec4,
     pub(crate) u: Vec4,
     pub(crate) v: Vec4,
+}
+
+#[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct DecorationParams {
+    pub(crate) color: u32,
+    pub(crate) enabled: u32,
+    pub(crate) fadeout_radius: Vec2,
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default, PartialEq)]
@@ -40,9 +48,11 @@ pub struct ShaderLayers {
     pub(crate) secondary_u: Vec4,
     pub(crate) secondary_v: Vec4,
     pub blend: Vec4,
+    /// The flag tells a transparent black decoration from a plain mesh.
+    pub(crate) decoration: DecorationParams,
     pub(crate) stage_count: u32,
     pub(crate) moving_row: u32,
-    pub(crate) lighting: u32,
+    pub(crate) flags: u32,
     pub(crate) blend_cutoff: f32,
     pub(crate) factor: Vec4,
     pub(crate) base_u: Vec4,
@@ -107,6 +117,14 @@ pub(crate) enum StageRole {
 }
 
 impl ShaderLayers {
+    pub(crate) fn switchable(&self) -> bool {
+        self.flags & SWITCHABLE != 0
+    }
+
+    pub(crate) fn mark_switchable(&mut self) {
+        self.flags |= SWITCHABLE;
+    }
+
     pub(crate) fn set_detail_quality(&mut self, quality: p2_bevy_assets::TextureQuality) {
         self.detail.y = quality.detail_mip_bias;
         self.detail.w = f32::from(u8::from(quality.detail_textures));
@@ -228,6 +246,10 @@ pub struct SkinColor {
     pub(crate) actor: Option<(p2_handoff::ObjectId, Option<usize>)>,
 }
 
+impl SkinColor {
+    pub(crate) const DEFAULT_MODIFIER: Self = Self { slot: 0, color: [255; 4], two_sided: true, alpha_blend: true, actor: None };
+}
+
 pub(crate) fn tinted(outer: [u8; 4], inner: Option<[u8; 4]>) -> [u8; 4] {
     inner.map_or(outer, |inner| std::array::from_fn(|i| p2_math::mul_byte_round(outer[i], inner[i])))
 }
@@ -256,7 +278,6 @@ pub struct Layers {
     pub(crate) skin_color: Option<SkinColor>,
     pub(crate) own: OwnLook,
     pub(crate) static_light_1x: bool,
-    pub(crate) switchable: bool,
 }
 
 fn specular_vec4(params: SpecularParams) -> Vec4 {
@@ -299,7 +320,7 @@ impl Layers {
             ..ShaderLayers::default()
         };
         let secondary_uv = if flat_specular.is_some() { specular_uv } else { Vec::new() };
-        Self { detail, specular, flat_specular, params, premultiplied, secondary_uv, stages: None, pass: PassState::default(), fade: None, skin_color: None, own: OwnLook::default(), static_light_1x: false, switchable: false }
+        Self { detail, specular, flat_specular, params, premultiplied, secondary_uv, stages: None, pass: PassState::default(), fade: None, skin_color: None, own: OwnLook::default(), static_light_1x: false }
     }
 
     pub(crate) fn with_moving_glow(mut self, modifiers: &[UvModifier]) -> Self {
@@ -312,8 +333,9 @@ impl Layers {
         (self.params.stage_count, self.params.factor, self.params.stages) = staged.data();
         match staged.images.role {
             StageRole::Diffuse => {
-                if self.params.lighting != LIGHT_UNLIT {
-                    self.params.lighting = if self.static_light_1x && self.params.stage_count as usize == MAX_STAGES { LIGHT_1X } else { 0 };
+                self.params.flags &= !LIGHT_1X;
+                if self.params.flags & LIGHT_UNLIT == 0 && self.static_light_1x && self.params.stage_count as usize == MAX_STAGES {
+                    self.params.flags |= LIGHT_1X;
                 }
                 self.params.detail.z = f32::from(u8::from(staged.images.glow_mask));
             }
@@ -338,7 +360,10 @@ impl Layers {
         let premultiplied = state.shader_opacity && (state.glow.is_some() || state.specular.is_some()) && pass.blend.is_none();
         let mut layers = Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied);
         if state.unlit {
-            layers.params.lighting = LIGHT_UNLIT;
+            layers.params.flags |= LIGHT_UNLIT;
+        }
+        if state.switch.is_some() {
+            layers.params.mark_switchable();
         }
         if let Some(mask) = state.glow_from_base {
             layers.params.detail.z = match mask {
@@ -346,11 +371,15 @@ impl Layers {
                 p2_assets::GlowMask::TextureAlpha => 4.0,
             };
         }
-        Self { pass, fade: state.fade, static_light_1x: state.static_light_1x == Some(true), switchable: state.switch.is_some(), ..layers }
+        Self { pass, fade: state.fade, static_light_1x: state.static_light_1x == Some(true), ..layers }
+    }
+
+    pub(crate) fn keeps_vertex_alpha(&self) -> bool {
+        self.params.switchable() || self.diffuse_stages().is_some()
     }
 
     pub(crate) fn vertex_colors<'a>(&self, colors: &'a [[f32; 4]], mesh: &StaticMesh) -> Cow<'a, [[f32; 4]]> {
-        if self.diffuse_stages().is_none() {
+        if !self.keeps_vertex_alpha() {
             return Cow::Borrowed(colors);
         }
         Cow::Owned(colors.iter().enumerate().map(|(index, &[r, g, b, _])| [r, g, b, f32::from(mesh.vertex_alpha(index)) / 255.0]).collect())
@@ -389,8 +418,8 @@ impl Layers {
         let layers = layers.iter().map(id).collect::<Vec<_>>();
         let stage_textures = stage_textures.iter().map(id).collect::<Vec<_>>();
         let tint = self.stages.as_ref().map(|staged| staged.tint);
-        let skin = self.skin_color.filter(|skin| self.switchable || skin.actor.is_some()).map(|skin| (skin, self.own));
-        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?} {skin:?} {}", self.params, self.premultiplied, self.secondary_uv, id(&stage_cube), self.pass, self.fade, self.switchable)
+        let skin = self.skin_color.filter(|skin| self.params.switchable() || skin.actor.is_some()).map(|skin| (skin, self.own));
+        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?} {skin:?}", self.params, self.premultiplied, self.secondary_uv, id(&stage_cube), self.pass, self.fade)
     }
 }
 

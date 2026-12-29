@@ -133,7 +133,7 @@ fn fragment(in: prepass_io::VertexOutput, @builtin(front_facing) is_front: bool)
     let layers = &layers_array[layer_indices[slot].data];
 @else
     let layers = &layers_data;
-    if (*layers).lighting != LIGHT_UNLIT && (flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+    if ((*layers).flags & LIGHT_UNLIT) == 0u && (flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         var normal = world_normal;
 
 @if(VERTEX_UVS) {

@@ -14,6 +14,7 @@ use bevy::render::batching::gpu_preprocessing::BatchedInstanceBuffers;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::sync_world::MainEntity;
+use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 
 fn quads(mesh: &mut Mesh, count: usize, shift: f32) {
     let mut positions = Vec::new();
@@ -41,7 +42,7 @@ fn rewritten_meshes_are_drawn_from_the_current_frame() {
     app.cleanup();
     let world = app.world_mut();
     let target = world.resource_mut::<Assets<Image>>().add(Image::new_target_texture(64, 64, TextureFormat::Rgba8UnormSrgb, None));
-    world.spawn((Camera3d::default(), RenderTarget::Image(target.into()), Transform::default()));
+    world.spawn((Camera3d::default(), RenderTarget::Image(target.into()), Tonemapping::None, DebandDither::Disabled, Transform::default()));
     let material = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { unlit: true, alpha_mode: AlphaMode::Add, ..Default::default() });
     let mut meshes = Vec::new();
     for _ in 0..2 {
@@ -86,7 +87,6 @@ fn drawn_over(style: p2_particles::DrawStyle, texel: [u8; 4], background: f32) -
     use bevy::ecs::observer::On;
     use bevy::render::gpu_readback::{Readback, ReadbackComplete};
     use bevy::render::render_resource::{Extent3d, TextureDimension};
-    use bevy::render::view::{DebandDither, Msaa, Tonemapping};
     use p2_render::effects::particle_material::{ParticleMaterial, ParticlePlugin};
 
     let mut app = App::new();

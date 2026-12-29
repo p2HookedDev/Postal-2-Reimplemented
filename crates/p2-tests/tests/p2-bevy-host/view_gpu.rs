@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use bevy::app::App;
 use bevy::asset::{Assets, RenderAssetUsages};
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::camera::{Camera, Camera3d, RenderTarget};
+use bevy::camera::{Camera, Camera3d, RenderTarget, ShadowLodOrigin};
 use bevy::color::Color;
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::ecs::observer::On;
@@ -1899,6 +1899,7 @@ fn dynamic_lit_quad(light_z: Option<f32>, mesh: Mesh, surface: impl FnOnce(&mut 
     let world = app.world_mut();
     world.spawn((
         Camera3d::default(),
+        ShadowLodOrigin,
         Camera::default(),
         RenderTarget::Image(target.into()),
         Tonemapping::None,

@@ -164,3 +164,29 @@ fn a_busy_compiler_suspends_duplicate_jobs_and_leaves_independent_modules_runnab
         assert!(Arc::ptr_eq(&block_on(same).unwrap(), &original));
     });
 }
+
+#[test]
+fn overlapping_shader_loaders_capture_only_their_own_validation_errors() {
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let device = &device;
+    std::thread::scope(|scope| {
+        let first = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (opened, wait) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let worker = scope.spawn(move || {
+            let second = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            opened.send(()).unwrap();
+            let _ = release.recv();
+            block_on(second.pop())
+        });
+        wait.recv().unwrap();
+        let _module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl("fn broken(".into()),
+        });
+        let error = block_on(first.pop());
+        resume.send(()).unwrap();
+        assert!(matches!(error, Some(wgpu::Error::Validation { .. })));
+        assert!(worker.join().unwrap().is_none());
+    });
+}

@@ -168,6 +168,7 @@ pub(crate) enum ShaderDef {
     GlassMirror,
     ScreenSun,
     ScreenProbed,
+    LampChart,
     CachedLamps,
     DebugViews,
     ActorShading,
@@ -197,6 +198,7 @@ impl ShaderDef {
             Self::GlassMirror => "GLASS_MIRROR",
             Self::ScreenSun => "SCREEN_SUN",
             Self::ScreenProbed => "SCREEN_PROBED",
+            Self::LampChart => "LAMP_CHART",
             Self::CachedLamps => "CACHED_LAMPS",
             Self::DebugViews => "DEBUG_VIEWS",
             Self::ActorShading => "ACTOR_SHADING",
@@ -511,7 +513,12 @@ fn mark_over_screen(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
 }
 
 pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
-    let wanted = is_main(descriptor) && layout.0.contains(Mesh::ATTRIBUTE_COLOR) && fragment_has(descriptor, ShaderDef::Bindless);
+    if !layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+        return;
+    }
+    let chart = fragment_has(descriptor, ShaderDef::CombinerStages);
+    push_fragment_def(descriptor, chart.then_some(ShaderDef::LampChart));
+    let wanted = is_main(descriptor) && fragment_has(descriptor, ShaderDef::Bindless);
     push_fragment_def(descriptor, wanted.then_some(ShaderDef::CachedLamps));
 }
 

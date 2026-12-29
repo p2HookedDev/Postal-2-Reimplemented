@@ -631,7 +631,7 @@ fn an_opaque_combined_colour_reflects_through_its_own_mask_without_changing_its_
             assert_eq!(view.layers.stages, bare.layers.stages);
             let params = &view.layers.params;
             assert_eq!(params.specular, Vec4::new(f32::from(SpecularMode::GlowAlpha as u8), world, 1.0, 0.0));
-            assert_eq!((params.detail.z, params.lighting, params.blend_cutoff, view.fullbright), (0.0, 0, 0.0, false));
+            assert_eq!((params.detail.z, params.flags, params.blend_cutoff, view.fullbright), (0.0, 0, 0.0, false));
             let ([detail, reflection, flat], textures, stage_cube) = view.layers.images();
             assert_eq!(textures.iter().flatten().count(), inputs);
             assert!(detail.is_none() && flat.is_none() && stage_cube.is_none());

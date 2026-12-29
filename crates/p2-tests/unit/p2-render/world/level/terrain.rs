@@ -27,15 +27,48 @@ fn a_vertex_between_texel_centres_reaches_both_texels() {
 }
 
 #[test]
-fn a_vertex_masked_decoration_stays_unlit_and_keeps_its_light_colour() {
+fn a_cell_groups_similar_colours_but_keeps_both_sides_of_the_alpha_cutoff() {
+    let at = |x, red, alpha| p2_assets::Decoration {
+        location: Vector::new(x, 0.0, 0.0),
+        rotation: Default::default(),
+        scale: Vector::new(1.0, 1.0, 1.0),
+        color: [red, 200, 0, alpha],
+    };
+    let layer = DecorationLayer {
+        mesh: 1,
+        fadeout_radius: [100.0, 400.0],
+        placements: vec![at(1.0, 63, 127), at(2.0, 65, 127), at(3.0, 64, 128)],
+        in_sky: false,
+        zone: 2,
+    };
+    let section = SectionView::textured(Handle::default(), Some(MaterialImages::default()));
+    let mut models = group_decorations(layer, &[section], 1.0);
+    models.sort_by_key(|model| model.sections[0].layers.params.decoration.color);
+    assert_eq!(models.len(), 2);
+    for (model, (alpha, count)) in models.iter().zip([(127, 2), (128, 1)]) {
+        let placement = model.sections[0].layers.params.decoration;
+        assert_eq!(placement.color.to_le_bytes(), [64, 200, 0, alpha]);
+        assert_eq!(placement.fadeout_radius.to_array(), [100.0, 400.0]);
+        assert_eq!(model.instances.len(), count);
+        assert_eq!(model.zone.as_ref().unwrap().zones, [2]);
+        assert!(!model.casts);
+    }
+}
+
+#[test]
+fn a_decoration_keeps_its_colour_apart_from_the_vertex_mask_and_the_picture() {
     let mesh = faded_mesh();
     for (combiner, masked) in [(None, true), (Some(1), false)] {
-        let found = vertex_masked(combiner);
+        let mut found = vertex_masked(combiner);
+        found.state.color = Some([10, 130, 80, 40]);
+        found.state.combiner_color = Some([100, 20, 200, 90]);
         let section = static_section(&mut static_mesh_to_meshes(&mesh).remove(0), &mesh, Some(found));
-        let drawn = decoration_section(&section, [255, 64, 0]);
-        let tint = [modulate_2x(255), modulate_2x(64), modulate_2x(0), 1.0];
-        assert_eq!((drawn.tint, drawn.no_scene_lights, drawn.fullbright), (tint, true, masked));
-        assert_eq!(drawn.layers.stages.unwrap().tint, if masked { tint } else { [1.0; 4] });
+        let drawn = section.for_decoration([255, 64, 0, 127], [100.0, 400.0]);
+        assert_eq!((drawn.no_scene_lights, drawn.fullbright), (true, masked));
+        assert_eq!(drawn.layers.params.decoration.color.to_le_bytes(), [255, 64, 0, 127]);
+        assert!(drawn.two_sided);
+        assert_eq!(drawn.tint, section.tint);
+        assert_eq!(drawn.layers.stages.unwrap().tint, section.layers.stages.unwrap().tint);
     }
 }
 
@@ -117,6 +150,6 @@ fn a_moving_or_self_lit_layer_draws_apart_while_plain_layers_share_one_pass() {
         assert_eq!([first, top].map(coverage), [255, 128], "{case}");
         assert_eq!((&first.uv, &top.uv), (&first_uv, &second_uv), "{case}");
     }
-    assert_ne!(lit[0].layers.params.lighting, lit[1].layers.params.lighting);
+    assert_ne!(lit[0].layers.params.flags, lit[1].layers.params.flags);
     assert_eq!((tinted[0].tint, tinted[1].tint), ([1.0; 4], crate::world::scene::linear_tint(Some(rgba))));
 }

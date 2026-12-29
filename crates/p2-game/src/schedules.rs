@@ -9,11 +9,15 @@ pub(crate) struct SingleThreadedSchedulesPlugin;
 impl Plugin for SingleThreadedSchedulesPlugin {
     fn build(&self, _app: &mut App) {}
 
-    fn cleanup(&self, app: &mut App) {
-        run_on_one_thread(app.world_mut());
+    // PipelinedRenderingPlugin moves RenderApp to its thread during cleanup.
+    fn finish(&self, app: &mut App) {
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             run_on_one_thread(render.world_mut());
         }
+    }
+
+    fn cleanup(&self, app: &mut App) {
+        run_on_one_thread(app.world_mut());
     }
 }
 
@@ -29,3 +33,7 @@ fn run_on_one_thread(world: &mut World) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../p2-tests/unit/p2-game/schedules.rs"]
+mod tests;

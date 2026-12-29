@@ -37,6 +37,7 @@ p2-test-package.workspace = true
 p2-script.workspace = true
 naga = { workspace = true, features = ["wgsl-in"] }
 wesl.workspace = true
+wgpu = { workspace = true, features = ["noop"] }
 
 [lints]
 workspace = true

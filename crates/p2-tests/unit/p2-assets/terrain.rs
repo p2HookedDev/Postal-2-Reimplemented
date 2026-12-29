@@ -111,3 +111,44 @@ fn slope_normals_lean_away_from_the_rise() {
         assert!((x + half).abs() < 1e-5 && y.abs() < 1e-5 && (z - half).abs() < 1e-5, "{x} {y} {z}");
     }
 }
+
+#[test]
+fn decorations_copy_the_corner_alpha_even_under_a_colour_map() {
+    use crate::{DecoMaps, TexelMap};
+    use p2_script::PropertyValue;
+
+    let field = |name: &str, value| PropertyValue { name: name.into(), array_index: 0, value };
+    let radius = Properties { values: vec![field("Max", StoredValue::Float(400.0)), field("Min", StoredValue::Float(100.0))], ..Default::default() };
+    let props = Properties { values: vec![field("FadeoutRadius", StoredValue::Struct(radius))], ..Default::default() };
+    let mut layer = DecoLayer {
+        static_mesh: 1,
+        density_map: 2,
+        color_map: 3,
+        density_multiplier: [1.0; 2],
+        scale_multiplier: [[1.0; 2]; 3],
+        max_per_quad: 1,
+        ..read_deco_layer(&props)
+    };
+    assert_eq!(layer.fadeout_radius, [100.0, 400.0]);
+    assert_eq!(read_deco_layer(&Properties::default()).fadeout_radius, [0.0; 2]);
+
+    let mut ground = terrain(|_, _| 0.0);
+    ground.sector_size = 3;
+    ground.vertex_colors = (0..9).map(|i| [100, 100, 220, 126 + i]).collect();
+    let maps = DecoMaps {
+        density: Some(TexelMap { width: 1, height: 1, texels: &[255] }),
+        color: Some(TexelMap { width: 1, height: 1, texels: &[[0, 255, 128, 0]] }),
+        scale: None,
+    };
+    let colors = |ground: &Terrain, layer: &DecoLayer| {
+        ground.decorations(layer, &ground.vertices, &maps).into_iter().map(|d| d.color).collect::<Vec<_>>()
+    };
+    assert_eq!(colors(&ground, &layer), [126, 127, 129, 130].map(|a| [50, 100, 0, a]));
+    layer.disregard_terrain_lighting = true;
+    assert_eq!(colors(&ground, &layer), [[63, 127, 0, 255]; 4]);
+
+    ground.vertex_colors.clear();
+    assert_eq!(colors(&ground, &layer), [[63, 127, 0, 255]; 4]);
+    layer.disregard_terrain_lighting = false;
+    assert_eq!(colors(&ground, &layer), [[128, 255, 0, 255]; 4]);
+}

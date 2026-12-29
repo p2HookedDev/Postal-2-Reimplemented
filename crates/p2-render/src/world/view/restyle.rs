@@ -20,7 +20,8 @@ impl AnimatedMaterials {
         current.glow.clone_from(&now.glow);
         current.uv.clone_from(&now.uv);
         current.layers.clone_from(&now.layers);
-        current.layers.switchable = true;
+        current.layers.params.decoration = section.layers.params.decoration;
+        current.layers.params.mark_switchable();
         Some(current)
     }
 }
@@ -50,7 +51,8 @@ pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &Hash
                 |m| &mut m.base,
                 |m, layers| {
                     m.base = layers.lit(m.base.clone());
-                    m.extension = $extension { layers: layers.params, moving: None, ..m.extension.clone() }.with_images(layers);
+                    let params = ShaderLayers { decoration: m.extension.layers.decoration, ..layers.params };
+                    m.extension = $extension { layers: params, moving: None, ..m.extension.clone() }.with_images(layers);
                 },
                 MaterialId::$kind,
             ));

@@ -1,4 +1,5 @@
-use bevy::ecs::system::RunSystemOnce;
+use bevy::app::SubApp;
+use bevy::ecs::system::{IntoSystem, RunSystemOnce};
 use bevy::ecs::world::World;
 
 use super::*;
@@ -56,4 +57,54 @@ fn occlusion_culling_keeps_the_main_build() {
         world.spawn((built(), DepthPrepass));
         world.spawn((built(), DeferredPrepass, OcclusionCulling));
     }));
+}
+
+struct MeshPreprocessing;
+
+impl Plugin for MeshPreprocessing {
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        app.sub_app_mut(RenderApp).add_systems(Core3d, main_build_indirect_parameters.run_if(|| true));
+    }
+}
+
+fn only_system(render: &mut SubApp) -> core::any::TypeId {
+    render.world_mut().schedule_scope(Core3d, |world, schedule| {
+        schedule.initialize(world).unwrap();
+        let mut systems = schedule.systems().unwrap();
+        let (_, system) = systems.next().unwrap();
+        assert!(systems.next().is_none());
+        system.system_type()
+    })
+}
+
+#[test]
+fn the_main_pass_reuses_the_early_build_before_the_renderer_leaves() {
+    let mut app = App::new();
+    app.insert_sub_app(RenderApp, SubApp::new());
+    app.add_plugins((MeshPreprocessing, PreprocessReusePlugin));
+    app.finish();
+    let mut render = app.remove_sub_app(RenderApp).unwrap();
+    app.cleanup();
+
+    let graph = render.get_schedule(Core3d).unwrap().graph();
+    let guarded = graph.systems.iter().any(|(_, system, gates)| {
+        system.system_type() == main_build_indirect_parameters.system_type_id() && gates.iter().any(|gate| gate.condition.system_type() == main_build_needed.system_type_id())
+    });
+    assert!(guarded, "missing main pass condition");
+    assert_eq!(only_system(&mut render), main_build_indirect_parameters.system_type_id());
+}
+
+#[test]
+fn no_indirect_build_is_added_without_gpu_preprocessing() {
+    let mut app = App::new();
+    let mut render = SubApp::new();
+    render.add_systems(Core3d, late_prepass_build_indirect_parameters);
+    app.insert_sub_app(RenderApp, render);
+    app.add_plugins(PreprocessReusePlugin);
+    app.finish();
+    let mut render = app.remove_sub_app(RenderApp).unwrap();
+    app.cleanup();
+    assert_eq!(only_system(&mut render), late_prepass_build_indirect_parameters.system_type_id());
 }

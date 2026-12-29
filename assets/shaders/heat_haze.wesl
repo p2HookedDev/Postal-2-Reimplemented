@@ -56,19 +56,27 @@ fn bend(place: vec4<f32>, kind: vec4<f32>, uv: vec2<f32>, aspect: f32, seconds: 
 @fragment
 fn fragment(in: FullscreenOutput) -> @location(0) vec4<f32> {
     let aspect = heat.look.z;
-    let size = vec2<f32>(textureDimensions(depth));
     let here = textureLoad(depth, vec2<i32>(in.position.xy), 0);
     var offset = vec2(0.0);
     var nearest = 0.0;
     for (var i = 0u; i < u32(heat.look.y); i++) {
         let place = heat.places[i];
         if here <= place.w {
-            offset += bend(place, heat.kinds[i], in.uv, aspect, heat.look.x);
-            nearest = max(nearest, place.w);
+            let shift = bend(place, heat.kinds[i], in.uv, aspect, heat.look.x);
+            if any(shift != vec2(0.0)) {
+                offset += shift;
+                nearest = max(nearest, place.w);
+            }
         }
     }
-    let pulled = in.uv - clamp(offset, vec2(-MOST_BEND), vec2(MOST_BEND)) * vec2(1.0 / aspect, 1.0);
-    let there = textureLoad(depth, vec2<i32>(clamp(pulled, vec2(0.0), vec2(1.0)) * (size - 1.0)), 0);
-    let uv = select(in.uv, pulled, there <= nearest);
+    var uv = in.uv;
+    if any(offset != vec2(0.0)) {
+        let pulled = in.uv - clamp(offset, vec2(-MOST_BEND), vec2(MOST_BEND)) * vec2(1.0 / aspect, 1.0);
+        // Linear filtering can pull colour from any of the four surrounding texels.
+        let footprint = textureGather(depth, frame_sampler, pulled);
+        if all(footprint <= vec4(nearest)) {
+            uv = pulled;
+        }
+    }
     return textureSampleLevel(frame, frame_sampler, uv, 0.0);
 }

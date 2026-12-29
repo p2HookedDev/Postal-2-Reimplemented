@@ -175,10 +175,10 @@ impl Placing<'_> {
                 *s *= f32::from(c) / 255.0;
             }
         }
-        let mut color = match terrain.vertex_colors.get(gy * hx + gx) {
-            Some(&lit) if !layer.disregard_terrain_lighting => lit,
-            Some(_) => [127, 127, 127, 255],
-            None => [255; 4],
+        let mut color = if layer.disregard_terrain_lighting {
+            [127, 127, 127, 255]
+        } else {
+            terrain.vertex_colors.get(gy * hx + gx).copied().unwrap_or([255; 4])
         };
         if layer.color_map != 0 {
             let [b, g, r, _] = maps.color.map_or([0; 4], |map| sample_nearest(map, [gx, gy], [hx, hy]));

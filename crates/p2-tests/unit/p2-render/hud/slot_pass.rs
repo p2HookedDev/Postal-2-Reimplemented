@@ -1,3 +1,7 @@
+#[path = "../../../tests/p2-render/common/skinned.rs"]
+mod skinned;
+
+use skinned::skinned_section;
 use super::*;
 use bevy::app::SubApp;
 use bevy::asset::{Asset, AssetApp, AssetId, AssetPlugin, Assets, Handle, RenderAssetUsages};
@@ -10,8 +14,7 @@ use bevy::render::batching::gpu_preprocessing::IndirectParametersBuffersSettings
 use bevy::render::mesh::RenderMeshBufferInfo;
 use bevy::render::render_resource::FragmentState;
 use bevy::render::view::Msaa;
-use p2_assets::{FrameBufferBlending, Influence, SkelMeshSection, SkeletalMesh, Wedge};
-use p2_math::{Rotator, Vector};
+use p2_assets::FrameBufferBlending;
 
 use crate::lighting::lamps::follow_atlas;
 use crate::modern::add_modern_flags;
@@ -202,25 +205,6 @@ fn the_warmed_keys_are_not_shared_with_other_looks() {
         assert!(key != warmed && key != masked, "{name}");
     }
     assert_ne!(warmed_key(&world, hud_view(TextureFormat::Rgba8UnormSrgb)), warmed);
-}
-
-fn skinned_section() -> Mesh {
-    let mesh = SkeletalMesh {
-        materials: Vec::new(),
-        scale: Vector::new(1.0, 1.0, 1.0),
-        origin: Vector::ZERO,
-        rot_origin: Rotator::ZERO,
-        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
-        influences: vec![Influence { bone: 0, weight: 1.0 }; 3],
-        influence_starts: vec![0, 1, 2, 3],
-        wedges: (0..3).map(|point| Wedge { point, uv: [0.0; 2] }).collect(),
-        indices: vec![0, 1, 2],
-        sections: vec![SkelMeshSection { material: 0, first_face: 0, num_faces: 1 }],
-        bones: Vec::new(),
-        default_animation: 0,
-        attach_aliases: Vec::new(),
-    };
-    p2_bevy_assets::skeletal_mesh_to_meshes(&mesh, true).remove(0).0
 }
 
 fn opaque() -> MaterialProperties {

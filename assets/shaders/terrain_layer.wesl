@@ -81,7 +81,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let wet = wet_color(pbr_input.material.base_color.rgb, pool);
 @if(POOL_MIRROR)
     let mirror = pool_mirror(pool);
-    if layers.lighting == LIGHT_UNLIT {
+    if (layers.flags & LIGHT_UNLIT) != 0u {
         surface = wet;
     } else if is_modern(modern_flag(vertex_output)) && sun_found(sun) {
         surface = modern_surface(vertex_output, pbr_input, sun, normal, layers, pbr_input.material.base_color, wet, false, false, pool, vec3(0.0), dynamic_light(pbr_input.world_position, normal, ranges), base_uv).rgb;

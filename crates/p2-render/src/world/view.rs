@@ -409,6 +409,7 @@ fn apply_change(
                 .into_iter()
                 .map(|section| {
                     let material = scene_section_material(&section, center, sky.filter(|_| in_sky), &mut section_materials, &mut cache);
+                    let range = section.decoration_range();
                     let lightmap = section.lightmap.map(|image| Lightmap {
                         image,
                         uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
@@ -418,11 +419,11 @@ fn apply_change(
                     let sort_node = section.bsp_node.and_then(|node| level.model()?.nodes.get(node).map(|bsp| SortedBspNode::new(node, bsp.plane, center)));
                     let terrain_layer = section.terrain_layer.map(TranslucentDraw::Terrain);
                     let cast_copy = (section.world_pass == WorldPassUse::CastOnly).then_some(section.alpha_mode == AlphaMode::Opaque);
-                    (section.mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy)
+                    (section.mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy, range)
                 })
                 .collect();
             for instance in model.instances {
-                for (mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy) in &sections {
+                for (mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy, range) in &sections {
                     if let Some(chunks) = world_chunks {
                         let placement = WorldPlacement {
                             world_from_local: Transform::from_translation(-center).compute_affine() * instance.compute_affine(),
@@ -442,6 +443,9 @@ fn apply_change(
                     }
                     let mut entity = parent.spawn((Mesh3d(mesh.clone()), instance));
                     material.insert(&mut entity);
+                    if let Some(range) = range {
+                        entity.insert(range.clone());
+                    }
                     if let Some(lightmap) = lightmap {
                         entity.insert(lightmap.clone());
                     }

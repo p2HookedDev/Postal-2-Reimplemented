@@ -796,8 +796,7 @@ pub(crate) struct LightActorBuffers {
 fn attach_to_hud_base(lit: &mut ActorLit, cache: &mut ActorLightCache, mesh: &Mesh3d, (radius, max_lights, bounds): (f32, usize, Option<[Vec3; 2]>), meshes: &mut Assets<Mesh>) {
     if let Shading::Vertices { mesh: shape, .. } = &lit.shading {
         if let Some(mut source) = meshes.get_mut(&mesh.0) {
-            let masked = lit.layers.stages.as_ref().is_some_and(|staged| staged.images.vertex_opacity);
-            let colors = if masked { white_with_alpha(shape) } else { vec![[1.0; 4]; source.count_vertices()] };
+            let colors = if lit.layers.keeps_vertex_alpha() { white_with_alpha(shape) } else { vec![[1.0; 4]; source.count_vertices()] };
             source.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
         }
         lit.shading = Shading::Tint;

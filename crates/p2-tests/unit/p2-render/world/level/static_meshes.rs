@@ -1,10 +1,10 @@
 use bevy::asset::Assets;
-use p2_assets::CombineOps;
+use p2_assets::{ColorOperation, CombineOps};
 use p2_bevy_assets::library::Library;
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 
 use super::super::mesh_sections::tests::{combined, faded_mesh, mesh_with, plain, stream, uvs, vertex_colors, vertex_masked, with_fades};
-use super::super::{CombinedSkin, TintedSkin, switched_images};
+use super::super::{CombinedSkin, MaterialSwitches, TintedSkin, switch_materials, switched_images};
 use super::*;
 use crate::world::shader_layers::SkinColor;
 use crate::world::shader_layers::StageCoords::{Inherited, Stream};
@@ -40,6 +40,18 @@ impl Statics {
         package.default_value(coat, "Material", DefaultValue::Object(dirt));
         let swap = package.object(switch, "Swap");
         package.default_value(swap, "Material", DefaultValue::Object(coat));
+        let [combiner, vertex] = ["Combiner", "VertexColor"].map(|class| package.class(class, None));
+        package.property(combiner, "CombineOperation", PropertyType::Byte, 0);
+        let (veil, fade) = (package.object(combiner, "Veil"), package.object(vertex, "Fade"));
+        for (input, material) in [("Material1", brick), ("Material2", dirt), ("Mask", fade)] {
+            package.property(combiner, input, PropertyType::Object, 0);
+            package.default_value(veil, input, DefaultValue::Object(material));
+        }
+        package.default_value(veil, "CombineOperation", DefaultValue::Byte(ColorOperation::AlphaBlendWithMask as u8));
+        for (name, material) in [("PlainFirst", dirt), ("VeilFirst", veil)] {
+            let saved = package.object(switch, name);
+            package.default_value(saved, "Material", DefaultValue::Object(material));
+        }
         let system = package.write_to_temp(tag).unwrap();
         std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
         let mut library = Library::new(None);
@@ -253,6 +265,70 @@ fn a_vertex_mask_leaves_unlit_placings_unlit_and_lit_ones_their_own_light() {
         let (section, unlit) = placed_section(&base, &view, source, None);
         assert!(vertex_lit(&unlit));
         assert_eq!(vertex_colors(&section), None);
+    }
+}
+
+#[test]
+fn a_lit_mesh_over_a_switch_keeps_its_fades_whichever_choice_it_loads_with() {
+    use crate::effects::animated_images::AnimatedImages;
+    use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
+    use crate::world::shader_layers::StageRole;
+    use crate::world::view::{AnimatedMaterials, MaterialId, SceneLights, section_standard, vertex_lit};
+    use bevy::ecs::prelude::{Commands, World};
+    use bevy::ecs::world::CommandQueue;
+    use bevy::image::Image;
+
+    let Statics { mut game, id, .. } = Statics::new("render-statics-switched-fades/System");
+    let source = faded_mesh();
+    let light = [[128, 64, 32, 255]; 4];
+    let [r, g, b, _] = lighting_colors(&light)[0];
+    let fades = Some(with_fades([r, g, b]));
+    for (saved, masked) in [("VeilFirst", true), ("PlainFirst", false)] {
+        let (mut meshes, mut images, mut poses, mut animated) = (Assets::default(), Assets::default(), Assets::default(), AnimatedImages::default());
+        let mut pending = PendingAssets::new(&meshes, &images, &poses);
+        let cache = MaterialCache::default();
+        let switch = format!("Statics.{saved}");
+        let skin = PlacedSkin::Made(path(&switch));
+        let found = section_images(&mut game, &mut pending, &cache, Some(&skin), (id, None)).unwrap();
+        assert_eq!(found.stages.is_some(), masked, "{saved}");
+
+        let mut base = static_mesh_to_meshes(&source).remove(0);
+        let view = SectionView { no_scene_lights: true, ..static_section(&mut base, &source, Some(found)) };
+        let (section, view) = placed_section(&base, &view, &source, Some(&light));
+        assert!(vertex_lit(&view));
+        assert!(view.layers.params.switchable(), "{saved}");
+        assert_eq!(vertex_colors(&section), fades, "{saved}");
+
+        let mesh = pending.add_mesh(section);
+        pending.insert(&mut meshes, &mut images, &mut poses, &mut animated);
+        let mut switches = MaterialSwitches::default();
+        switches.extend(switched_images(&mut game, &cache));
+        let mut materials = Assets::<MeshLitMaterial>::default();
+        let standard = section_standard(&view, SceneLights::Ignored);
+        let drawn = materials.add(MeshLitMaterial { base: view.layers.lit(standard), extension: DynamicLit::new(&view.layers) });
+        let mut watched = AnimatedMaterials::default();
+        watched.watch(MaterialId::MeshLit(drawn.id()), &view, view.texture.as_ref());
+        let mut world = World::new();
+        world.insert_resource(meshes);
+        world.insert_resource(images);
+        world.insert_resource(animated);
+        world.insert_resource(materials);
+        world.insert_resource(watched);
+
+        for (choice, role) in [("Brick", None), ("Veil", Some(StageRole::Diffuse)), ("Dirt", None), ("Veil", Some(StageRole::Diffuse))] {
+            let mut queue = CommandQueue::default();
+            let mut images = world.remove_resource::<Assets<Image>>().unwrap();
+            let changes = vec![(switch.clone(), Some(format!("Statics.{choice}")))];
+            switch_materials(&mut game, &mut switches, &mut images, &mut Commands::new(&mut queue, &world), changes);
+            world.insert_resource(images);
+            queue.apply(&mut world);
+
+            let material = world.resource::<Assets<MeshLitMaterial>>().get(&drawn).unwrap();
+            assert!(material.extension.layers.switchable(), "{saved} to {choice}");
+            assert_eq!(material.extension.layers.stage_role(), role, "{saved} to {choice}");
+            assert_eq!(material.base.base_color_texture.as_ref(), view.texture.as_ref().filter(|_| role.is_none()), "{saved} to {choice}");
+            assert_eq!(vertex_colors(world.resource::<Assets<Mesh>>().get(&mesh).unwrap()), fades, "{saved} to {choice}");
+        }
     }
 }
 

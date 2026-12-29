@@ -27,7 +27,7 @@ import package::p2_render::lamp_tiles::atlas_sun;
 import package::p2_render::lamp_falloff::spot_cone;
 import package::p2_render::screen_reads::screen_header;
 import package::p2_render::surface::{add_dynamic, captured_sky, material_screen, material_screen_ao, modern_light, shade_surface};
-import package::p2_render::layer_bindings::{apply_layers, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv, test_blend_alpha};
+import package::p2_render::layer_bindings::{apply_layers, base_vertex_alpha, combined_base, fogged_light, light_pass_fog, lit_color, post_lighting, projected_base_uv, test_blend_alpha};
 import package::p2_render::layer_types::{ActorLights, HardwareLight, LIGHT_1X, LIGHT_UNLIT};
 import bevy_pbr::render::mesh_functions::get_tag;
 import package::p2_render::tone_curve::pbr_neutral;
@@ -213,6 +213,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @else
     let layers = &layers_data;
     var plain = in;
+@if(VERTEX_COLORS && !COMBINER_STAGES)
+    plain.color.a = base_vertex_alpha(plain.color.a, (*layers).flags);
 @if(VERTEX_UVS_A)
     plain.uv = projected_base_uv(mat2x4((*layers).base_u, (*layers).base_v), in.uv);
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
@@ -248,7 +250,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pooled = false;
     var mirror = 0.0;
     var light_fog = vec3(0.0);
-    if (*layers).lighting == LIGHT_UNLIT {
+    if ((*layers).flags & LIGHT_UNLIT) != 0u {
         lit = base.rgb;
     } else if modern {
         let darken = (*layers).blend.x != 0.0;
@@ -303,7 +305,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
         light += dynamic_light(in.world_position, normal, ranges);
         var factor = to_linear(2.0 * clamp(light, vec3(0.0), vec3(1.0)));
-        if (*layers).lighting == LIGHT_1X {
+        if ((*layers).flags & LIGHT_1X) != 0u {
             factor = fogged_light(pbr_input, to_linear(clamp(light, vec3(0.0), vec3(1.0))));
             light_fog = light_pass_fog(pbr_input, factor);
         }

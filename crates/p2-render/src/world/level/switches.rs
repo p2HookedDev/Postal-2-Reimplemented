@@ -139,7 +139,8 @@ pub fn switch_materials(game: &mut Game, switches: &mut MaterialSwitches, images
             switched.insert(surface.image);
             animations.append(layer_animations);
             let was = MaterialImages { state: std::mem::replace(&mut surface.shown, now.state.clone()), ..MaterialImages::default() };
-            let (was, now) = (SectionView::textured(Handle::default(), Some(was)), SectionView::textured(Handle::default(), Some(now.clone())));
+            let (was, mut now) = (SectionView::textured(Handle::default(), Some(was)), SectionView::textured(Handle::default(), Some(now.clone())));
+            now.layers.params.mark_switchable();
             looks.insert(surface.image, SwitchedLook { was, now });
             if moving {
                 targets.remove(&choice);

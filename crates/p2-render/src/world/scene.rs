@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 
 use bevy::asset::Handle;
+use bevy::camera::visibility::VisibilityRange;
 use bevy::color::LinearRgba;
 use bevy::ecs::prelude::Component;
 use bevy::ecs::message::Message;
@@ -19,7 +20,7 @@ use p2_math::Bounds;
 
 use crate::lighting::actor_light::{ActorLit, LightEnvironment};
 use crate::world::components::FollowBone;
-use crate::world::shader_layers::{Layers, OwnLook, PassState, SkinColor, StageCoords, StageImages, StageRole, Staged, blends_solid, fixed_sides, tinted};
+use crate::world::shader_layers::{DecorationParams, Layers, OwnLook, PassState, SkinColor, StageCoords, StageImages, StageRole, Staged, blends_solid, fixed_sides, tinted};
 use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
 use p2_handoff::ObjectId;
@@ -255,6 +256,21 @@ impl SectionView {
             source: SectionSource::Other,
             terrain_layer: None,
         }
+    }
+
+    pub fn for_decoration(&self, color: [u8; 4], fadeout_radius: [f32; 2]) -> Self {
+        let mut section = self.under_skin(Some(SkinColor::DEFAULT_MODIFIER)).into_owned();
+        section.no_scene_lights = true;
+        // White RGB accompanies the alpha stream. The placement supplies the colour.
+        section.fullbright |= section.layers.stages.as_ref().is_some_and(|s| s.images.vertex_opacity);
+        section.layers.params.decoration = DecorationParams { color: u32::from_le_bytes(color), enabled: 1, fadeout_radius: fadeout_radius.into() };
+        section
+    }
+
+    pub fn decoration_range(&self) -> Option<VisibilityRange> {
+        let decoration = self.layers.params.decoration;
+        // Bevy excludes the end. The engine includes Max even when Min equals Max.
+        (decoration.enabled != 0).then(|| VisibilityRange::abrupt(0.0, decoration.fadeout_radius.y.next_up().max(0.0)))
     }
 
     pub(crate) fn emissive(&self) -> LinearRgba {

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bevy::app::{App, Update};
 use bevy::asset::{Assets, RenderAssetUsages};
-use bevy::camera::visibility::RenderLayers;
+use bevy::camera::visibility::{RenderLayers, Visibility};
 use bevy::camera::{Camera, Camera3d, Exposure, RenderTarget};
 use bevy::color::{Color, LinearRgba};
 use bevy::diagnostic::DiagnosticsStore;
@@ -405,7 +405,7 @@ fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
     let red = world.resource_mut::<Assets<Image>>().add(image(2, 2, [255, 0, 0, 255].repeat(4), TextureFormat::Rgba8UnormSrgb));
     let props = EmitterProperties { draw_style: DrawStyle::AlphaBlend, ..EmitterProperties::default() };
     let sides = [-30.0f32, 30.0];
-    let parents: Vec<_> = sides.iter().map(|_| world.spawn(Transform::default()).id()).collect();
+    let parents: Vec<_> = sides.iter().map(|_| world.spawn((Transform::default(), Visibility::Inherited)).id()).collect();
     let place = |x: f32| Vector::new(x, -60.0, FLOOR + 200.0);
     let mut drawn = world.resource_mut::<DrawnParticles>();
     for (&parent, x) in parents.iter().zip(sides) {

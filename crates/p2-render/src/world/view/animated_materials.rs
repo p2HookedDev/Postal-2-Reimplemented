@@ -63,7 +63,7 @@ impl AnimatedMaterials {
         let id = material.into();
         let staged = section.layers.stages.as_ref().filter(|_| id.runs_stages());
         let diffuse = section.layers.diffuse_stages().filter(|_| id.runs_stages());
-        let switchable = section.layers.switchable || base.is_some_and(|image| self.switched.contains_key(&image.id()));
+        let switchable = section.layers.params.switchable() || base.is_some_and(|image| self.switched.contains_key(&image.id()));
         let cutout = matches!(section.alpha_mode, AlphaMode::Mask(..=1.0));
         if let Some(image) = base.filter(|_| (switchable || cutout) && diffuse.is_some()) {
             self.stage_bases.insert(id, image.clone());

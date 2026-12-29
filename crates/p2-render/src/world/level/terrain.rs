@@ -4,7 +4,7 @@ use bevy::material::AlphaMode;
 use bevy::mesh::Mesh;
 use bevy::transform::components::Transform;
 use p2_assets::{DecoMaps, Model, TexelMap, read_static_mesh, read_static_mesh_materials, layer_alpha, texture_bgra, texture_heights};
-use p2_bevy_assets::{alpha_map_image, modulate_2x, terrain_layer_mesh, unreal_transform};
+use p2_bevy_assets::{alpha_map_image, terrain_layer_mesh, unreal_transform};
 use p2_bevy_assets::library::Game;
 use p2_math::Vector;
 use p2_package::PackageId;
@@ -32,6 +32,7 @@ struct DrawnLayer {
 
 struct DecorationLayer {
     mesh: i32,
+    fadeout_radius: [f32; 2],
     placements: Vec<p2_assets::Decoration>,
     in_sky: bool,
     zone: u8,
@@ -144,14 +145,14 @@ fn decoration_models(
     layer: DecorationLayer,
     level_default: Option<(PackageId, i32)>,
 ) -> Option<Vec<ModelView>> {
-    let DecorationLayer { mesh: mesh_reference, placements, in_sky, zone } = layer;
-    let (mesh_id, mesh_export) = game.export_of(id, mesh_reference)?;
+    let (mesh_id, mesh_export) = game.export_of(id, layer.mesh)?;
     let (mesh, materials) = {
         let (pkg, file) = game.data(mesh_id);
         let export = &pkg.exports[mesh_export];
         (read_static_mesh(pkg, file, export).ok()?, read_static_mesh_materials(pkg, file, export).unwrap_or_default())
     };
-    let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Chunked, |t, i| {
+    // The outer colour modifier blends, so the original triangle order must stay.
+    let sections = sections_of_static_mesh(&mesh, t, SectionChunks::Whole, |t, i| {
         let (package, material) = match decoration_material(&materials, i) {
             Some(material) => (mesh_id, material),
             None => level_default.unwrap_or((mesh_id, 0)),
@@ -159,9 +160,18 @@ fn decoration_models(
         cache.images(game, t, package, material)
     });
     let radius = mesh.positions.iter().map(|&p| Vector::from(p).size_squared()).fold(0.0_f32, f32::max).sqrt();
-    let mut by_color: FxHashMap<([u8; 3], [i32; 2]), (Vec<Transform>, [f32; 3], [f32; 3])> = FxHashMap::default();
+    Some(group_decorations(layer, &sections, radius))
+}
+
+fn group_decorations(layer: DecorationLayer, sections: &[SectionView], radius: f32) -> Vec<ModelView> {
+    let DecorationLayer { fadeout_radius, placements, in_sky, zone, .. } = layer;
+    let mut by_color: FxHashMap<([u8; 4], [i32; 2]), (Vec<Transform>, [f32; 3], [f32; 3])> = FxHashMap::default();
     for d in &placements {
-        let color = [0, 1, 2].map(|i| ((u16::from(d.color[i]) + 4) / 8 * 8).min(255) as u8);
+        let mut color = d.color;
+        // Round RGB for grouping. One step of alpha can change a cutout.
+        for channel in &mut color[..3] {
+            *channel = ((u16::from(*channel) + 4) / 8 * 8).min(255) as u8;
+        }
         let (location, scale) = (<[f32; 3]>::from(d.location), <[f32; 3]>::from(d.scale));
         let transform = unreal_transform(location.into(), d.rotation, scale.into(), [0.0; 3].into());
         let reach = radius * scale.iter().fold(0.0_f32, |most, s| most.max(s.abs()));
@@ -170,25 +180,14 @@ fn decoration_models(
         instances.push(transform);
         (*min, *max) = merged_box((*min, *max), (low, high));
     }
-    let models = by_color
+    by_color
         .into_iter()
         .map(|((color, _), (instances, min, max))| {
-            let sections = sections.iter().map(|section| decoration_section(section, color)).collect();
+            let sections = sections.iter().map(|section| section.for_decoration(color, fadeout_radius)).collect();
             let zone = (!in_sky).then(|| ZoneCulled { zones: vec![zone], min, max, only_from: None });
             ModelView { sections, instances, zone, casts: false }
         })
-        .collect();
-    Some(models)
-}
-
-fn decoration_section(section: &SectionView, color: [u8; 3]) -> SectionView {
-    let tint = std::array::from_fn(|i| section.tint[i] * color.get(i).copied().map_or(1.0, modulate_2x));
-    let mut section = SectionView { no_scene_lights: true, tint, ..section.clone() };
-    if let Some(staged) = section.layers.stages.as_mut().filter(|s| s.images.vertex_opacity) {
-        section.fullbright = true;
-        staged.tint = tint;
-    }
-    section
+        .collect()
 }
 
 fn decoration_material(materials: &[i32], section: usize) -> Option<i32> {
@@ -255,7 +254,7 @@ pub fn terrain_models(
                 color: color.as_ref().map(|(w, h, texels)| TexelMap { width: *w as usize, height: *h as usize, texels }),
             };
             let placements = terrain.decorations(layer, &terrain.vertices, &maps);
-            decorations.push(DecorationLayer { mesh: layer.static_mesh, placements, in_sky, zone });
+            decorations.push(DecorationLayer { mesh: layer.static_mesh, fadeout_radius: layer.fadeout_radius, placements, in_sky, zone });
         }
         let detail = p2_bevy_assets::terrain_detail();
         let drawn = terrain.subdivided(detail);

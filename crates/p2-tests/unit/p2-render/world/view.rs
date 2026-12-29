@@ -406,18 +406,10 @@ fn draws_under_a_zone_layered_root_follow_its_zones_also_when_they_join_later() 
     assert!(app.world().get::<RenderLayers>(middle).is_none(), "what is no mesh, such as a joint, is no draw");
 }
 
-#[test]
-fn a_shown_scene_is_spawned_and_a_clear_removes_it() {
-    let mut app = view_app();
-    let model = ModelView {
-        sections: vec![SectionView::textured(Handle::default(), None)],
-        instances: vec![Transform::default(), Transform::from_xyz(1.0, 0.0, 0.0)],
-        zone: None,
-        casts: false,
-    };
-    let scene = Scene {
-        models: vec![model],
-        center: Vec3::ZERO,
+fn placed_scene(models: Vec<ModelView>, center: Vec3) -> Scene {
+    Scene {
+        models,
+        center,
         sky: None,
         start: None,
         collision: None,
@@ -430,7 +422,19 @@ fn a_shown_scene_is_spawned_and_a_clear_removes_it() {
         light_maps: Vec::new(),
         shadow_surfaces: Default::default(),
         child_scenes: Vec::new(),
+    }
+}
+
+#[test]
+fn a_shown_scene_is_spawned_and_a_clear_removes_it() {
+    let mut app = view_app();
+    let model = ModelView {
+        sections: vec![SectionView::textured(Handle::default(), None)],
+        instances: vec![Transform::default(), Transform::from_xyz(1.0, 0.0, 0.0)],
+        zone: None,
+        casts: false,
     };
+    let scene = placed_scene(vec![model], Vec3::ZERO);
     let counts = |app: &mut App| {
         let world = app.world_mut();
         (world.query::<&MapModel>().iter(world).count(), world.query::<&Mesh3d>().iter(world).count())
@@ -787,8 +791,8 @@ fn an_unlit_material_preserves_its_glow_detail_and_depth_on_actors_and_sky_secti
         for (in_sky, material) in [(true, sky), (false, canvas)] {
             let SectionMaterial::Blended(handle) = material else { panic!("missing section layers") };
             let bound = current.actors.blended.get(&handle).unwrap();
-            assert_eq!(bound.base.unlit, !in_sky || !section.layers.switchable);
-            assert_eq!(bound.extension.layers.lighting, unlit().layers.params.lighting);
+            assert_eq!(bound.base.unlit, !in_sky || !section.layers.params.switchable());
+            assert_eq!(bound.extension.layers.flags, section.layers.params.flags);
             assert_eq!(bound.base.emissive_texture, section.glow);
             assert_eq!(bound.extension.sky, in_sky);
             assert_eq!(bound.extension.detail, section.layers.detail);
@@ -947,6 +951,112 @@ fn fixed_skins_stay_with_their_placed_sections_through_material_switches() {
         }
         previous = state;
     }
+}
+
+#[test]
+fn decoration_color_stays_with_early_and_late_placements_through_a_fade_and_a_switch() {
+    use bevy::ecs::system::SystemState;
+
+    let mut app = switch_app();
+    let image = Handle::<Image>::default().id();
+    let [_, half, fading, dim] = switch_states();
+    let saved = RenderState { color: Some([0, 0, 0, 255]), unlit: true, switch: Some(1), ..Default::default() };
+    let one_sided = RenderState { two_sided: false, ..cut(Blending::Opaque, p2_assets::FrameBufferBlending::Overwrite) };
+    let looks = [
+        ([0; 4], [100.0, 400.0]),
+        ([64, 200, 0, 255], [100.0, 400.0]),
+        ([64, 200, 0, 255], [100.0, 500.0]),
+        ([64, 200, 0, 40], [100.0, 500.0]),
+    ];
+    let sections = looks.map(|(color, radius)| drawn_as(saved.clone()).for_decoration(color, radius));
+    let mut stores = SystemState::<SectionMaterials>::new(app.world_mut());
+    let mut place = |app: &mut App| {
+        let mut cache = FxHashMap::default();
+        sections.each_ref().map(|section| scene_section_material(section, Vec3::ZERO, None, &mut stores.get_mut(app.world_mut()).unwrap(), &mut cache))
+    };
+    let apart = |placed: &[SectionMaterial]| placed.iter().enumerate().all(|(i, material)| !placed[..i].contains(material));
+    let early = place(&mut app);
+    assert!(apart(&early));
+    let mut previous = drawn_as(saved.clone());
+    for state in [half, fading, one_sided, saved, dim] {
+        let now = drawn_as(RenderState { switch: Some(1), ..state.clone() });
+        let look = SwitchedLook { was: previous, now: now.clone() };
+        restyle_switched(app.world_mut(), &[(image, look)].into());
+        let late = place(&mut app);
+        assert!(apart(&late));
+        app.update();
+        let meshes = app.world().resource::<Assets<MeshLitMaterial>>();
+        for placements in [&early, &late] {
+            for (material, (color, radius)) in placements.iter().zip(looks) {
+                let SectionMaterial::MeshLit(handle) = material else { panic!() };
+                let drawn = meshes.get(handle).unwrap();
+                let decoration = &drawn.extension.layers.decoration;
+                let both = state.final_blend.is_none();
+                assert_eq!(drawn.base.double_sided, both);
+                assert_eq!(drawn.base.cull_mode, cull_for(both));
+                assert_eq!(drawn.base.alpha_mode, AlphaMode::Blend);
+                assert_eq!((decoration.color, decoration.enabled, decoration.fadeout_radius), (u32::from_le_bytes(color), 1, Vec2::from(radius)));
+                assert_eq!(drawn.extension.layers.flags, now.layers.params.flags);
+                assert_eq!(drawn.base.base_color, under_color(&app, &state, [255; 4]));
+            }
+        }
+        previous = now;
+    }
+}
+
+#[test]
+fn a_decoration_is_cut_past_its_maximum_radius_and_an_ordinary_section_never() {
+    assert!(drawn_as(RenderState::default()).decoration_range().is_none());
+    let past = 400.0_f32.next_up();
+    for (radius, last_shown, first_hidden) in [
+        ([100.0, 400.0], Some(400.0), past),
+        ([400.0, 400.0], Some(400.0), past),
+        ([900.0, 400.0], Some(400.0), past),
+        ([-50.0, 400.0], Some(400.0), past),
+        ([0.0, 0.0], Some(0.0), 0.0_f32.next_up()),
+        ([100.0, 0.0], Some(0.0), 0.0_f32.next_up()),
+        ([0.0, -5.0], None, 0.0),
+        ([-10.0, -5.0], None, 0.0),
+    ] {
+        let range = drawn_as(RenderState::default()).for_decoration([255; 4], radius).decoration_range().unwrap();
+        assert!(range.is_abrupt() && !range.use_aabb, "{radius:?}");
+        assert_eq!(range.is_visible_at_all(0.0), last_shown.is_some(), "{radius:?}");
+        assert!(last_shown.is_none_or(|distance| range.is_visible_at_all(distance)), "{radius:?}");
+        assert!(range.is_culled(first_hidden), "{radius:?}");
+    }
+}
+
+#[test]
+fn each_view_measures_a_decoration_from_its_placement_and_not_its_mesh() {
+    use bevy::camera::visibility::{VisibilityRange, VisibleEntityRanges, check_visibility_ranges};
+    use bevy::ecs::system::RunSystemOnce;
+
+    let ordinary = drawn_as(RenderState::default());
+    let center = Vec3::new(1000.0, 0.0, 0.0);
+    let model = |section, places: &[f32]| ModelView {
+        sections: vec![section],
+        instances: places.iter().map(|&x| Transform::from_translation(center + Vec3::X * x).with_scale(Vec3::splat(2.0))).collect(),
+        zone: None,
+        casts: false,
+    };
+    let decorated = model(ordinary.for_decoration([255; 4], [100.0, 400.0]), &[0.0, 200.0, 800.0]);
+    let mut app = view_app();
+    app.init_resource::<VisibleEntityRanges>();
+    let views = [300.0, 500.0].map(|x| app.world_mut().spawn((Camera::default(), Transform::from_xyz(x, 0.0, 0.0))).id());
+    app.world_mut().write_message(SceneChange::Show(Box::new(placed_scene(vec![decorated, model(ordinary, &[0.0])], center))));
+    app.update();
+
+    let world = app.world_mut();
+    assert_eq!(world.query_filtered::<(), (With<Mesh3d>, Without<VisibilityRange>)>().iter(world).count(), 1);
+    let mut placed: Vec<(f32, Entity)> = world.query_filtered::<(Entity, &GlobalTransform), With<VisibilityRange>>().iter(world).map(|(entity, at)| (at.translation().x, entity)).collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for &(_, entity) in &placed {
+        world.entity_mut(entity).insert(Aabb::from_min_max(Vec3::new(224.0, -1.0, -1.0), Vec3::new(226.0, 1.0, 1.0)));
+    }
+    world.run_system_once(check_visibility_ranges).unwrap();
+    let ranges = world.resource::<VisibleEntityRanges>();
+    let seen: Vec<_> = placed.iter().map(|&(x, entity)| (x, views.map(|view| ranges.entity_is_in_range_of_view(entity, view)))).collect();
+    assert_eq!(seen, [(0.0, [true, false]), (200.0, [true, true]), (800.0, [false, true])]);
 }
 
 #[test]
@@ -1123,9 +1233,10 @@ fn a_screen_saved_self_lit_keeps_its_lighting_data_for_the_next_choice() {
     crate::modern::add_modern_flags(&mut app);
     app.update();
     let mut saved = drawn_as(RenderState { switch: Some(1), unlit: true, ..Default::default() });
-    let light = drawn_as(RenderState::default());
-    let bright = drawn_as(RenderState { unlit: true, ..Default::default() });
-    assert!(bright.fullbright && bright.no_scene_lights);
+    let light = drawn_as(RenderState { switch: Some(1), ..Default::default() });
+    let bright = saved.clone();
+    let fixed = drawn_as(RenderState { unlit: true, ..Default::default() });
+    assert!(fixed.fullbright && fixed.no_scene_lights);
     assert!(!saved.fullbright && !saved.no_scene_lights);
     assert_ne!(light.layers.params, bright.layers.params);
     saved.texture = Some(app.world_mut().resource_mut::<Assets<Image>>().add(Image::default()));

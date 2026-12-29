@@ -70,7 +70,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     );
-    if layers.lighting == LIGHT_UNLIT {
+    if (layers.flags & LIGHT_UNLIT) != 0u {
         pbr_input.material.flags |= STANDARD_MATERIAL_FLAGS_UNLIT_BIT;
     }
     let ranges = cluster_ranges(pbr_input);

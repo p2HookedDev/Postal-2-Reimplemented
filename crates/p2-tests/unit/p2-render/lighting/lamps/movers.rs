@@ -132,7 +132,7 @@ fn a_relit_copy_casts_through_the_same_image_until_its_material_is_gone() {
 fn a_switch_between_stages_and_a_flat_look_lists_again_only_for_another_cutoff() {
     let mut app = resting_app();
     let (flat, mut staged) = staged_cutout(&mut app, false);
-    staged.layers.switchable = true;
+    staged.layers.params.mark_switchable();
     spawn_prop(&mut app, &staged);
     check_next_frame(&mut app, Some((flat.id(), 0.25)), true);
     let plain = |alpha_mode| SectionView { alpha_mode, ..SectionView::textured(Handle::default(), None) };

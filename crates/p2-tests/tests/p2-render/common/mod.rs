@@ -1,18 +1,25 @@
 #![allow(dead_code, reason = "each test binary uses a part of this module")]
 
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use bevy::DefaultPlugins;
-use bevy::app::{App, PluginGroup};
-use bevy::asset::RenderAssetUsages;
+use bevy::app::{App, PluginGroup, PluginGroupBuilder};
+use bevy::asset::{Assets, RenderAssetUsages};
+use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
 use bevy::color::{Color, LinearRgba};
 use bevy::ecs::bundle::Bundle;
+use bevy::ecs::prelude::{On, ResMut, Resource, World};
+use bevy::image::Image;
 use bevy::light::{CascadeShadowConfig, DirectionalLight};
+use bevy::log::LogPlugin;
 use bevy::math::Vec3;
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use bevy::prelude::Transform;
+use bevy::render::error_handler::RenderErrorHandler;
+use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::window::{ExitCondition, WindowPlugin};
 use bevy::winit::WinitPlugin;
 use p2_collision::MeshSet;
@@ -46,15 +53,44 @@ pub(super) fn stuck_pipelines(app: &App) -> String {
 }
 
 pub(crate) fn headless_renderer(app: &mut App) {
-    app.add_plugins(
+    offscreen_renderer(app, |plugins| plugins.disable::<PipelinedRenderingPlugin>());
+}
+
+pub(crate) fn offscreen_renderer(app: &mut App, customize: impl FnOnce(PluginGroupBuilder) -> PluginGroupBuilder) {
+    static LOG: Once = Once::new();
+    LOG.call_once(|| {
+        app.add_plugins(LogPlugin::default());
+    });
+    app.add_plugins(customize(
         DefaultPlugins
             .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..Default::default() })
-            .disable::<WinitPlugin>()
-            .disable::<PipelinedRenderingPlugin>(),
-    );
+            .disable::<LogPlugin>()
+            .disable::<WinitPlugin>(),
+    ));
+    app.insert_resource(RenderErrorHandler(|error, _, _| panic!("{:?} render error: {}", error.ty, error.description)));
 }
 
 pub(crate) const ATLAS_FRAMES: u32 = 120;
+
+#[derive(Resource, Default)]
+pub(crate) struct CapturedFrame(Option<Vec<u8>>);
+
+impl CapturedFrame {
+    pub(crate) fn target(world: &mut World, side: u32) -> RenderTarget {
+        let mut image = Image::new_target_texture(side, side, TextureFormat::Rgba8UnormSrgb, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let target = world.resource_mut::<Assets<Image>>().add(image);
+        world.insert_resource(Self::default());
+        world.spawn(Readback::texture(target.clone())).observe(|mut event: On<ReadbackComplete>, mut frame: ResMut<Self>| {
+            frame.0 = Some(std::mem::take(&mut event.data));
+        });
+        RenderTarget::Image(target.into())
+    }
+
+    pub(crate) fn take(world: &mut World) -> Option<Vec<u8>> {
+        world.resource_mut::<Self>().0.take()
+    }
+}
 
 pub(crate) fn modern_sun(color: LinearRgba, toward: Vec3) -> impl Bundle {
     let up = if toward.normalize_or_zero().y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };

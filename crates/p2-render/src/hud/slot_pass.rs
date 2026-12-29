@@ -122,9 +122,6 @@ struct CarriedView {
 #[derive(Component)]
 struct CarriedViews(Vec<CarriedView>);
 
-#[derive(Component)]
-pub(crate) struct CarriedSlotView;
-
 struct OverlayItem {
     order: (usize, u8, FloatOrd),
     entity: (Entity, MainEntity),
@@ -263,7 +260,7 @@ fn extract_carried_views(
                 color_grading: grading.cloned().unwrap_or_default(),
                 invert_culling: camera.invert_culling,
             };
-            let view = commands.spawn((view, MipBias(bias.map_or(0.0, |bias| bias.0)), CarriedSlotView, TemporaryRenderEntity::default())).id();
+            let view = commands.spawn((view, MipBias(bias.map_or(0.0, |bias| bias.0)), TemporaryRenderEntity::default())).id();
             views.push(CarriedView { slot: slot.slot, view, group });
         }
     }

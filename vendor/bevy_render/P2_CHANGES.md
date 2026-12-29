@@ -49,6 +49,11 @@ dependency, an edit can also retry failed variants of that shader in other cache
 In `src/render_resource/pipeline_cache.rs` the render, compute and mesh paths use these jobs.
 One successful attempt records task dispatch delay, module wait, module work and time in device
 pipeline creation. The existing queue polls, retry states, driver cache and skip counts remain.
-When updating Bevy, reapply the changes above and renumber the older entries.
+
+Keep `wgpu/std` in both manifests. With default features disabled, wgpu 30 shares one error
+scope stack across native threads unless this feature is selected. Each worker opens and
+closes its validation scope inside the synchronous `load_module` call. Overlapping workers
+need separate stacks even when they share the same device. The renderer tests enable `wgpu/noop`
+only for the CPU regression. When updating Bevy, reapply these changes and renumber the older entries.
 
 [audited exceptions](../../docs/adr/0059-audited-unsafe-exceptions-and-mapped-packages.md).

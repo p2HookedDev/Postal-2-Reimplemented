@@ -86,7 +86,7 @@ impl MeshPool {
                 // The saved section identifies the pool. The switch may already show another pass.
                 let material = own.entry((section.material_key(), props.use_particle_color)).or_insert_with(|| {
                     let current = assets.animated.switched_section(section);
-                    let modifier = props.use_particle_color.then_some(SkinColor { color: [255; 4], two_sided: true, alpha_blend: true, ..Default::default() });
+                    let modifier = props.use_particle_color.then_some(SkinColor::DEFAULT_MODIFIER);
                     let section = current.as_ref().unwrap_or(section).under_skin(modifier);
                     let standard = section_standard(&section, SceneLights::Ignored);
                     let material = flat_material(&section, standard, &mut assets.standard_materials, &mut assets.blended);
