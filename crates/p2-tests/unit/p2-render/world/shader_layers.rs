@@ -61,6 +61,19 @@ fn an_unmasked_self_lit_choice_skips_even_a_full_set_of_lighting_stages() {
 }
 
 #[test]
+fn only_mesh_uvs_use_the_flat_reflection_divisor() {
+    let scroll = UvModifier::Panner { direction: [0.0, 1.0], rate: 0.25 };
+    let divide = UvModifier::Projected { count: p2_assets::TexCoordCount::Three };
+    let layers = |coords| {
+        let params = SpecularParams { coords, mode: p2_bevy_assets::library::SpecularMode::Add, world: false, constant: 1.0 };
+        Layers::new(None, 0.0, Some((Handle::default(), params)), vec![scroll, divide], false)
+    };
+    assert_eq!(layers(SpecularCoords::BaseUv).secondary_uv, [scroll, divide]);
+    assert_eq!(layers(SpecularCoords::EnvMap).secondary_uv, [scroll]);
+    assert!(layers(SpecularCoords::Cube).secondary_uv.is_empty());
+}
+
+#[test]
 fn a_staged_reflection_leaves_vertex_alpha_diffuse_tint_and_glow_alone() {
     use p2_bevy_assets::library::SpecularMode;
     let state = RenderState {

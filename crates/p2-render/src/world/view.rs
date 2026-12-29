@@ -60,7 +60,7 @@ use crate::world::blended::{BlendedMaterial, OpaqueDecals};
 use crate::world::sky_standard::{SkyStandard, SkyStandardMaterial};
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
 use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
-use crate::world::shader_layers::{Layers, ShaderLayers, Staged, uv_rows};
+use crate::world::shader_layers::{Layers, ShaderLayers, Staged};
 use crate::world::terrain_material::{TerrainLayer, TerrainLayerMaterial, TerrainLayers, TerrainMaterial};
 use p2_host::settings::Settings;
 use p2_render_cpu::{Plane, VisibleZones, ZonePortals};

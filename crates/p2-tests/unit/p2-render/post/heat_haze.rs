@@ -31,6 +31,36 @@ fn sources_behind_or_far_aside_are_left_out_and_the_nearest_come_first() {
 }
 
 #[test]
+fn heat_follows_the_active_camera_and_its_depth_in_the_same_frame() {
+    use bevy::camera::Camera3d;
+    use bevy::core_pipeline::prepass::DepthPrepass;
+    use bevy::render::view::Msaa;
+    use crate::world::frame_facts::GlowSource;
+    use p2_host::settings::{MODERN_FIRE_LIGHT, MODERN_GRAPHICS};
+
+    let mut app = App::new();
+    let fire = GlowSource { location: [0.0, -200.0, 0.0].into(), kind: Glow::Fire { life_left: 4.0 } };
+    app.insert_resource(FrameFacts { glows: vec![fire], ..Default::default() });
+    app.insert_resource(Settings::read(|key| match key {
+        MODERN_GRAPHICS => "True".into(),
+        MODERN_FIRE_LIGHT => "1".into(),
+        _ => String::new(),
+    }));
+    app.add_systems(PostUpdate, (follow_heat.after(tag_pass_views), tag_pass_views));
+    let mut camera = Camera::default();
+    camera.computed.clip_from_view = lens().clip_from_view;
+    let view = app.world_mut().spawn((SceneView::default(), camera, Camera3d::default(), Msaa::Off, DepthPrepass)).id();
+    for active in [true, false, true] {
+        app.world_mut().get_mut::<Camera>(view).unwrap().is_active = active;
+        app.update();
+        assert_eq!(app.world().get::<SceneHeat>(view).is_some(), active);
+    }
+    app.world_mut().entity_mut(view).remove::<DepthPrepass>();
+    app.update();
+    assert!(app.world().get::<SceneHeat>(view).is_none());
+}
+
+#[test]
 fn rust_structs_match_the_shader_structs() {
     use crate::gpu::shader_layouts::shader_layout;
     shader_layout!(SceneHeat as "Heat" in FILE, { look, places, kinds });

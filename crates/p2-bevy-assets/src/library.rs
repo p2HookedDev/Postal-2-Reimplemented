@@ -6,7 +6,7 @@ use bevy::image::Image;
 use p2_assets::combiner::{MaskInput, StageProgram};
 use p2_assets::{BaseTexture, Blending, CombineOps, MaterialWalk, Mip, RenderState, Texture, TextureAnimation, TextureFormat, UvModifier, material_segment, read_combiner, read_cubemap_faces, read_palette, read_texture, read_wet_params};
 use p2_render_cpu::FlipbookClock;
-use crate::{alpha_on_color_image, cube_image, TextureDecode, texture_image, texture_with_constant_alpha, texture_with_opacity};
+use crate::{alpha_on_color_image, TextureDecode, texture_image, texture_with_constant_alpha, texture_with_opacity};
 use p2_package::{Loader, Package, PackageId, ResolveError, Resolved};
 use p2_script::{LayoutCache, Objects, Source};
 use rustc_hash::FxHashMap;
@@ -110,7 +110,7 @@ impl LoadProgress {
 pub struct TextureSource {
     pub texture: Option<(PackageId, usize)>,
     pub opacity: Option<Opacity>,
-    pub diffuse_opacity: bool,
+    pub keep_base_alpha: bool,
     pub wet: Option<(PackageId, usize)>,
     pub combine: Option<CombineSource>,
     pub stages: Option<(PackageId, usize)>,
@@ -118,6 +118,12 @@ pub struct TextureSource {
     pub detail: Option<(PackageId, usize)>,
     pub specular: Option<SpecularSource>,
     pub switch: Option<(PackageId, usize)>,
+}
+
+impl TextureSource {
+    fn separate_reflection_mask(self) -> bool {
+        self.opacity.is_some() || self.keep_base_alpha || self.stages.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,9 +145,8 @@ pub enum GlowSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpecularSource {
-    pub image: (PackageId, usize),
+    pub picture: StagePicture,
     pub combine: Option<CombineSource>,
-    pub cube: bool,
     pub env_map: Option<u8>,
     pub mask: SpecularMask,
     /// Multiplies the colour of a cube. 255 leaves a channel as it is.
@@ -176,6 +181,12 @@ struct Walk {
     cube: Option<(PackageId, usize)>,
     switch: Option<(PackageId, usize)>,
     stop: Option<(PackageId, usize, p2_assets::StopKind)>,
+}
+
+impl Walk {
+    fn stage_picture(&self) -> Option<StagePicture> {
+        Some(StagePicture { texture: self.cube.or(self.texture)?, cube: self.cube.is_some(), wet: self.wet })
+    }
 }
 
 pub struct SectionTexture {
@@ -348,13 +359,13 @@ pub fn specular_params(source: TextureSource) -> Option<SpecularParams> {
     let specular = source.specular?;
     let (mode, constant) = match specular.mask {
         SpecularMask::None => (SpecularMode::Add, 1.0),
-        SpecularMask::BaseAlpha | SpecularMask::Texture(_) if source.opacity.is_some() => (SpecularMode::GlowAlpha, 1.0),
-        SpecularMask::Texture(_) if source.diffuse_opacity => (SpecularMode::GlowAlpha, 1.0),
+        SpecularMask::BaseAlpha if source.opacity.is_some() => (SpecularMode::GlowAlpha, 1.0),
+        SpecularMask::Texture(_) if source.separate_reflection_mask() => (SpecularMode::GlowAlpha, 1.0),
         SpecularMask::BaseAlpha | SpecularMask::Texture(_) => (SpecularMode::BaseAlpha, 1.0),
         SpecularMask::Constant(alpha) => (SpecularMode::Constant, f32::from(alpha) / 255.0),
     };
     // Without a `TexEnvMap` a cube is a camera-space env map and a 2D texture reads the UVs (unverified).
-    let coords = match (specular.cube, specular.env_map) {
+    let coords = match (specular.picture.cube, specular.env_map) {
         (true, _) => SpecularCoords::Cube,
         (false, Some(_)) => SpecularCoords::EnvMap,
         (false, None) => SpecularCoords::BaseUv,

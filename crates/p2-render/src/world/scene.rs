@@ -19,7 +19,7 @@ use p2_math::Bounds;
 
 use crate::lighting::actor_light::{ActorLit, LightEnvironment};
 use crate::world::components::FollowBone;
-use crate::world::shader_layers::{Layers, OwnLook, SkinColor, StageCoords, StageImages, StageRole, Staged, fixed_sides, tinted};
+use crate::world::shader_layers::{Layers, OwnLook, PassState, SkinColor, StageCoords, StageImages, StageRole, Staged, blends_solid, fixed_sides, tinted};
 use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
 use p2_handoff::ObjectId;
@@ -177,10 +177,7 @@ fn blend_cutoff(state: &RenderState, mode: AlphaMode) -> f32 {
 }
 
 pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
-    let blending = match state.blending.unwrap_or(Blending::Opaque) {
-        Blending::Opaque | Blending::Masked if state.color_blend => Blending::Alpha,
-        blending => blending,
-    };
+    let blending = if blends_solid(state) { Blending::Alpha } else { state.blending.unwrap_or(Blending::Opaque) };
     match blending {
         Blending::Opaque => AlphaMode::Opaque,
         Blending::Masked => AlphaMode::Mask(cutoff(state.alpha_ref.unwrap_or(127))),
@@ -227,24 +224,22 @@ impl SectionView {
 
     pub(crate) fn layered(mesh: Handle<Mesh>, found: Option<MaterialImages>, mut layers: Layers) -> Self {
         let mut state = found.as_ref().map(|found| found.state.clone()).unwrap_or_default();
-        let blend = |state: &RenderState| {
-            let mode = alpha_mode(state);
-            (mode, blend_cutoff(state, mode))
-        };
         layers.skin_color = found.as_ref().and_then(|images| images.skin);
         layers.params = with_class(layers.params, state.class);
-        let (alpha_mode, cutoff) = blend(&state);
-        layers.params.blend_cutoff = cutoff;
+        let mode = alpha_mode(&state);
+        layers.params.blend_cutoff = blend_cutoff(&state, mode);
         let color = if layers.diffuse_stages().is_some() { state.combiner_color } else { state.color };
         let fullbright = found.as_ref().is_some_and(MaterialImages::fixed_unlit);
         state.color_blend = true;
-        layers.own = OwnLook { color, color_modifier: state.color_modifier, fixed_sides: fixed_sides(&state), blended: blend(&state) };
+        let faded = alpha_mode(&state);
+        let blended = (faded, blend_cutoff(&state, faded), PassState::of(&state).depth_write);
+        layers.own = OwnLook { color, color_modifier: state.color_modifier, fixed_sides: fixed_sides(&state), blended };
         Self {
             mesh,
             glow: found.as_ref().and_then(|found| found.glow.clone()),
             layers: if layers.pass.blend == Some(FrameBufferBlending::Darken) { layers.darkening() } else { layers },
             texture: found.map(|found| found.image),
-            alpha_mode,
+            alpha_mode: mode,
             no_scene_lights: fullbright,
             fullbright,
             lightmap: None,
@@ -280,7 +275,7 @@ impl SectionView {
         section.layers.skin_color = Some(skin);
         section.two_sided = fixed_sides.unwrap_or(skin.two_sided);
         if skin.alpha_blend {
-            (section.alpha_mode, section.layers.params.blend_cutoff) = blended;
+            (section.alpha_mode, section.layers.params.blend_cutoff, section.layers.pass.depth_write) = blended;
         }
         if skin.actor.is_none() && !color_modifier && skin.color != [255; 4] {
             section.tint = linear_tint(Some(tinted(skin.color, color)));

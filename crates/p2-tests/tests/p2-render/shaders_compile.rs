@@ -67,9 +67,13 @@ const ENTRIES: &[(&str, &[&str])] = &[
     ("blended", &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]),
     ("lightmapped", &["PREMULTIPLY_ALPHA", "BLEND_MULTIPLY"]),
     ("lightmapped", &["P2_SEE_THROUGH"]),
+    ("lightmapped", &["BLEND_ALPHA", "P2_SEE_THROUGH", "P2_BLEND_WRITES_DEPTH", "LIGHTMAP"]),
     ("lightmapped", &["CACHED_LAMPS"]),
     ("lightmapped", &["LIGHTMAP", "VERTEX_COLORS", "CACHED_LAMPS"]),
     ("mesh_light", &["P2_SEE_THROUGH"]),
+    ("mesh_light", &["BLEND_ALPHA", "P2_SEE_THROUGH", "P2_BLEND_WRITES_DEPTH", "SKY_VIEW"]),
+    ("mesh_light", &["P2_SEE_THROUGH", "SCREEN_PROBED", "CACHED_LAMPS"]),
+    ("lightmapped", &["LIGHTMAP", "P2_SEE_THROUGH", "SCREEN_PROBED"]),
     ("lightmapped", &["P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
     ("mesh_light", &["P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
     ("mesh_light", &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "P2_SEE_THROUGH", "GLASS_MIRROR", "VIEW_TRANSMISSION_TEXTURE"]),
@@ -213,6 +217,143 @@ fn checks_alpha_before_lighting(module: &naga::Module) -> bool {
         let naga::Statement::Call { function, .. } = statement else { return None };
         module.functions[*function].name.as_deref().filter(|name| expected.contains(name))
     }).eq(expected)
+}
+
+#[test]
+fn rejected_alpha_discards_but_clear_colour_can_still_write_depth() {
+    use naga::Statement;
+    use wesl::{Mangler, mangler::EscapeMangler};
+
+    let Some(sources) = Sources::find() else { return };
+    let clear = EscapeMangler.mangle(&ours("layer_bindings"), "clear_texel");
+    let cutoff = EscapeMangler.mangle(&ours("layer_bindings"), "test_blend_alpha");
+    for entry in ["lightmapped", "mesh_light"] {
+        for write in [false, true] {
+            let mut defs = vec!["BLEND_ALPHA", "P2_SEE_THROUGH"];
+            if write {
+                defs.push("P2_BLEND_WRITES_DEPTH");
+            }
+            let wgsl = wesl::compile(&ours(entry), &options(&[], &defs), &sources).unwrap().to_string();
+            let module = naga::front::wgsl::parse_str(&wgsl).unwrap();
+            let fragment = &module.entry_points.iter().find(|e| e.stage == naga::ShaderStage::Fragment).unwrap().function;
+            let mut body = fragment.body.iter();
+            let called = |f: naga::Handle<naga::Function>| module.functions[f].name.as_deref();
+            assert!(body.any(|s| matches!(s, Statement::Call { function, .. } if called(*function) == Some(&cutoff))));
+            let zero = body.find_map(|s| match s {
+                Statement::Call { function, result, .. } if called(*function) == Some(&clear) => *result,
+                _ => None,
+            }).unwrap();
+            let branch = body.find_map(|s| match s {
+                Statement::If { condition, accept, .. } if *condition == zero => Some(accept),
+                _ => None,
+            }).unwrap();
+            assert_eq!(branch.iter().any(|s| matches!(s, Statement::Kill)), !write, "{entry} {defs:?}");
+            assert_eq!(branch.iter().any(|s| matches!(s, Statement::Return { value: Some(_) })), write, "{entry} {defs:?}");
+        }
+    }
+}
+
+#[test]
+fn foreground_materials_use_their_depth_probe_for_screen_shading() {
+    use naga::{Expression, Statement};
+    use wesl::{Mangler, mangler::EscapeMangler};
+
+    let Some(sources) = Sources::find() else { return };
+    let features = ["BINDLESS", "DEPTH_PREPASS", "NORMAL_PREPASS"];
+    let reads = ours("screen_reads");
+    let surface = ours("surface");
+    let name = |module, item| EscapeMangler.mangle(module, item);
+    for (entry, defs, callers) in [
+        ("mesh_light", &["P2_SEE_THROUGH", "SCREEN_SUN", "SCREEN_PROBED"][..], &["modern_seen"][..]),
+        ("lightmapped", &["LIGHTMAP", "PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"], &["modern_seen"]),
+        ("actor_light", &["ACTOR_SHADING", "OVERLAY_ACTOR"], &["modern_seen", "material_screen_ao"]),
+    ] {
+        let wgsl = wesl::compile(&ours(entry), &options(&features, defs), &sources).unwrap().to_string();
+        let module = naga::front::wgsl::parse_str(&wgsl).unwrap();
+        let find = |name: String| module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(&name)).unwrap().0;
+        let probe = find(name(&reads, "on_screen_surface"));
+        let ao = find(name(&reads, "screen_ao"));
+        let loads = module.functions[probe].expressions.iter().filter(|(_, expr)| matches!(expr, Expression::ImageLoad { .. })).count();
+        assert_eq!(loads, 1, "{entry} must check the depth at this pixel");
+        for caller in callers {
+            let f = &module.functions[find(name(&surface, caller))];
+            let checks = f.body.iter().filter_map(|s| match s {
+                Statement::Call { function, result, .. } if *function == probe => *result,
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(checks.len(), 1, "{entry} {caller}");
+            assert!(f.body.iter().any(|s| matches!(s,
+                Statement::Call { function, arguments, .. } if *function == ao && arguments.contains(&checks[0])
+            )), "{entry} {caller} must pass the depth match to the AO read");
+        }
+    }
+}
+
+#[test]
+fn staged_cutouts_sample_the_combiner_in_the_depth_and_normal_passes() {
+    use naga::valid::{Capabilities, GlobalUse, ValidationFlags, Validator};
+
+    let Some(sources) = Sources::find() else { return };
+    let variants: &[&[&str]] = &[
+        &[],
+        &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS"],
+        &["PREPASS_FRAGMENT", "NORMAL_PREPASS", "NORMAL_PREPASS_OR_DEFERRED_PREPASS", "ACTOR_SHADING"],
+        &["PREPASS_FRAGMENT", "MOTION_VECTOR_PREPASS", "ACTOR_SHADING"],
+        &["PREPASS_FRAGMENT", "UNCLIPPED_DEPTH_ORTHO_EMULATION", "VISIBILITY_RANGE_DITHER"],
+    ];
+    for defs in variants {
+        for bindless in [false, true] {
+            let mut features = vec!["PREPASS_PIPELINE", "MAY_DISCARD", "COMBINER_STAGES"];
+            let mut flags = ValidationFlags::all();
+            if bindless {
+                features.push("BINDLESS");
+                flags.remove(ValidationFlags::BINDINGS);
+            }
+            let mut config = options(&features, defs);
+            if defs.is_empty() {
+                config.features.flags.remove("VERTEX_COLORS");
+                config.features.flags.remove("VERTEX_UVS_B");
+            }
+            let wgsl = wesl::compile(&ours("reflections_prepass"), &config, &sources)
+                .unwrap_or_else(|e| panic!("{defs:?} {features:?}: {}", e.diagnostic().render_plain())).to_string();
+            let module = naga::front::wgsl::parse_str(&wgsl).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&wgsl)));
+            let info = Validator::new(flags, Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&wgsl)));
+            let entry = info.get_entry_point(0);
+            assert!(entry.may_kill, "the pass must be able to discard transparent texels");
+            let stage_binding = if bindless { 108 } else { 111 };
+            assert!(module.global_variables.iter().any(|(handle, var)| {
+                var.binding.as_ref().is_some_and(|b| b.group == 3 && b.binding == stage_binding) && entry[handle].contains(GlobalUse::READ)
+            }), "{defs:?} {features:?} must sample staged alpha");
+        }
+    }
+}
+
+#[test]
+fn reflections_check_visible_depth_in_both_stages_and_march_to_the_visible_surface() {
+    use naga::valid::{Capabilities, GlobalUse, ValidationFlags, Validator};
+
+    let Some(sources) = Sources::find() else { return };
+    let shader = ours("reflections");
+    let wgsl = wesl::compile(&shader, &options(&[], &[]), &sources).unwrap().to_string();
+    let module = naga::front::wgsl::parse_str(&wgsl).unwrap();
+    let info = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module).unwrap();
+    let texture = |binding| {
+        let (handle, var) = module.global_variables.iter().find(|(_, var)| var.binding.as_ref().is_some_and(|b| b.binding == binding)).unwrap();
+        assert!(matches!(module.types[var.ty].inner, naga::TypeInner::Image { class: naga::ImageClass::Depth { multi: false }, .. }));
+        handle
+    };
+    let prepass = texture(2);
+    let visible = texture(5);
+    assert_eq!(module.entry_points.len(), 2);
+    for (index, entry) in module.entry_points.iter().enumerate() {
+        let uses = info.get_entry_point(index);
+        assert!(uses[prepass].contains(GlobalUse::READ) && uses[visible].contains(GlobalUse::READ), "{}", entry.name);
+    }
+    let function = |name| module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).unwrap().0;
+    let spot = &info[function("spot_at")];
+    assert!(spot[prepass].contains(GlobalUse::READ) && spot[visible].contains(GlobalUse::READ));
+    let march = &info[function("march")];
+    assert!(march[visible].contains(GlobalUse::READ) && !march[prepass].contains(GlobalUse::READ));
 }
 
 #[test]

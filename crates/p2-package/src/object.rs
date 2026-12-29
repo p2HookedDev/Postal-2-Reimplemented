@@ -41,20 +41,63 @@ impl TagKind {
         Self::ALL.into_iter().find(|&kind| kind as u8 == byte)
     }
 
-    pub fn info(self, size_code: u8) -> u8 {
-        self as u8 | size_code << INFO_SIZE_SHIFT
+    pub fn info(self, size: TagSize) -> u8 {
+        self as u8 | (size as u8) << INFO_SIZE_SHIFT
     }
 
-    pub fn bool_info(size_code: u8, value: bool) -> u8 {
-        Self::Bool.info(size_code) | if value { INFO_FLAG } else { 0 }
+    pub fn bool_info(size: TagSize, value: bool) -> u8 {
+        Self::Bool.info(size) | if value { INFO_FLAG } else { 0 }
     }
 }
 
-/// Size codes 0-4 of a tag; codes 5, 6 and 7 mean the size follows the info byte as a u8, u16 or u32.
-pub const TAG_FIXED_SIZES: [usize; 5] = [1, 2, 4, 12, 16];
-pub const TAG_SIZE_IN_U8: u8 = 5;
-pub const TAG_SIZE_IN_U16: u8 = 6;
-pub const TAG_SIZE_IN_U32: u8 = 7;
+/// A fixed byte count, or the type of the count that follows the info byte and any struct name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TagSize {
+    One = 0,
+    Two = 1,
+    Four = 2,
+    Twelve = 3,
+    Sixteen = 4,
+    InU8 = 5,
+    InU16 = 6,
+    InU32 = 7,
+}
+
+impl TagSize {
+    const ALL: [Self; 8] = [Self::One, Self::Two, Self::Four, Self::Twelve, Self::Sixteen, Self::InU8, Self::InU16, Self::InU32];
+
+    fn from_info(info: u8) -> Self {
+        Self::ALL[usize::from(info >> INFO_SIZE_SHIFT & INFO_SIZE)]
+    }
+
+    pub fn shortest(bytes: usize) -> Self {
+        match bytes {
+            1 => Self::One,
+            2 => Self::Two,
+            4 => Self::Four,
+            12 => Self::Twelve,
+            16 => Self::Sixteen,
+            0..=0xff => Self::InU8,
+            0x100..=0xffff => Self::InU16,
+            _ => Self::InU32,
+        }
+    }
+
+    fn read(self, r: &mut Reader) -> Result<usize, Error> {
+        Ok(match self {
+            Self::One => 1,
+            Self::Two => 2,
+            Self::Four => 4,
+            Self::Twelve => 12,
+            Self::Sixteen => 16,
+            Self::InU8 => usize::from(r.u8()?),
+            Self::InU16 => usize::from(r.u16()?),
+            Self::InU32 => r.u32()? as usize,
+        })
+    }
+}
+
 const INFO_KIND: u8 = 0x0f;
 const INFO_SIZE_SHIFT: u8 = 4;
 const INFO_SIZE: u8 = 0x07;
@@ -170,14 +213,7 @@ impl Package {
         let kind = TagKind::from_byte(info & INFO_KIND);
         let is_bool = kind == Some(TagKind::Bool);
         let struct_name = if kind == Some(TagKind::Struct) { Some(self.read_name(r)?) } else { None };
-        let size = match (info >> INFO_SIZE_SHIFT) & INFO_SIZE {
-            TAG_SIZE_IN_U8 => usize::from(r.u8()?),
-            TAG_SIZE_IN_U16 => usize::from(r.u16()?),
-            code => match TAG_FIXED_SIZES.get(usize::from(code)) {
-                Some(&size) => size,
-                None => r.u32()? as usize,
-            },
-        };
+        let size = TagSize::from_info(info).read(r)?;
         let flag = info & INFO_FLAG != 0;
         let array_index = if flag && !is_bool { read_array_index(r)? } else { 0 };
         let bool_value = is_bool && flag;

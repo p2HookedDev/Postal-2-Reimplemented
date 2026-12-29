@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use p2_package::{NAME_CLASS, NAME_CORE, NAME_NONE, NAME_PACKAGE, PACKAGE_TAG, TAG_FIXED_SIZES, TAG_SIZE_IN_U8, TAG_SIZE_IN_U16, TAG_SIZE_IN_U32, TagKind};
+use p2_package::{NAME_CLASS, NAME_CORE, NAME_NONE, NAME_PACKAGE, PACKAGE_TAG, TagKind, TagSize};
 use p2_package::flags::RF_PUBLIC;
 use p2_script::property_class_name;
 use p2_script::token::Token;
@@ -327,34 +327,34 @@ impl PackageBuilder {
             DefaultValue::Str(value) => {
                 let mut bytes = Vec::new();
                 fstring(&mut bytes, &value);
-                tag.push(TagKind::Str.info(TAG_SIZE_IN_U32));
+                tag.push(TagKind::Str.info(TagSize::InU32));
                 tag.extend((bytes.len() as u32).to_le_bytes());
                 tag.extend(bytes);
             }
             DefaultValue::Int(value) => {
-                tag.push(TagKind::Int.info(size_code(4)));
+                tag.push(TagKind::Int.info(TagSize::Four));
                 tag.extend(value.to_le_bytes());
             }
             DefaultValue::Float(value) => {
-                tag.push(TagKind::Float.info(size_code(4)));
+                tag.push(TagKind::Float.info(TagSize::Four));
                 tag.extend(value.to_le_bytes());
             }
-            DefaultValue::Byte(value) => tag.extend([TagKind::Byte.info(size_code(1)), value]),
-            DefaultValue::Bool(value) => tag.extend([TagKind::bool_info(TAG_SIZE_IN_U8, value), 0]),
+            DefaultValue::Byte(value) => tag.extend([TagKind::Byte.info(TagSize::One), value]),
+            DefaultValue::Bool(value) => tag.extend([TagKind::bool_info(TagSize::InU8, value), 0]),
             DefaultValue::Name(value) => sized_tag(&mut tag, TagKind::Name, 0, value as i32),
             DefaultValue::Object(value) => sized_tag(&mut tag, TagKind::Object, 0, value),
             DefaultValue::Vector(values) => {
-                tag.push(TagKind::Struct.info(size_code(12)));
+                tag.push(TagKind::Struct.info(TagSize::Twelve));
                 compact(&mut tag, self.name("Vector") as i32);
                 tag.extend(values.into_iter().flat_map(f32::to_le_bytes));
             }
             DefaultValue::Rotator(values) => {
-                tag.push(TagKind::Struct.info(size_code(12)));
+                tag.push(TagKind::Struct.info(TagSize::Twelve));
                 compact(&mut tag, self.name("Rotator") as i32);
                 tag.extend(values.into_iter().flat_map(i32::to_le_bytes));
             }
             DefaultValue::Color([r, g, b, a]) => {
-                tag.push(TagKind::Struct.info(size_code(4)));
+                tag.push(TagKind::Struct.info(TagSize::Four));
                 compact(&mut tag, self.name("Color") as i32);
                 tag.extend([b, g, r, a]);
             }
@@ -366,13 +366,14 @@ impl PackageBuilder {
                     bytes.extend(self.tag(value));
                 }
                 compact(&mut bytes, NONE);
-                let (code, width) = match (size_code(bytes.len()), bytes.len()) {
-                    (TAG_SIZE_IN_U8, 0..=0xff) => (TAG_SIZE_IN_U8, 1),
-                    (TAG_SIZE_IN_U8, 0x100..=0xffff) => (TAG_SIZE_IN_U16, 2),
-                    (TAG_SIZE_IN_U8, _) => (TAG_SIZE_IN_U32, 4),
-                    (fixed, _) => (fixed, 0),
+                let size = TagSize::shortest(bytes.len());
+                let width = match size {
+                    TagSize::InU8 => 1,
+                    TagSize::InU16 => 2,
+                    TagSize::InU32 => 4,
+                    _ => 0,
                 };
-                tag.push(TagKind::Struct.info(code));
+                tag.push(TagKind::Struct.info(size));
                 compact(&mut tag, name as i32);
                 tag.extend_from_slice(&(bytes.len() as u32).to_le_bytes()[..width]);
                 tag.extend(bytes);
@@ -641,15 +642,11 @@ fn sized_tag(out: &mut Vec<u8>, kind: TagKind, index: u8, value: i32) {
     let mut bytes = Vec::new();
     compact(&mut bytes, value);
     let flag = if index == 0 { 0 } else { TAG_HAS_INDEX };
-    out.extend([kind.info(TAG_SIZE_IN_U8) | flag, bytes.len() as u8]);
+    out.extend([kind.info(TagSize::InU8) | flag, bytes.len() as u8]);
     if index != 0 {
         out.push(index);
     }
     out.append(&mut bytes);
-}
-
-fn size_code(size: usize) -> u8 {
-    TAG_FIXED_SIZES.iter().position(|&fixed| fixed == size).map_or(TAG_SIZE_IN_U8, |code| code as u8)
 }
 
 fn fstring(out: &mut Vec<u8>, text: &str) {

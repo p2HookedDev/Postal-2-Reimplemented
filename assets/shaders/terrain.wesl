@@ -212,7 +212,8 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let position_dx = dpdx(position);
     let position_dy = dpdy(position);
     let alpha_uv = vertex_output.uv_b;
-    let mip_scale = exp2(view.mip_bias);
+    // A texture has at most 32 levels, so the scale stays finite for extreme settings.
+    let mip_scale = exp2(clamp(view.mip_bias, -32.0, 32.0));
     let alpha_dx = dpdx(alpha_uv) * mip_scale;
     let alpha_dy = dpdy(alpha_uv) * mip_scale;
 

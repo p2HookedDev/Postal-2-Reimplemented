@@ -24,10 +24,13 @@ impl Game {
         }
         let visits = self.switches.visits;
         let (id, export) = drawn;
-        let program = if self.material_class(drawn) == Some(MaterialClass::Shader) {
-            self.masked_program(id, export)
-        } else {
-            self.combiner_node(id, export, 0, &RenderState::default()).and_then(|node| stage_program(&node).ok())
+        let program = match self.material_class(drawn) {
+            Some(MaterialClass::Shader) => self.masked_program(id, export),
+            Some(MaterialClass::Cubemap) => {
+                let picture = StagePicture { texture: drawn, cube: true, wet: None };
+                Some(StageProgram::bitmap(StageInput { picture, uv: Vec::new(), uv_stream: None, env_map: None }))
+            }
+            _ => self.combiner_node(id, export, 0, &RenderState::default()).and_then(|node| stage_program(&node).ok()),
         };
         if self.switches.visits == visits {
             Arc::make_mut(&mut self.stage_programs).insert(drawn, program.clone());
@@ -55,8 +58,8 @@ impl Game {
             Input::VertexColor
         } else {
             let mask = self.plain_input(id, layer.material)?;
-            let still = diffuse.picture.wet.is_none() && mask.picture.wet.is_none();
-            if still && (&diffuse.uv, diffuse.uv_stream) == (&mask.uv, mask.uv_stream) {
+            let same_uv = (&diffuse.uv, diffuse.uv_stream) == (&mask.uv, mask.uv_stream);
+            if same_uv && diffuse.picture.wet.is_none() && mask.picture.wet.is_none() && self.can_share_alpha(diffuse.picture.texture, mask.picture.texture) {
                 return None;
             }
             Input::Bitmap(mask)
@@ -161,19 +164,13 @@ impl Game {
                 StopKind::Shader | StopKind::Switch => Input::Unsupported,
             };
         }
-        let (texture, cube) = match (walk.cube, walk.texture) {
-            (Some(cube), _) => (cube, true),
-            (None, Some(texture)) => (texture, false),
-            (None, None) => return Input::Unsupported,
-        };
-        let picture = StagePicture { texture, cube, wet: walk.wet };
+        let Some(picture) = walk.stage_picture() else { return Input::Unsupported };
         Input::Bitmap(StageInput { picture, uv: state.uv, uv_stream: state.uv_stream, env_map: state.env_map })
     }
 
     pub fn stage_image(&mut self, picture: StagePicture) -> Option<Picture> {
         if picture.cube {
-            let cube = SpecularSource { image: picture.texture, combine: None, cube: true, env_map: None, mask: SpecularMask::None, tint: None, stages: None };
-            return self.specular_image(cube);
+            return self.cube_picture(picture.texture, None, TextureDecode::Keep).map(Picture::still);
         }
         picture.wet.and_then(|wet| self.wet_picture(wet, picture.texture)).or_else(|| self.bitmap_picture(picture.texture, TextureDecode::Keep))
     }

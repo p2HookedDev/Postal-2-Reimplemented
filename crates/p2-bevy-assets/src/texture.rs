@@ -31,29 +31,10 @@ pub(crate) fn movie_poster(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Op
     Some(image_2d([width, height, 1], GpuFormat::Rgba8UnormSrgb, (texels.into_flattened(), 1), texture_sampler(texture, 1)))
 }
 
-pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: TextureDecode) -> Option<Image> {
-    let compressed = decode == TextureDecode::Keep && BLOCK_COMPRESSION.load(Ordering::Relaxed);
-    let base = texture.mips.first()?;
-    let (format, block) = match texture.format {
-        TextureFormat::Dxt1 if compressed => (GpuFormat::Bc1RgbaUnormSrgb, 4),
-        TextureFormat::Dxt3 if compressed => (GpuFormat::Bc2RgbaUnormSrgb, 4),
-        TextureFormat::Dxt5 if compressed => (GpuFormat::Bc3RgbaUnormSrgb, 4),
-        TextureFormat::Dxt1 | TextureFormat::Dxt3 | TextureFormat::Dxt5 => (GpuFormat::Rgba8UnormSrgb, 4),
-        TextureFormat::Rgba8 => (GpuFormat::Bgra8UnormSrgb, 1),
-        _ => (GpuFormat::Rgba8UnormSrgb, 1),
-    };
-    if base.width == 0 || base.height == 0 || base.width % block != 0 || base.height % block != 0 {
-        return None;
-    }
-
-    let passthrough = match texture.format {
-        TextureFormat::Rgba8 => true,
-        TextureFormat::Dxt1 | TextureFormat::Dxt3 | TextureFormat::Dxt5 => compressed,
-        _ => false,
-    };
-    let max_levels = base.width.max(base.height).ilog2() + 1;
-    let mips = texture.mips.iter().take(max_levels as usize).enumerate().map_while(|(level, mip)| {
-        let expected = ((base.width >> level).max(1), (base.height >> level).max(1));
+pub(crate) fn valid_mips(texture: &Texture, [width, height]: [u32; 2]) -> impl Iterator<Item = (&[u8], usize)> + Clone {
+    let count = width.max(height).checked_ilog2().map_or(0, |exponent| exponent + 1);
+    texture.mips.iter().take(count as usize).enumerate().map_while(move |(level, mip)| {
+        let expected = ((width >> level).max(1), (height >> level).max(1));
         if mip.data.is_empty() || (mip.width, mip.height) != expected {
             return None;
         }
@@ -62,10 +43,40 @@ pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: Tex
         if bytes == 0 {
             return None;
         }
-        let source = mip.data.get(..bytes)?;
-        Some((source, if passthrough { bytes } else { decoded }))
-    });
-    let capacity = mips.clone().try_fold(0usize, |total, (_, bytes)| total.checked_add(bytes))?;
+        Some((mip.data.get(..bytes)?, decoded))
+    })
+}
+
+impl TextureDecode {
+    pub(crate) fn block_format(self, format: TextureFormat) -> Option<GpuFormat> {
+        if self != Self::Keep || !BLOCK_COMPRESSION.load(Ordering::Relaxed) {
+            return None;
+        }
+        match format {
+            TextureFormat::Dxt1 => Some(GpuFormat::Bc1RgbaUnormSrgb),
+            TextureFormat::Dxt3 => Some(GpuFormat::Bc2RgbaUnormSrgb),
+            TextureFormat::Dxt5 => Some(GpuFormat::Bc3RgbaUnormSrgb),
+            _ => None,
+        }
+    }
+}
+
+pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: TextureDecode) -> Option<Image> {
+    let compressed = decode.block_format(texture.format);
+    let base = texture.mips.first()?;
+    let (format, block) = match texture.format {
+        // Explicit RGBA decoding crops the padded block to the requested dimensions.
+        TextureFormat::Dxt1 | TextureFormat::Dxt3 | TextureFormat::Dxt5 if decode == TextureDecode::Keep => (compressed.unwrap_or(GpuFormat::Rgba8UnormSrgb), 4),
+        TextureFormat::Rgba8 => (GpuFormat::Bgra8UnormSrgb, 1),
+        _ => (GpuFormat::Rgba8UnormSrgb, 1),
+    };
+    if base.width == 0 || base.height == 0 || base.width % block != 0 || base.height % block != 0 {
+        return None;
+    }
+
+    let passthrough = compressed.is_some() || texture.format == TextureFormat::Rgba8;
+    let mips = valid_mips(texture, [base.width, base.height]);
+    let capacity = mips.clone().try_fold(0usize, |total, (source, decoded)| total.checked_add(if passthrough { source.len() } else { decoded }))?;
     let mut data = Vec::with_capacity(capacity);
     let mut levels = 0;
     for (level, (source, _)) in mips.enumerate() {
@@ -93,16 +104,48 @@ pub(crate) fn image_2d([width, height, layers]: [u32; 3], format: GpuFormat, (da
     image
 }
 
+pub(crate) fn saved_mip_count(texture: &Texture) -> usize {
+    texture.mips.first().map_or(0, |base| valid_mips(texture, [base.width, base.height]).count())
+}
+
+// A saved lower level may have different coverage and colours from an average of the level above it.
+fn edit_channels(
+    texture: &Texture,
+    palette: Option<&[[u8; 4]]>,
+    edit: impl Fn(usize, [usize; 2], &mut [[u8; 4]]) -> Option<()>,
+) -> Option<Image> {
+    let base = texture.mips.first()?;
+    let mut mips = valid_mips(texture, [base.width, base.height]);
+    let levels = mips.clone().count();
+    if levels == 0 {
+        return None;
+    }
+    let capacity = if levels > 1 { mips.try_fold(0usize, |total, (_, bytes)| total.checked_add(bytes))? } else { 0 };
+    let mut data = Vec::with_capacity(capacity);
+    for level in 0..levels {
+        let (width, height, mut texels) = p2_assets::mip_rgba(texture, level, palette)?;
+        edit(level, [width as usize, height as usize], &mut texels)?;
+        if levels == 1 {
+            return Some(rgba_mips(width, height, texels, Some(texture)));
+        }
+        data.extend_from_slice(texels.as_flattened());
+    }
+    let levels = levels as u32;
+    Some(image_2d([base.width, base.height, 1], GpuFormat::Rgba8UnormSrgb, (data, levels), texture_sampler(texture, levels)))
+}
+
 pub fn texture_with_opacity(
     texture: &Texture,
     palette: Option<&[[u8; 4]]>,
     opacity: &Texture,
     opacity_palette: Option<&[[u8; 4]]>,
 ) -> Option<Image> {
-    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
-    let (mask_width, mask_height, mask) = p2_assets::mip_rgba(opacity, 0, opacity_palette)?;
-    replace_alpha(&mut texels, [width as usize, height as usize], (mask_width, mask_height, &mask));
-    Some(rgba_mips(width, height, texels, Some(texture)))
+    let last = saved_mip_count(opacity).checked_sub(1)?;
+    edit_channels(texture, palette, |level, over, texels| {
+        let (w, h, mask) = p2_assets::mip_rgba(opacity, level.min(last), opacity_palette)?;
+        replace_alpha(texels, over, (w, h, &mask));
+        Some(())
+    })
 }
 
 pub(crate) fn replace_alpha(texels: &mut [[u8; 4]], over: [usize; 2], opacity: (u32, u32, &[[u8; 4]])) {
@@ -155,19 +198,21 @@ pub(crate) fn stage_texels<T: AsRef<[[u8; 4]]>>(program: &StageProgram<(u32, u32
 }
 
 pub fn texture_with_constant_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>, alpha: u8) -> Option<Image> {
-    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
-    for texel in &mut texels {
-        texel[3] = alpha;
-    }
-    Some(rgba_mips(width, height, texels, Some(texture)))
+    edit_channels(texture, palette, |_, _, texels| {
+        for texel in texels {
+            texel[3] = alpha;
+        }
+        Some(())
+    })
 }
 
 pub fn alpha_on_color_image(texture: &Texture, palette: Option<&[[u8; 4]]>, rgb: [u8; 3]) -> Option<Image> {
-    let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
-    for texel in &mut texels {
-        texel[..3].copy_from_slice(&rgb);
-    }
-    Some(rgba_mips(width, height, texels, Some(texture)))
+    edit_channels(texture, palette, |_, _, texels| {
+        for texel in texels {
+            texel[..3].copy_from_slice(&rgb);
+        }
+        Some(())
+    })
 }
 
 pub fn texture_glow(diffuse: (u32, u32, &[[u8; 4]]), glow: (u32, u32, &[[u8; 4]]), mask: (u32, u32, &[[u8; 4]])) -> (Image, Image) {
@@ -198,15 +243,22 @@ fn glow_texel(diffuse: [u8; 4], glow: [u8; 4], m: u8) -> ([u8; 4], [u8; 4]) {
 }
 
 pub fn cube_image(faces: [(u32, u32, &[[u8; 4]]); 6]) -> Image {
-    let (width, height) = (faces[0].0.max(1), faces[0].1.max(1));
-    let over = [width as usize, height as usize];
-    let mut data = Vec::with_capacity((width * height * 24) as usize);
+    let edge = faces[0].0.min(faces[0].1).max(1);
+    let over = [edge as usize; 2];
+    let mut data = Vec::with_capacity(over[0] * over[1] * 24);
     for face in faces.map(TexelMap::from) {
         for i in 0..over[0] * over[1] {
             data.extend(sample_nearest(face, [i % over[0], i / over[0]], over));
         }
     }
-    let mut image = image_2d([width, height, 6], GpuFormat::Rgba8UnormSrgb, (data, 1), ImageSampler::Descriptor(ImageSamplerDescriptor::linear()));
+    cube_layers(edge, GpuFormat::Rgba8UnormSrgb, data, 1, None)
+}
+
+pub(crate) fn cube_layers(edge: u32, format: GpuFormat, data: Vec<u8>, levels: u32, first: Option<&Texture>) -> Image {
+    let (set, min) = first.map_or((0, 0), |texture| (texture.lod_set, texture.min_lod));
+    let sampler = texture_quality().sampler(set, min, levels, [ImageAddressMode::ClampToEdge; 2]);
+    let mut image = image_2d([edge, edge, 6], format, (data, levels), sampler);
+    image.data_order = wgpu_types::TextureDataOrder::LayerMajor;
     image.texture_view_descriptor =
         Some(wgpu_types::TextureViewDescriptor { dimension: Some(wgpu_types::TextureViewDimension::Cube), ..Default::default() });
     image

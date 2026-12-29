@@ -3,6 +3,27 @@ use bevy::ecs::change_detection::DetectChanges;
 use bevy::ecs::world::World;
 
 #[test]
+fn post_processing_can_sample_the_scene_depth_after_blended_draws() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
+    let view = world.spawn((
+        SceneView::default(), Msaa::Off, DepthPrepass,
+        Camera3d { depth_texture_usages: usage.into(), ..Default::default() },
+    )).id();
+    let other = world.spawn((Msaa::Off, DepthPrepass, Camera3d::default())).id();
+    world.run_system_once(tag_pass_views).unwrap();
+    let depth_usage = |entity| TextureUsages::from(world.get::<Camera3d>(entity).unwrap().depth_texture_usages);
+    assert!(world.get::<PassView>(view).is_some());
+    assert!(depth_usage(view).contains(usage | TextureUsages::TEXTURE_BINDING));
+    assert!(!depth_usage(other).contains(TextureUsages::TEXTURE_BINDING));
+    world.clear_trackers();
+    world.run_system_once(tag_pass_views).unwrap();
+    assert!(!world.entity(view).get_ref::<Camera3d>().unwrap().is_changed());
+}
+
+#[test]
 fn bindings_survive_repeated_targets_and_stay_scoped_to_the_view() {
     let mut world = World::new();
     let a = world.spawn_empty().id();

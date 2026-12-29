@@ -9,7 +9,7 @@ use bevy::math::{UVec4, Vec4};
 use bevy::pbr::StandardMaterial;
 use bevy::reflect::Reflect;
 use p2_assets::combiner::{Arg, MAX_STAGES, StageProgram};
-use p2_assets::{FadeLayer, FrameBufferBlending, RenderState, StaticMesh, UvModifier, uv_matrix};
+use p2_assets::{Blending, FadeLayer, FrameBufferBlending, RenderState, StaticMesh, UvModifier, uv_matrix};
 use p2_bevy_assets::library::{SpecularCoords, SpecularParams, StageInput};
 use bevy::render::render_resource::ShaderType;
 
@@ -204,13 +204,18 @@ pub struct PassState {
     pub(crate) wire: bool,
 }
 
+pub(crate) fn blends_solid(state: &RenderState) -> bool {
+    state.color_blend && matches!(state.blending, None | Some(Blending::Opaque | Blending::Masked))
+}
+
 impl PassState {
     pub(crate) fn of(state: &RenderState) -> Self {
         let blend = match state.frame_blend() {
             FrameBufferBlending::Overwrite | FrameBufferBlending::AlphaBlend | FrameBufferBlending::Invisible => None,
             mode => Some(mode),
         };
-        Self { blend, depth_write: state.depth.map(|depth| depth.write), no_depth_test: state.depth.is_some_and(|depth| !depth.test), wire: state.wireframe }
+        let depth_write = state.depth.map(|depth| depth.write).or(blends_solid(state).then_some(true));
+        Self { blend, depth_write, no_depth_test: state.depth.is_some_and(|depth| !depth.test), wire: state.wireframe }
     }
 }
 
@@ -233,7 +238,8 @@ pub(crate) struct OwnLook {
     /// The material's own `ColorModifier` replaces the colour of every modifier around it.
     pub color_modifier: bool,
     pub fixed_sides: Option<bool>,
-    pub blended: (AlphaMode, f32),
+    /// The alpha mode, cutoff and depth write under a skin that asks for alpha blending.
+    pub blended: (AlphaMode, f32, Option<bool>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -270,13 +276,19 @@ impl Layers {
         detail: Option<Handle<Image>>,
         scale: f32,
         specular: Option<(Handle<Image>, SpecularParams)>,
-        specular_uv: Vec<UvModifier>,
+        mut specular_uv: Vec<UvModifier>,
         premultiplied: bool,
     ) -> Self {
         let scale = if detail.is_some() { scale } else { 0.0 };
         let shader_params = specular.as_ref().map_or(Vec4::ZERO, |(_, params)| specular_vec4(*params));
         let (specular, flat_specular) = match specular {
-            Some((image, params)) if params.coords != SpecularCoords::Cube => (None, Some(image)),
+            Some((image, params)) if params.coords != SpecularCoords::Cube => {
+                // Reflection vectors have a varying third coordinate. Only mesh UVs can use the two-row divisor.
+                if params.coords == SpecularCoords::EnvMap {
+                    specular_uv.retain(|uv| !matches!(uv, UvModifier::Projected { .. }));
+                }
+                (None, Some(image))
+            }
             specular => (specular.map(|(image, _)| image), None),
         };
         let params = ShaderLayers {

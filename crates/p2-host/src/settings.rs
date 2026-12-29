@@ -89,6 +89,7 @@ pub const QUERIES: &[&str] = &[
     DISPLAY_NUMBER,
     DETAIL_TEXTURES,
     DETAIL_TEX_MIP_BIAS,
+    DEFAULT_TEX_MIP_BIAS,
     TEXTURE_DETAIL[0],
     TEXTURE_DETAIL[1],
     TEXTURE_DETAIL[2],
@@ -178,6 +179,8 @@ const USE_TRILINEAR: &str = "ini:Engine.Engine.RenderDevice UseTrilinear";
 const DISPLAY_NUMBER: &str = "ini:Engine.Engine.RenderDevice DisplayNumber";
 const DETAIL_TEXTURES: &str = "ini:Engine.Engine.RenderDevice DetailTextures";
 const DETAIL_TEX_MIP_BIAS: &str = "ini:Engine.Engine.RenderDevice DetailTexMipBias";
+const DEFAULT_TEX_MIP_BIAS: &str = "ini:Engine.Engine.RenderDevice DefaultTexMipBias";
+pub const SHIPPED_TEX_MIP_BIAS: f32 = -0.5;
 
 pub const USE_VSYNC: &str = "ini:Engine.Engine.RenderDevice UseVSync";
 pub const USE_TRIPLE_BUFFERING: &str = "ini:Engine.Engine.RenderDevice UseTripleBuffering";
@@ -489,10 +492,19 @@ impl Settings {
         self.text(query).trim().parse().unwrap_or(default)
     }
 
+    fn finite_number(&self, query: &str, default: f32) -> f32 {
+        let value = self.number(query, default);
+        if value.is_finite() { value } else { default }
+    }
+
+    pub fn texture_mip_bias(&self) -> f32 {
+        self.finite_number(DEFAULT_TEX_MIP_BIAS, SHIPPED_TEX_MIP_BIAS)
+    }
+
     pub fn texture_quality(&self) -> TextureQuality {
         let detail = TEXTURE_DETAIL.map(|query| TextureQuality::detail_level(self.text(query)));
         let default = TextureQuality::default();
-        let bias = self.number(DETAIL_TEX_MIP_BIAS, default.detail_mip_bias);
+        let detail_bias = self.finite_number(DETAIL_TEX_MIP_BIAS, default.detail_mip_bias);
         let filter = self.modern_level(ModernLevel::Filtering);
         let anisotropy = match filter {
             1 => 1,
@@ -508,7 +520,8 @@ impl Settings {
             anisotropy,
             trilinear: filter > 0 || self.text(USE_TRILINEAR).is_empty() || self.flag(USE_TRILINEAR),
             detail_textures: self.text(DETAIL_TEXTURES).is_empty() || self.flag(DETAIL_TEXTURES),
-            detail_mip_bias: if bias.is_finite() { bias } else { default.detail_mip_bias },
+            // The driver replaces a stage bias below -100 with the ordinary texture bias.
+            detail_mip_bias: if detail_bias < -100.0 { self.texture_mip_bias() } else { detail_bias },
             no_fractal_anim: self.flag(NO_FRACTAL_ANIM),
         }
     }

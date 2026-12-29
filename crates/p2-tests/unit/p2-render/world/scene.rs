@@ -1,5 +1,4 @@
 use super::*;
-use crate::world::shader_layers::PassState;
 use p2_assets::{Depth, FinalBlend, FrameBufferBlending};
 
 #[test]
@@ -175,6 +174,73 @@ fn the_innermost_final_blend_supplies_one_consistent_pass() {
         assert_eq!(view.layers.pass, PassState { blend, depth_write: Some(true), no_depth_test: true, wire: false });
         assert_eq!(view.layers.params.blend.x != 0.0, mode == FrameBufferBlending::Darken);
         assert!(!view.two_sided);
+    }
+}
+
+#[test]
+fn a_colour_blend_keeps_the_depth_write_of_a_solid_pass() {
+    use p2_assets::{MaterialWalk, base_texture};
+    use p2_package::{Loader, Package};
+    use p2_script::{Objects, Source};
+    use p2_test_package::{DefaultValue as Value, PackageBuilder, PropertyType as Ty};
+
+    let mut p = PackageBuilder::new("Paint");
+    let [texture, constant, combiner, shader, blend, coat] =
+        ["Texture", "ConstantColor", "Combiner", "Shader", "FinalBlend", "ColorModifier"].map(|class| p.class(class, None));
+    for (class, name, ty) in [
+        (texture, "bAlphaTexture", Ty::Bool), (combiner, "Material1", Ty::Object), (shader, "Diffuse", Ty::Object),
+        (shader, "Opacity", Ty::Object), (shader, "OutputBlending", Ty::Byte), (blend, "Material", Ty::Object),
+        (blend, "ZWrite", Ty::Bool), (coat, "Material", Ty::Object), (coat, "AlphaBlend", Ty::Bool),
+    ] {
+        p.property(class, name, ty, 0);
+    }
+    let bitmap = p.object(texture, "Solid");
+    let mut material = |class, name: &str, values: Vec<(&str, Value)>| {
+        let object = p.object(class, name);
+        for (property, value) in values {
+            p.default_value(object, property, value);
+        }
+        object
+    };
+    let input = || Value::Object(bitmap);
+    let mut cases = vec![
+        (bitmap, None, Some(true)),
+        (material(constant, "Flat", Vec::new()), None, Some(true)),
+        (material(combiner, "Mixed", vec![("Material1", input())]), None, Some(true)),
+        (material(texture, "Leaf", vec![("bAlphaTexture", Value::Bool(true))]), Some(true), Some(true)),
+        (material(shader, "Glass", vec![("Diffuse", input()), ("Opacity", input())]), None, None),
+        (material(blend, "Written", vec![("Material", input()), ("ZWrite", Value::Bool(true))]), Some(true), Some(true)),
+        (material(blend, "Unwritten", vec![("Material", input())]), Some(false), Some(false)),
+    ];
+    for output in 0..=6 {
+        let object = material(shader, &format!("Output{output}"), vec![("Diffuse", input()), ("OutputBlending", Value::Byte(output))]);
+        cases.push((object, None, (output < 2).then_some(true)));
+    }
+    let cases: Vec<_> = cases.into_iter().map(|(object, own, blended)| {
+        let [plain, faded] = [false, true].map(|alpha| {
+            material(coat, &format!("Coat{object}{alpha}"), vec![("Material", Value::Object(object)), ("AlphaBlend", Value::Bool(alpha))])
+        });
+        (object, plain, faded, own, blended)
+    }).collect();
+
+    let data = p.bytes();
+    let package = Package::parse(&data).unwrap();
+    let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    let read = |object| {
+        let mut state = RenderState::default();
+        let src = Source { package: &package, data: &data };
+        base_texture(&mut Objects::new(&loader), src, object, &mut state, MaterialWalk::Through).unwrap();
+        shown(state)
+    };
+    for (object, plain, faded, own, blended) in cases {
+        let (bare, faded) = (read(object), read(faded));
+        assert_eq!((bare.layers.pass.depth_write, read(plain).layers.pass.depth_write), (own, own), "{object}");
+        assert_eq!(faded.layers.pass.depth_write, blended, "{object}");
+        for (alpha_blend, wanted) in [(false, &bare), (true, &faded)] {
+            let live = bare.under_skin(Some(SkinColor { alpha_blend, ..Default::default() }));
+            let look = |view: &SectionView| (view.alpha_mode, view.layers.params.blend_cutoff, view.layers.pass);
+            assert_eq!(look(&live), look(wanted), "{object}");
+        }
     }
 }
 

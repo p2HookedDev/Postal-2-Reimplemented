@@ -255,3 +255,59 @@ fn a_vertex_mask_leaves_unlit_placings_unlit_and_lit_ones_their_own_light() {
         assert_eq!(vertex_colors(&section), None);
     }
 }
+
+#[test]
+fn an_imported_alpha_bitmap_keeps_its_solid_texels_opaque_and_writes_depth_when_placed() {
+    use crate::gpu::shaders::SkyKey;
+    use crate::world::mesh_light::DynamicLit;
+    use crate::world::shader_layers::PassState;
+    use crate::world::view::{SceneLights, section_standard, vertex_lit};
+    use bevy::color::Color;
+    use bevy::render::render_resource::TextureFormat;
+
+    let blocks = [[[255_u8; 8], [90; 8]], [[0x0f; 8], [90; 8]]].concat().concat();
+    let mut paints = PackageBuilder::new("Paints");
+    let texture = paints.class("Texture", None);
+    paints.property(texture, "Format", PropertyType::Byte, 0);
+    let board = paints.texture(texture, "Board", vec![([8, 4], blocks.clone())]);
+    paints.default_value(board, "Format", DefaultValue::Byte(7));
+    for (flag, set) in [("bMasked", false), ("bAlphaTexture", true)] {
+        paints.property(texture, flag, PropertyType::Bool, 0);
+        paints.default_value(board, flag, DefaultValue::Bool(set));
+    }
+    let mut rooms = PackageBuilder::new("Rooms");
+    let imported = rooms.import("Paints", ("Paints", "Texture"), "Board");
+    let folder = "render-statics-alpha-bitmap/System";
+    paints.write_to_temp(folder).unwrap();
+    let system = rooms.write_to_temp(folder).unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, rooms) = library.open(system.parent().unwrap(), "System/Rooms.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+
+    let own = PlacedSkin::Packaged((rooms, 0));
+    let found = section_images(game, &mut assets, &MaterialCache::default(), Some(&own), (rooms, Some(imported))).unwrap();
+    let [(handle, picture)] = assets.images.as_slice() else { panic!("one picture") };
+    assert_eq!((picture.texture_descriptor.format, picture.data.as_ref()), (TextureFormat::Bc2RgbaUnormSrgb, Some(&blocks)));
+
+    let mesh = mesh_with(1);
+    let mut base = static_mesh_to_meshes(&mesh).remove(0);
+    let view = SectionView { no_scene_lights: true, ..static_section(&mut base, &mesh, Some(found)) };
+    let light = [[128, 64, 32, 0]; 4];
+    let [r, g, b, _] = lighting_colors(&light)[0];
+    for (lighting, colors) in [(Some(&light[..]), Some(vec![[r, g, b, 1.0]; 4])), (None, None)] {
+        let (section, view) = placed_section(&base, &view, &mesh, lighting);
+        assert!(vertex_lit(&view) && view.layers.fade.is_none());
+        assert_eq!(vertex_colors(&section), colors);
+
+        let material = view.layers.lit(section_standard(&view, SceneLights::Ignored));
+        assert_eq!((material.alpha_mode, material.base_color), (AlphaMode::Blend, Color::linear_rgba(1.0, 1.0, 1.0, 1.0)));
+        assert_eq!(material.base_color_texture.as_ref(), Some(handle));
+
+        let extension = DynamicLit::new(&view.layers);
+        assert_eq!(extension.layers.blend_cutoff, 0.5 / 255.0);
+        let key = SkyKey::from(&extension);
+        assert_eq!(key.pass, PassState { blend: None, depth_write: Some(true), no_depth_test: false, wire: false });
+        assert!(key.stages.is_none() && !key.sky);
+    }
+}

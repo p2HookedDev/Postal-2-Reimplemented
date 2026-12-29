@@ -71,6 +71,37 @@ fn alpha_on_black() {
 }
 
 #[test]
+fn alpha_changes_keep_the_colour_and_alpha_of_a_saved_lower_mip() {
+    let saved = |texels: [[u8; 4]; 5]| {
+        let bgra = texels.map(|[r, g, b, a]| [b, g, r, a]);
+        Texture {
+            format: TextureFormat::Rgba8,
+            palette: None,
+            mips: vec![mip(2, 2, bgra[..4].concat()), mip(1, 1, bgra[4].to_vec())],
+            masked: false,
+            clamp: [false; 2],
+            lod_set: 0,
+            min_lod: 0,
+            animation: None,
+        }
+    };
+    let texels = [[200, 10, 20, 250], [100, 30, 60, 240], [50, 70, 90, 230], [0, 110, 120, 220], [7, 180, 220, 33]];
+    let alphas = [0, 40, 90, 250, 201];
+    let texture = saved(texels);
+    let opacity = saved(alphas.map(|alpha| [9, 8, 6, alpha]));
+    let replaced = std::array::from_fn(|i| [texels[i][0], texels[i][1], texels[i][2], alphas[i]]);
+    for (case, image, expected) in [
+        ("opacity", texture_with_opacity(&texture, None, &opacity, None), replaced),
+        ("constant alpha", texture_with_constant_alpha(&texture, None, 128), texels.map(|[r, g, b, _]| [r, g, b, 128])),
+        ("alpha on a colour", alpha_on_color_image(&texture, None, [17, 18, 19]), texels.map(|[_, _, _, a]| [17, 18, 19, a])),
+    ] {
+        let image = image.unwrap();
+        assert_eq!((image.texture_descriptor.format, image.texture_descriptor.mip_level_count), (GpuFormat::Rgba8UnormSrgb, 2), "{case}");
+        assert_eq!(image.data.unwrap(), expected.concat(), "{case}");
+    }
+}
+
+#[test]
 fn the_reflection_mask_replaces_only_the_base_alpha_before_mip_generation() {
     let base = (2, 2, &[[31, 72, 131, 98]; 4][..]);
     let glow = (2, 2, &[[20, 1, 200, 80]; 4][..]);

@@ -87,7 +87,40 @@ fn only_finite_detail_bias_overrides_the_shipped_value() {
             let quality = settings.texture_quality();
             assert_eq!(quality.detail_mip_bias, expected, "{raw} with Modern {modern}");
             assert!(quality.same_sampling(&TextureQuality { detail_mip_bias: 3.0, ..quality }));
+            assert_eq!(settings.texture_mip_bias(), -0.5);
         }
+    }
+}
+
+#[test]
+fn only_finite_texture_bias_overrides_the_shipped_value_and_leaves_the_texture_quality() {
+    assert_eq!(Settings::default().texture_mip_bias(), -0.5);
+    for modern in ["True", "False"] {
+        let read = |bias: &str| Settings::read(|key| match key {
+            "ini:Engine.Engine.RenderDevice DefaultTexMipBias" => bias,
+            "ini:Engine.Engine.RenderDevice DetailTexMipBias" => "2.5",
+            MODERN_GRAPHICS => modern,
+            _ => "",
+        }.to_owned());
+        let quality = read("").texture_quality();
+        assert_eq!(quality.detail_mip_bias, 2.5);
+        for (raw, expected) in [(" 1.25 ", 1.25), ("0", 0.0), ("-1.0", -1.0), ("", -0.5), ("bad", -0.5), ("NaN", -0.5), ("-inf", -0.5)] {
+            let settings = read(raw);
+            assert_eq!(settings.texture_mip_bias(), expected, "{raw} with Modern {modern}");
+            assert_eq!(settings.texture_quality(), quality);
+        }
+    }
+}
+
+#[test]
+fn the_driver_replaces_only_detail_biases_below_minus_one_hundred() {
+    for (bias, expected) in [("-1000", 1.25), ("-100.5", 1.25), ("-100", -100.0), ("-99", -99.0), ("", -0.5)] {
+        let settings = Settings::read(|key| match key {
+            "ini:Engine.Engine.RenderDevice DetailTexMipBias" => bias,
+            "ini:Engine.Engine.RenderDevice DefaultTexMipBias" => "1.25",
+            _ => "",
+        }.to_owned());
+        assert_eq!(settings.texture_quality().detail_mip_bias, expected, "{bias}");
     }
 }
 

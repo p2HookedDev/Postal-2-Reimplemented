@@ -277,7 +277,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(OVERLAY_ACTOR)
         if eye_share > 0.0 {
             let gloss = allows_gloss(flag) && !darken;
-            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, within_free(in.world_position.xyz, head.free), normal, material_screen_ao(in, pbr_input.frag_coord.xy), material_screen(in), gloss, at, head.ambient, count, book);
+            let surface = overlay_surface(select(base.rgb, vec3(1.0), darken), in.world_position.xyz, within_free(in.world_position.xyz, head.free), normal, material_screen_ao(in, pbr_input.frag_coord), material_screen(in), gloss, at, head.ambient, count, book);
             lit = mix(lit, add_dynamic((*layers), surface, base.rgb, darken, dynamic), eye_share);
         }
     } else {

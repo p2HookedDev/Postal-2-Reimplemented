@@ -136,16 +136,21 @@ impl Paint {
     }
 
     fn reflecting(&mut self, faces: [[u8; 4]; 6]) -> (i32, i32) {
+        let faces = faces.map(|bgra| self.picture("Face", [1, 1], &[bgra]));
+        let sky = self.cube(faces);
+        let env = self.mover("TexEnvMap");
+        (sky, self.moved(env, sky, []))
+    }
+
+    fn cube(&mut self, faces: [i32; 6]) -> i32 {
         let cube = self.package.class("Cubemap", None);
         let property = self.package.property(cube, "Faces", PropertyType::Object, 0);
         self.package.array_dim(property, 6);
         let sky = self.package.object(cube, "Sky");
-        for (index, bgra) in (0..).zip(faces) {
-            let face = self.picture("Face", [1, 1], &[bgra]);
+        for (index, face) in (0..).zip(faces) {
             self.package.default_object_at(sky, "Faces", index, face);
         }
-        let env = self.mover("TexEnvMap");
-        (sky, self.moved(env, sky, []))
+        sky
     }
 
     fn sum(&mut self, sides: [i32; 2], alpha: AlphaOperation) -> i32 {
@@ -721,6 +726,126 @@ fn a_moving_shader_input_leaves_the_other_one_still() {
 }
 
 #[test]
+fn a_larger_opacity_keeps_every_alpha_level_beside_a_small_colour() {
+    const TINT: [u8; 4] = [140, 50, 60, 127];
+    let mut p = Paint::new("Fog");
+    let modifier = p.mover("ColorModifier");
+    p.package.property(modifier, "Color", PropertyType::Struct(p.color), 0);
+    let paint = [[30, 20, 10, 255]; 4];
+    let levels: Vec<_> = (0..=255).map(|alpha| [9, 9, 9, alpha]).collect();
+    let (base, mask) = (p.picture("Base", [2, 2], &paint), p.picture("Mask", [16, 16], &levels));
+    let fog = p.shader("Fog", base, mask);
+    let tinted = p.object(modifier, "Tinted", [("Material", fog)]);
+    p.package.default_value(tinted, "Color", DefaultValue::Color(TINT));
+    let (mut game, id) = open("opacity-larger", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    for (material, color) in [(fog, None), (tinted, Some(TINT))] {
+        let (source, state) = game.material_source(id, material).unwrap();
+        assert_eq!((source.texture, source.opacity, source.stages), (Some(at(base)), Some(Opacity::Texture(at(mask))), Some(at(fog))));
+        assert_eq!((state.blending, state.combiner_color, state.uv.len()), (Some(Blending::Alpha), color, 0));
+        assert_eq!(game.material_size(id, material), Some([2, 2]));
+    }
+    let program = game.combiner_program(at(fog)).unwrap();
+    assert_eq!(program.rgba(|input| if input.picture.texture == at(mask) { [1, 2, 3, 77] } else { [10, 20, 30, 250] }), [10, 20, 30, 77]);
+    let inputs: Vec<_> = program.stages.into_iter().filter_map(|stage| stage.texture).collect();
+    assert_eq!(inputs.len(), 2);
+    for (input, (texture, side, texels)) in inputs.into_iter().zip([(mask, 16, levels.concat()), (base, 2, paint.concat())]) {
+        assert_eq!((input.picture.texture, input.uv.len(), input.uv_stream), (at(texture), 0, None));
+        let image = game.stage_image(input.picture).unwrap().into_first_frame();
+        assert_eq!((image.width(), image.height()), (side, side));
+        assert_eq!(image.data.unwrap(), texels);
+    }
+}
+
+#[test]
+fn an_opacity_with_different_filtering_keeps_its_sampler_on_matching_uvs() {
+    let mut p = Paint::new("Glass");
+    let base = p.texture("Base", BASE);
+    let controls = ["UClampMode", "VClampMode", "LODSet", "MinLOD"].map(|field| {
+        let mask = p.texture(field, OWN);
+        if field == "MinLOD" {
+            p.package.int_property(p.texture, field, 0);
+            p.package.default_int(mask, field, 1);
+        } else {
+            p.package.property(p.texture, field, PropertyType::Byte, 0);
+            p.package.default_value(mask, field, DefaultValue::Byte(1));
+        }
+        p.shader("Glass", base, mask)
+    });
+    let mipped = p.package.texture(p.texture, "Mips", vec![([2, 1], vec![200; 8]), ([1, 1], vec![100; 4])]);
+    p.package.default_value(mipped, "Format", DefaultValue::Byte(5));
+    let extra_level = p.shader("Extra", base, mipped);
+    let (mut game, id) = open("opacity-filtering", &[&p]);
+    for material in controls.into_iter().chain([extra_level]) {
+        let (source, _) = game.material_source(id, material).unwrap();
+        assert_eq!(source.stages, Some((id, export_index(material).unwrap())));
+    }
+}
+
+#[test]
+fn opacity_uses_each_saved_row_and_splits_off_a_mask_with_a_missing_level() {
+    let mut p = Paint::new("Rows");
+    let [base, full, gap] = [(10, 20, 30), (40, 50, 60), (70, 0, 80)].map(|(top, middle, last)| {
+        let row = if middle == 0 { Vec::new() } else { vec![middle; 8] };
+        let levels = vec![([4, 2], vec![top; 32]), ([2, 1], row), ([1, 1], vec![last; 4])];
+        let texture = p.package.texture(p.texture, "Strip", levels);
+        p.package.default_value(texture, "Format", DefaultValue::Byte(5));
+        texture
+    });
+    let packed = p.shader("Packed", base, full);
+    let separate = p.shader("Separate", base, gap);
+    let (mut game, id) = open("opacity-rows", &[&p]);
+    let (source, _) = game.material_source(id, packed).unwrap();
+    assert_eq!(source.stages, None);
+    let image = game.source_layers(source, TextureDecode::Keep).unwrap().picture.into_first_frame();
+    assert_eq!(image.texture_descriptor.mip_level_count, 3);
+    assert_eq!(rgba_of(&image), [[10, 10, 10, 40].repeat(8), [20, 20, 20, 50].repeat(2), vec![30, 30, 30, 60]].concat());
+
+    let (source, _) = game.material_source(id, separate).unwrap();
+    let program = game.combiner_program(source.stages.unwrap()).unwrap();
+    let levels: Vec<_> = program.stages.into_iter().filter_map(|stage| {
+        let image = game.stage_image(stage.texture?.picture)?.into_first_frame();
+        Some((image.data?[0], image.texture_descriptor.mip_level_count))
+    }).collect();
+    assert_eq!(levels, [(70, 1), (10, 3)]);
+}
+
+#[test]
+fn an_animated_colour_or_opacity_keeps_its_clock_beside_a_still_bitmap() {
+    let mut p = Paint::new("Film");
+    p.package.property(p.texture, "AnimNext", PropertyType::Object, 0);
+    p.package.property(p.texture, "MaxFrameRate", PropertyType::Float, 0);
+    let [film, next, still, other] = [OWN, FIRST, BASE, SECOND].map(|alphas| p.texture("Drawn", alphas));
+    p.package.default_value(film, "AnimNext", DefaultValue::Object(next));
+    p.package.default_value(film, "MaxFrameRate", DefaultValue::Float(10.0));
+    let moving = [(still, film), (film, still)].map(|(color, mask)| (p.shader("Moving", color, mask), color, mask));
+    let fixed = p.shader("Fixed", still, other);
+    let (mut game, id) = open("opacity-animated", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    for (shader, color, mask) in moving {
+        let (source, state) = game.material_source(id, shader).unwrap();
+        assert_eq!((source.stages, state.blending), (Some(at(shader)), Some(Blending::Alpha)));
+        let program = game.combiner_program(at(shader)).unwrap();
+        let pictures: Vec<_> = program.stages.into_iter().filter_map(|stage| Some(stage.texture?.picture)).collect();
+        assert_eq!(pictures.iter().map(|picture| picture.texture).collect::<Vec<_>>(), [at(mask), at(color)]);
+        for picture in pictures {
+            let (image, clock) = game.stage_image(picture).unwrap().into_parts();
+            let mut pixels = image.data.unwrap();
+            assert_eq!(clock.is_some(), picture.texture == at(film));
+            if let Some(mut clock) = clock {
+                assert_eq!([pixels[3], pixels[7]], OWN);
+                assert!(!clock.tick(0.06, 0.0));
+                assert!(clock.tick(0.06, 0.0));
+                clock.write(&mut pixels);
+                assert_eq!([pixels[3], pixels[7]], FIRST);
+            }
+        }
+    }
+    let (alphas, source, _) = drawn(&mut game, id, fixed);
+    assert_eq!((alphas, source.opacity, source.stages), (SECOND, Some(Opacity::Texture(at(other))), None));
+}
+
+#[test]
 fn material_dimensions_follow_imports_and_only_the_inputs_that_supply_size() {
     let mut inner = Paint::new("Inner");
     let wide = inner.picture("Wide", [4, 2], &[[0; 4]; 8]);
@@ -1084,6 +1209,187 @@ fn an_independent_mask_that_reaches_the_same_bitmap_does_not_name_the_input() {
 }
 
 #[test]
+fn an_opaque_combiner_keeps_the_reflection_mask_off_the_colour_stages() {
+    let mut p = Paint::new("Chrome");
+    for name in ["Specular", "SpecularityMask"] {
+        p.package.property(p.shader, name, PropertyType::Object, 0);
+    }
+    let base = p.picture("Base", [2, 1], &[[200, 150, 100, 255], [200, 150, 100, 255]]);
+    let film = p.picture("Film", [1, 1], &[[255, 170, 51, 255]]);
+    let mask = p.texture("Shine", OWN);
+    let (cube, env) = p.reflection();
+    let red = p.solid([255, 0, 0, 0]);
+    let [metal, signal] = [film, red].map(|overlay| {
+        let product = p.object(p.combiner, "Product", [("Material1", base), ("Material2", overlay)]);
+        p.package.default_value(product, "CombineOperation", DefaultValue::Byte(ColorOperation::Multiply as u8));
+        product
+    });
+    let scale = p.mover("TexScaler");
+    let asphalt = p.moved(scale, film, [("UScale", 0.1), ("VScale", 0.1)]);
+    p.package.property(p.combiner, "Modulate4X", PropertyType::Bool, 0);
+    let road = p.object(p.combiner, "Road", [("Material1", base), ("Material2", asphalt)]);
+    p.package.default_value(road, "CombineOperation", DefaultValue::Byte(ColorOperation::Multiply as u8));
+    p.package.default_value(road, "AlphaOperation", DefaultValue::Byte(AlphaOperation::Material2 as u8));
+    p.package.default_value(road, "Modulate4X", DefaultValue::Bool(true));
+    let sand = p.moved(scale, film, [("UScale", 0.5), ("VScale", 0.5)]);
+    let blend = p.texture("SandMask", SECOND);
+    let patch = p.mixed([road, sand], blend);
+    let colors = [metal, signal, road, patch];
+    let surfaces = colors.map(|color| {
+        p.object(p.shader, "Polished", [("Diffuse", color), ("Specular", env), ("SpecularityMask", mask)])
+    });
+    let (mut game, id) = open("opaque-masked-shine", &[&p]);
+    let at = |object| (id, export_index(object).unwrap());
+    for (surface, color) in surfaces.into_iter().zip(colors) {
+        let (source, state) = game.material_source(id, surface).unwrap();
+        assert_eq!(source.stages, Some(at(color)));
+        assert_eq!(state.blending, Some(Blending::Opaque));
+        assert!(source.opacity.is_none() && !source.keep_base_alpha);
+        let shine = source.specular.expect("independent reflection above a colour Combiner");
+        assert_eq!((shine.picture.texture, shine.picture.cube, shine.mask), (at(cube), true, SpecularMask::Texture(at(mask))));
+        assert_eq!(specular_params(source).unwrap().mode, SpecularMode::GlowAlpha);
+        let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
+        let image = glow.unwrap().into_first_frame();
+        assert_eq!(&image.data.unwrap()[..8], [0, 0, 0, OWN[0], 0, 0, 0, OWN[1]]);
+        let pixels = picture.into_first_frame().data.unwrap();
+        assert_eq!([pixels[3], pixels[7]], [255; 2]);
+        if color == metal {
+            assert_eq!(&pixels[..4], [20, 100, 200, 255]);
+        }
+    }
+}
+
+#[test]
+fn the_staged_reflection_mask_must_have_pixels_at_the_mesh_coordinates() {
+    let mut p = Paint::new("Coating");
+    for name in ["Specular", "SpecularityMask"] {
+        p.package.property(p.shader, name, PropertyType::Object, 0);
+    }
+    let (_, env) = p.reflection();
+    let [base, film, mask] = [BASE, FIRST, OWN].map(|a| p.texture("Input", a));
+    let empty = p.package.object(p.texture, "Empty");
+    let [pan, channel] = ["TexPanner", "TexCoordSource"].map(|class| p.mover(class));
+    let moving = p.moved(pan, mask, PAN);
+    let shifted = p.on_stream(channel, 1, film);
+    let metal = p.multiply([base, film]);
+    let other = p.multiply([base, shifted]);
+    let [plain, scrolling, absent, remapped] = [(metal, mask), (metal, moving), (metal, empty), (other, mask)].map(|(color, alpha)| {
+        p.object(p.shader, "Polished", [("Diffuse", color), ("Specular", env), ("SpecularityMask", alpha)])
+    });
+    let wrapped = p.moved(pan, plain, PAN);
+    let (mut game, id) = open("staged-shine-coords", &[&p]);
+    for surface in [scrolling, absent, remapped, wrapped] {
+        let (source, _) = game.material_source(id, surface).unwrap();
+        assert!(source.stages.is_some());
+        assert!(source.specular.is_none(), "surface {surface}");
+        assert!(game.source_layers(source, TextureDecode::Keep).unwrap().glow.is_none());
+    }
+}
+
+#[test]
+fn a_cube_can_supply_the_whole_colour_only_on_a_draw_with_a_reflection_direction() {
+    let mut p = Paint::new("Chrome");
+    let (cube, env) = p.reflection();
+    let (mut game, id) = open("cube-colour", &[&p]);
+    assert!(game.material_source(id, cube).is_none());
+    let (source, state) = game.material_source(id, env).unwrap();
+    let at = (id, export_index(cube).unwrap());
+    assert_eq!(source.stages, Some(at));
+    assert!(game.needs_cube_stage(source));
+    assert_eq!(state.combiner_env_map, Some(0));
+    let program = game.combiner_program(at).unwrap();
+    assert_eq!(program.stages.len(), 1);
+    let sample = program.stages[0].texture.as_ref().unwrap();
+    assert!(sample.picture.cube && sample.env_map.is_none());
+    assert_eq!(program.rgba(|_| [32, 63, 180, 95]), [32, 63, 180, 95]);
+    assert!(game.material_texture(id, env, TextureDecode::Keep).is_none());
+    assert!(game.ui_texture(id, env).is_none());
+    assert!(game.ui_picture(id, env, None).is_none());
+}
+
+#[test]
+fn a_cube_can_supply_a_shader_but_not_its_cutout_depth_mask() {
+    let mut p = Paint::new("Chrome");
+    p.package.property(p.blend, "AlphaTest", PropertyType::Bool, 0);
+    p.package.property(p.blend, "AlphaRef", PropertyType::Byte, 0);
+    p.package.property(p.shader, "OutputBlending", PropertyType::Byte, 0);
+    p.package.property(p.shader, "Specular", PropertyType::Object, 0);
+    let (cube, env) = p.reflection();
+    let shine = p.texture("Shine", OWN);
+    let coat = p.shader("Polished", env, 0);
+    p.package.default_value(coat, "Specular", DefaultValue::Object(shine));
+    let cut = p.shader("Cut", env, 0);
+    p.package.default_value(cut, "OutputBlending", DefaultValue::Byte(1));
+    let [masked, blended] = [FrameBufferBlending::Overwrite, FrameBufferBlending::AlphaBlend].map(|mode| {
+        let pass = p.blended(mode, env);
+        p.package.default_value(pass, "AlphaTest", DefaultValue::Bool(true));
+        p.package.default_value(pass, "AlphaRef", DefaultValue::Byte(102));
+        pass
+    });
+    let (mut game, id) = open("cube-cutout", &[&p]);
+    let at = |object| (id, export_index(object).unwrap());
+    let (polished, state) = game.material_source(id, coat).unwrap();
+    assert_eq!(polished.stages, Some(at(cube)));
+    assert_eq!(polished.specular.unwrap().picture.texture, at(shine));
+    assert_eq!(state.blending, Some(Blending::Opaque));
+    let (glass, state) = game.material_source(id, blended).unwrap();
+    assert_eq!(glass.stages, Some(at(cube)));
+    assert_eq!(state.blending, Some(Blending::Alpha));
+    assert_eq!(state.alpha_ref, Some(102));
+    for draw in [masked, cut] {
+        assert!(game.material_source(id, draw).is_none());
+    }
+}
+
+#[test]
+fn a_masked_shader_cuts_its_combined_picture_unless_a_final_blend_replaces_the_test() {
+    let mut p = Paint::new("Fences");
+    let tint = p.mover("ColorModifier");
+    for (class, field, kind) in [
+        (p.shader, "OutputBlending", PropertyType::Byte), (p.blend, "AlphaTest", PropertyType::Bool),
+        (p.blend, "AlphaRef", PropertyType::Byte), (tint, "AlphaBlend", PropertyType::Bool),
+    ] {
+        p.package.property(class, field, kind, 0);
+    }
+    let (solid, holes) = (p.texture("Solid", [255; 2]), p.texture("Holes", OWN));
+    let (_, env) = p.reflection();
+    let paint = p.solid([200, 100, 50, 0]);
+    let [wire, chrome, dye] = [solid, env, paint].map(|first| p.multiply([first, holes]));
+    let [cut, polished, dyed] = [wire, chrome, dye].map(|diffuse| {
+        let shader = p.shader("Cut", diffuse, 0);
+        p.package.default_value(shader, "OutputBlending", DefaultValue::Byte(1));
+        shader
+    });
+    let plain = p.shader("Plain", wire, 0);
+    let faded = p.object(tint, "Faded", [("Material", cut)]);
+    p.package.default_value(faded, "AlphaBlend", DefaultValue::Bool(true));
+    let [untested, blended, tested] = [(FrameBufferBlending::Overwrite, false), (FrameBufferBlending::AlphaBlend, false), (FrameBufferBlending::Overwrite, true)].map(|(mode, test)| {
+        let pass = p.blended(mode, cut);
+        p.package.default_value(pass, "AlphaTest", DefaultValue::Bool(test));
+        p.package.default_value(pass, "AlphaRef", DefaultValue::Byte(61));
+        pass
+    });
+    let (mut game, id) = open("masked-shader-combiner", &[&p]);
+    for (case, material, blending, reference, stages) in [
+        ("cut", cut, Blending::Masked, Some(127), Some(wire)),
+        ("faded", faded, Blending::Masked, Some(127), Some(wire)),
+        ("polished", polished, Blending::Masked, Some(127), Some(chrome)),
+        ("dyed", dyed, Blending::Masked, Some(127), Some(dye)),
+        ("plain", plain, Blending::Opaque, None, Some(wire)),
+        ("untested", untested, Blending::Opaque, None, Some(wire)),
+        ("blended", blended, Blending::Alpha, None, Some(wire)),
+        ("tested", tested, Blending::Masked, Some(61), None),
+    ] {
+        let (source, state) = game.material_source(id, material).expect(case);
+        assert_eq!((state.blending, state.alpha_ref, state.color_blend), (Some(blending), reference, material == faded), "{case}");
+        assert_eq!(source.stages, stages.map(|root| (id, export_index(root).unwrap())), "{case}");
+        if ![polished, dyed].contains(&material) {
+            assert_eq!(drawn(&mut game, id, material).0, OWN, "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_window_keeps_an_imported_reflection_with_the_constant_first() {
     let mut sky = Paint::new("Clouds");
     let (cube, env) = sky.reflection();
@@ -1101,7 +1407,7 @@ fn a_window_keeps_an_imported_reflection_with_the_constant_first() {
     let (alpha, source, state) = drawn(&mut game, id, panel);
     let (clouds, _) = game.export_by_path("Clouds.Sky").unwrap();
     let specular = source.specular.unwrap();
-    assert_eq!(specular.image, (clouds, export_index(cube).unwrap()));
+    assert_eq!(specular.picture.texture, (clouds, export_index(cube).unwrap()));
     assert_eq!(specular.mask, SpecularMask::Texture((id, export_index(mask).unwrap())));
     assert_eq!((alpha, state.color, source.opacity), (OWN, None, None));
     let (image, params) = game.specular_layer(source).unwrap();
@@ -1145,10 +1451,155 @@ fn an_imported_reflection_scales_its_tint_before_it_rounds_and_saturates() {
         let sources = panels.map(|panel| game.material_source(id, panel).unwrap().0.specular.unwrap());
         assert_eq!(sources[0], sources[1]);
         for source in sources {
-            assert_eq!((source.image, source.tint), ((clouds, export_index(cube).unwrap()), Some([60 * scale, 200 * scale, 100 * scale])));
+            assert_eq!((source.picture.texture, source.tint), ((clouds, export_index(cube).unwrap()), Some([60 * scale, 200 * scale, 100 * scale])));
             assert_eq!(game.specular_image(source).unwrap().into_first_frame().data.unwrap(), with_alpha(expected).concat());
         }
     }
+}
+
+fn top_level(face: u8) -> ([u32; 2], Vec<[u8; 4]>) {
+    ([2, 2], (4 * face..).take(4).map(|n| [10 + n, 5 * (10 + n), 100 + n, 200 + n]).collect())
+}
+
+fn small_level(face: u8) -> ([u32; 2], Vec<[u8; 4]>) {
+    ([1, 1], vec![[60 + face, 5 * (40 + face), 30 + face, 90 + face]])
+}
+
+fn direct_and_tinted_cubes(folder: &str, levels: impl Fn(u8) -> Vec<([u32; 2], Vec<[u8; 4]>)>) -> [Option<Image>; 2] {
+    let mut p = Paint::new("Chrome");
+    p.package.property(p.texture, "LODSet", PropertyType::Byte, 0);
+    p.package.int_property(p.texture, "MinLOD", 0);
+    let faces = [0, 1, 2, 3, 4, 5].map(|face| {
+        let mips = levels(face).into_iter().map(|(size, rgba)| (size, rgba.into_iter().flat_map(|[r, g, b, a]| [b, g, r, a]).collect()));
+        let texture = p.package.texture(p.texture, "Face", mips.collect());
+        p.package.default_value(texture, "Format", DefaultValue::Byte(5));
+        texture
+    });
+    p.package.default_value(faces[0], "LODSet", DefaultValue::Byte(2));
+    p.package.default_int(faces[0], "MinLOD", 1);
+    let cube = p.cube(faces);
+    let (mut game, id) = open(folder, &[&p]);
+    let texture = (id, export_index(cube).unwrap());
+    let picture = StagePicture { texture, cube: true, wet: None };
+    let direct = game.stage_image(picture);
+    let tint = Some([510, 51, 255]);
+    let tinted = game.specular_image(SpecularSource { picture, combine: None, env_map: None, mask: SpecularMask::None, tint, stages: None });
+    [direct, tinted].map(|picture| picture.map(Picture::into_first_frame))
+}
+
+fn assert_cube_levels([direct, tinted]: [Option<Image>; 2], count: u32, levels: impl Fn(u8) -> Vec<([u32; 2], Vec<[u8; 4]>)>) {
+    let texels: Vec<_> = (0..6).flat_map(levels).flat_map(|(_, rgba)| rgba).collect();
+    let dimmed: Vec<_> = texels.iter().map(|&[r, g, b, a]| [2 * r, g / 5, b, a]).collect();
+    for (image, expected) in [(direct, texels), (tinted, dimmed)] {
+        let image = image.unwrap();
+        let descriptor = &image.texture_descriptor;
+        assert_eq!((descriptor.size.width, descriptor.size.height, descriptor.size.depth_or_array_layers), (2, 2, 6));
+        assert_eq!((descriptor.mip_level_count, descriptor.format), (count, wgpu_types::TextureFormat::Rgba8UnormSrgb));
+        assert_eq!(image.data_order, wgpu_types::TextureDataOrder::LayerMajor);
+        assert_eq!(image.texture_view_descriptor.as_ref().unwrap().dimension, Some(wgpu_types::TextureViewDimension::Cube));
+        let ImageSampler::Descriptor(sampler) = &image.sampler else { panic!("no cube sampler") };
+        assert_eq!(sampler.label.as_deref(), Some("lod set 2 1"));
+        assert_eq!(sampler.lod_min_clamp, if count > 1 { 1.0 } else { 0.0 });
+        assert_eq!(image.data.unwrap(), expected.concat());
+    }
+}
+
+#[test]
+fn a_cube_keeps_the_saved_levels_of_each_face_and_tints_them_once() {
+    let levels = |face| vec![top_level(face), small_level(face)];
+    assert_cube_levels(direct_and_tinted_cubes("cube-levels", levels), 2, levels);
+}
+
+#[test]
+fn a_cube_keeps_only_the_levels_that_every_face_has() {
+    let uneven = |face| if face == 4 { vec![top_level(face)] } else { vec![top_level(face), small_level(face)] };
+    assert_cube_levels(direct_and_tinted_cubes("cube-uneven-levels", uneven), 1, |face| vec![top_level(face)]);
+    let wrong = |face| vec![top_level(face), if face == 3 { top_level(face) } else { small_level(face) }];
+    assert_cube_levels(direct_and_tinted_cubes("cube-bad-level", wrong), 1, |face| vec![top_level(face)]);
+}
+
+#[test]
+fn repeated_dxt_cube_faces_keep_saved_blocks_below_four_texels() {
+    let mut p = Paint::new("Chrome");
+    let mips = [(4, 0xf800_u16), (2, 0x07e0), (1, 0x001f)].map(|(side, endpoint)| {
+        let [lo, hi] = endpoint.to_le_bytes();
+        ([side; 2], vec![lo, hi, 0, 0, 0, 0, 0, 0])
+    });
+    let face = p.package.texture(p.texture, "Face", Vec::from(mips));
+    p.package.default_value(face, "Format", DefaultValue::Byte(3));
+    let cube = p.cube([face; 6]);
+    let (mut game, id) = open("cube-blocks", &[&p]);
+    let texture = (id, export_index(cube).unwrap());
+    let image = game.cube_picture(texture, None, TextureDecode::Rgba).unwrap();
+    assert_eq!(image.texture_descriptor.format, wgpu_types::TextureFormat::Rgba8UnormSrgb);
+    let face = [[255, 0, 0, 255].repeat(16), [0, 255, 0, 255].repeat(4), vec![0, 0, 255, 255]].concat();
+    assert_eq!(image.texture_descriptor.mip_level_count, 3);
+    assert_eq!(image.data.unwrap(), face.repeat(6));
+
+    let tinted = game.cube_picture(texture, Some([128, 64, 32]), TextureDecode::Keep).unwrap();
+    let face = [[128, 0, 0, 255].repeat(16), [0, 64, 0, 255].repeat(4), vec![0, 0, 32, 255]].concat();
+    assert_eq!(tinted.texture_descriptor.format, wgpu_types::TextureFormat::Rgba8UnormSrgb);
+    assert_eq!(tinted.data.unwrap(), face.repeat(6));
+}
+
+#[test]
+fn compressed_cubes_with_tiny_or_mixed_faces_decode_all_six() {
+    for (side, mixed) in [(2, false), (4, true)] {
+        let mut p = Paint::new("Chrome");
+        let faces = std::array::from_fn(|i| {
+            let alpha = mixed && i == 5;
+            let block = [0, 0xf8, 0, 0, 0, 0, 0, 0];
+            let data = if alpha { [[0x77; 8], block].concat() } else { block.to_vec() };
+            let face = p.package.texture(p.texture, "Face", vec![([side; 2], data)]);
+            p.package.default_value(face, "Format", DefaultValue::Byte(if alpha { 7 } else { 3 }));
+            face
+        });
+        let cube = p.cube(faces);
+        let (mut game, id) = open(&format!("cube-decode-{side}"), &[&p]);
+        let texture = (id, export_index(cube).unwrap());
+        let image = game.stage_image(StagePicture { texture, cube: true, wet: None }).unwrap().into_first_frame();
+        let area = (side * side) as usize;
+        let mut expected = [255, 0, 0, 255].repeat(5 * area);
+        expected.extend([255, 0, 0, if mixed { 119 } else { 255 }].repeat(area));
+        assert_eq!(image.texture_descriptor.format, wgpu_types::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(image.data.unwrap(), expected);
+    }
+}
+
+#[test]
+fn a_cube_keeps_the_saved_dxt_blocks_of_each_face() {
+    use wgpu_types::TextureFormat::{Bc1RgbaUnormSrgb, Bc2RgbaUnormSrgb, Bc3RgbaUnormSrgb};
+    for (byte, block, format) in [(3, 8, Bc1RgbaUnormSrgb), (7, 16, Bc2RgbaUnormSrgb), (8, 16, Bc3RgbaUnormSrgb)] {
+        let mut p = Paint::new("Chrome");
+        let (mut words, mut blocks) = (0_u16.., Vec::new());
+        let faces = [0; 6].map(|_| {
+            let mips = [(8, 4), (4, 1), (2, 1), (1, 1)].map(|(side, count)| {
+                let level: Vec<u8> = words.by_ref().take(count * block / 2).flat_map(u16::to_le_bytes).collect();
+                blocks.extend_from_slice(&level);
+                ([side; 2], [level.as_slice(), &[0xee; 5]].concat())
+            });
+            let face = p.package.texture(p.texture, "Face", Vec::from(mips));
+            p.package.default_value(face, "Format", DefaultValue::Byte(byte));
+            face
+        });
+        let cube = p.cube(faces);
+        let (mut game, id) = open(&format!("cube-dxt-{byte}"), &[&p]);
+        let texture = (id, export_index(cube).unwrap());
+        let image = game.stage_image(StagePicture { texture, cube: true, wet: None }).unwrap().into_first_frame();
+        let descriptor = &image.texture_descriptor;
+        assert_eq!((descriptor.format, descriptor.mip_level_count), (format, 4));
+        assert_eq!((descriptor.size.width, descriptor.size.height, descriptor.size.depth_or_array_layers), (8, 8, 6));
+        assert_eq!(image.data_order, wgpu_types::TextureDataOrder::LayerMajor);
+        assert_eq!(image.data.unwrap(), blocks, "{format:?}");
+    }
+}
+
+#[test]
+fn a_cube_needs_square_faces_of_one_size() {
+    let oblong = |_| vec![([2, 1], vec![[9; 4]; 2])];
+    let mixed = |face| vec![if face == 4 { small_level(face) } else { top_level(face) }];
+    assert!(direct_and_tinted_cubes("cube-oblong", oblong).iter().all(Option::is_none));
+    assert!(direct_and_tinted_cubes("cube-mixed-sizes", mixed).iter().all(Option::is_none));
 }
 
 #[test]
@@ -1186,7 +1637,8 @@ fn a_reflection_that_mixes_water_and_a_cube_keeps_both_and_its_masks() {
         assert_eq!((source.texture, source.stages, source.opacity), (Some(at(base)), None, None));
         assert_eq!(source.detail, (detail != 0).then(|| at(detail)));
         let (mask, mode) = if mask == base { (SpecularMask::BaseAlpha, SpecularMode::BaseAlpha) } else { (SpecularMask::Texture(at(mask)), SpecularMode::GlowAlpha) };
-        let fallback = SpecularSource { image: at(texels), combine: None, cube: false, env_map: None, mask, tint: None, stages: Some(at(mix)) };
+        let picture = StagePicture { texture: at(texels), cube: false, wet: None };
+        let fallback = SpecularSource { picture, combine: None, env_map: None, mask, tint: None, stages: Some(at(mix)) };
         assert_eq!(source.specular, Some(fallback));
         let (picture, params) = game.specular_layer(source).unwrap();
         assert_eq!((params.mode, params.coords), (mode, SpecularCoords::BaseUv));
@@ -1218,6 +1670,65 @@ fn a_reflection_that_mixes_water_and_a_cube_keeps_both_and_its_masks() {
         assert!(clock.tick(0.04, 0.04));
         clock.write(&mut next);
         assert_ne!(first, next);
+    }
+}
+
+#[test]
+fn the_shader_shares_only_the_outer_mapping_between_diffuse_and_reflection() {
+    let mut p = Paint::new("Coating");
+    p.package.property(p.shader, "Specular", PropertyType::Object, 0);
+    let [base, film] = [BASE, OWN].map(|a| p.texture("Layer", a));
+    let [pan, scale] = ["TexPanner", "TexScaler"].map(|class| p.mover(class));
+    let diffuse = p.moved(scale, base, [("UScale", 0.5), ("VScale", 1.0)]);
+    let shine = p.moved(scale, film, [("UScale", 0.25), ("VScale", 1.0)]);
+    let panels = [film, shine].map(|image| {
+        let surface = p.object(p.shader, "Panel", [("Diffuse", diffuse), ("Specular", image)]);
+        p.moved(pan, surface, PAN)
+    });
+    let (mut game, id) = open("separate-reflection-mapping", &[&p]);
+    for (surface, scale) in panels.into_iter().zip([1.0, 4.0]) {
+        let (source, state) = game.material_source(id, surface).unwrap();
+        assert_eq!(specular_params(source).unwrap().coords, SpecularCoords::BaseUv);
+        for (seconds, shift) in [(0.0, 0.0), (1.0, 0.25)] {
+            let row = |uv: &[UvModifier]| p2_assets::uv_matrix(uv, seconds, [2.0, 1.0])[0];
+            assert_eq!(row(&state.uv), [2.0, 0.0, 2.0 * shift]);
+            assert_eq!(row(&state.specular_uv), [scale, 0.0, scale * shift]);
+        }
+    }
+}
+
+#[test]
+fn a_flat_reflection_plays_its_own_wet_texture_beside_a_still_base() {
+    let mut p = Paint::new("Lava");
+    p.package.property(p.shader, "Specular", PropertyType::Object, 0);
+    let (water, texels) = p.ripples();
+    let rock = p.texture("Rock", BASE);
+    let scaler = p.mover("TexScaler");
+    let [diffuse, shine] = [rock, water].map(|input| p.moved(scaler, input, [("UScale", 0.5), ("VScale", 0.5)]));
+    let [lava, bare] = [shine, texels].map(|specular| p.object(p.shader, "Lava", [("Diffuse", diffuse), ("Specular", specular)]));
+    let (mut game, id) = open("wet-reflection", &[&p]);
+    let half = [UvModifier::Scaler { scale: [0.5; 2], offset: [0.0; 2] }];
+    let [wet, still] = [(lava, &half[..]), (bare, &half[..0])].map(|(surface, specular_uv)| {
+        let (source, state) = game.material_source(id, surface).unwrap();
+        assert_eq!((state.blending, state.uv.as_slice(), state.specular_uv.as_slice()), (Some(Blending::Opaque), &half[..], specular_uv));
+        assert!(game.source_layers(source, TextureDecode::Keep).unwrap().picture.into_parts().1.is_none());
+        let (picture, params) = game.specular_layer(source).unwrap();
+        assert_eq!((params.mode, params.coords), (SpecularMode::Add, SpecularCoords::BaseUv));
+        picture.into_parts()
+    });
+    assert!(still.1.is_none());
+    let (source, _) = game.material_source(id, water).unwrap();
+    let base = game.source_layers(source, TextureDecode::Keep).unwrap().picture.into_parts();
+    let [(mut shown, mut clock), (mut expected, mut base_clock)] = [wet, base].map(|(image, clock)| (image.data.unwrap(), clock.expect("a moving picture")));
+    assert!(matches!(clock, ImageAnimation::Procedural(_)));
+    assert_eq!(shown, expected);
+    for _ in 0..2 {
+        let before = shown.clone();
+        assert!(clock.tick(0.04, 0.04) && base_clock.tick(0.04, 0.04));
+        clock.write(&mut shown);
+        base_clock.write(&mut expected);
+        assert_ne!(shown, before);
+        assert_eq!(shown, expected);
     }
 }
 
@@ -1298,11 +1809,11 @@ fn a_reflection_runs_in_stages_only_with_one_cube_over_a_plain_base() {
     let at = |reference| (id, export_index(reference).unwrap());
     for (case, material, mixture) in staged {
         let specular = game.material_source(id, material).unwrap().0.specular.unwrap();
-        assert_eq!((specular.stages, specular.cube), (Some(at(mixture)), false), "{case}");
+        assert_eq!((specular.stages, specular.picture.cube), (Some(at(mixture)), false), "{case}");
     }
     for (case, material, cube) in flat {
         let specular = game.material_source(id, material).unwrap().0.specular.unwrap();
-        assert_eq!((specular.stages, specular.cube), (None, cube), "{case}");
+        assert_eq!((specular.stages, specular.picture.cube), (None, cube), "{case}");
     }
 }
 
@@ -1426,7 +1937,7 @@ fn a_combined_shader_keeps_the_tint_opacity_and_separate_reflection_mask() {
         let images: Vec<_> = program.stages.iter().filter_map(|s| Some(s.texture.as_ref()?.picture.texture)).collect();
         assert_eq!(images, [at(base), at(mask)]);
         let specular = source.specular.unwrap();
-        assert_eq!((specular.image, specular.mask), (at(sky), SpecularMask::Texture(at(reflection_mask))));
+        assert_eq!((specular.picture.texture, specular.mask), (at(sky), SpecularMask::Texture(at(reflection_mask))));
         let (image, params) = game.specular_layer(source).unwrap();
         assert_eq!((params.mode, params.coords, params.world), (SpecularMode::GlowAlpha, SpecularCoords::Cube, true));
         let faces = image.into_first_frame().data.unwrap();
@@ -1793,7 +2304,7 @@ fn a_still_glow_and_a_reflection_keep_separate_masks() {
         let (alpha, source, state) = drawn(&mut game, id, shader);
         assert_eq!((alpha, source.glow, state.blending), (alphas, baked, Some(Blending::Opaque)));
         let specular = source.specular.unwrap();
-        assert_eq!((specular.image, specular.mask), (at(sky), SpecularMask::Texture(at(mask))));
+        assert_eq!((specular.picture.texture, specular.mask), (at(sky), SpecularMask::Texture(at(mask))));
         assert_eq!(specular_params(source).unwrap().mode, SpecularMode::BaseAlpha);
         assert_eq!(glow_alphas(&mut game, source), COVER);
     }
@@ -1940,7 +2451,7 @@ fn a_monitor_that_glows_with_its_own_picture_reflects_a_flat_texture() {
         assert_eq!((source.texture, source.glow), (Some(at(screen)), Some(GlowSource::DiffuseMask(at(cover)))));
         let specular = source.specular.unwrap();
         let alpha = if mask == screen { SpecularMask::BaseAlpha } else { SpecularMask::Texture(at(mask)) };
-        assert_eq!((specular.image, specular.cube, specular.mask), (at(flat), false, alpha));
+        assert_eq!((specular.picture.texture, specular.picture.cube, specular.mask), (at(flat), false, alpha));
         let (_, params) = game.specular_layer(source).unwrap();
         assert_eq!((params.mode, params.coords, params.world), (SpecularMode::BaseAlpha, SpecularCoords::EnvMap, true));
         let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
@@ -2096,7 +2607,7 @@ fn the_reflection_mask_stays_on_the_mesh_when_only_the_diffuse_moves() {
     assert_eq!((source.stages, source.opacity), (Some(at(wheel)), Some(Opacity::Texture(at(base)))));
     assert_eq!(state.combiner_uv, 0);
     let reflected = source.specular.unwrap();
-    assert_eq!((reflected.image, reflected.mask), (at(cube), SpecularMask::Texture(at(mask))));
+    assert_eq!((reflected.picture.texture, reflected.mask), (at(cube), SpecularMask::Texture(at(mask))));
     let params = game.specular_layer(source).unwrap().1;
     assert_eq!((params.mode, params.coords), (SpecularMode::GlowAlpha, SpecularCoords::Cube));
     let layers = game.source_layers(source, TextureDecode::Keep).unwrap();
@@ -2109,6 +2620,129 @@ fn the_reflection_mask_stays_on_the_mesh_when_only_the_diffuse_moves() {
     }), [5, 6, 7, 4]);
     for unsupported in [moved, animated, above] {
         assert!(game.material_source(id, unsupported).unwrap().0.stages.is_none());
+    }
+}
+
+#[test]
+fn a_window_keeps_its_larger_opacity_under_an_unmasked_reflection() {
+    let mut p = Paint::new("Windows");
+    for field in ["Specular", "SpecularityMask"] {
+        p.package.property(p.shader, field, PropertyType::Object, 0);
+    }
+    let env = p.mover("TexEnvMap");
+    let paint = [[30, 20, 10, 255]; 4];
+    let levels: Vec<_> = (0..16).map(|i| [9, 9, 9, 17 * i]).collect();
+    let (base, mask) = (p.picture("Glass", [2, 2], &paint), p.picture("Panes", [4, 4], &levels));
+    let flat = p.picture("Street", [1, 1], &[[200, 150, 100, 255]]);
+    let sky = p.cube([flat; 6]);
+    let windows = [(flat, SpecularCoords::EnvMap), (sky, SpecularCoords::Cube)].map(|(shine, coords)| {
+        let reflected = p.moved(env, shine, []);
+        (p.object(p.shader, "Window", [("Diffuse", base), ("Opacity", mask), ("Specular", reflected)]), shine, coords)
+    });
+    let (mut game, id) = open("window-reflections", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    for (window, shine, coords) in windows {
+        let (source, state) = game.material_source(id, window).unwrap();
+        assert_eq!((source.stages, source.opacity, state.blending), (Some(at(window)), Some(Opacity::Texture(at(mask))), Some(Blending::Alpha)));
+        let specular = source.specular.unwrap();
+        assert_eq!((specular.picture.texture, specular.mask, specular.stages), (at(shine), SpecularMask::None, None));
+        let (_, params) = game.specular_layer(source).unwrap();
+        assert_eq!(params, SpecularParams { mode: SpecularMode::Add, world: true, constant: 1.0, coords });
+        assert!(game.source_layers(source, TextureDecode::Keep).unwrap().glow.is_none());
+
+        let program = game.combiner_program(at(window)).unwrap();
+        let pictures: Vec<_> = program.stages.into_iter().filter_map(|stage| Some(stage.texture?.picture)).collect();
+        assert_eq!(pictures.iter().map(|picture| picture.texture).collect::<Vec<_>>(), [at(mask), at(base)]);
+        for (picture, (side, texels)) in pictures.into_iter().zip([(4, levels.concat()), (2, paint.concat())]) {
+            let image = game.stage_image(picture).unwrap().into_first_frame();
+            assert_eq!((image.width(), image.height()), (side, side));
+            assert_eq!(image.data.unwrap(), texels);
+        }
+    }
+}
+
+#[test]
+fn a_small_dxt_reflection_mask_reads_the_saved_alpha_inside_each_block() {
+    let mut p = Paint::new("Polish");
+    for field in ["Specular", "SpecularityMask"] {
+        p.package.property(p.shader, field, PropertyType::Object, 0);
+    }
+    let base = p.picture("Metal", [4, 4], &[[36, 24, 12, 210]; 16]);
+    let (env, street) = (p.mover("TexEnvMap"), p.texture("Street", SECOND));
+    let shine = p.moved(env, street, []);
+    let mut block = vec![255; 16];
+    block[0] = 0x21;
+    block[2] = 0x43;
+    let mask = p.package.texture(p.texture, "Gloss", vec![([2, 2], block), ([1, 1], vec![0x99; 16])]);
+    p.package.default_value(mask, "Format", DefaultValue::Byte(7));
+    let metal = p.object(p.shader, "Polish", [("Diffuse", base), ("Specular", shine), ("SpecularityMask", mask)]);
+    let (mut game, id) = open("reflection-small-mask", &[&p]);
+    let (source, _) = game.material_source(id, metal).unwrap();
+    assert_eq!(game.specular_layer(source).unwrap().1.mode, SpecularMode::GlowAlpha);
+    let layers = game.source_layers(source, TextureDecode::Keep).unwrap();
+    let image = layers.glow.unwrap().into_first_frame();
+    assert_eq!((image.width(), image.height(), image.texture_descriptor.mip_level_count), (2, 2, 2));
+    assert_eq!(rgba_of(&image), [17, 34, 51, 68, 153].map(|a| [0, 0, 0, a]).concat());
+}
+
+#[test]
+fn an_opaque_colour_and_its_reflection_mask_play_at_their_own_rates() {
+    const COLORS: [[u8; 4]; 2] = [[200, 20, 30, 10], [40, 180, 60, 90]];
+    const SHINE: [u8; 2] = [50, 220];
+    let mut p = Paint::new("Screens");
+    for field in ["Specular", "SpecularityMask"] {
+        p.package.property(p.shader, field, PropertyType::Object, 0);
+    }
+    p.package.property(p.texture, "AnimNext", PropertyType::Object, 0);
+    p.package.property(p.texture, "MaxFrameRate", PropertyType::Float, 0);
+    let color_frames = COLORS.map(|[r, g, b, a]| [[b, g, r, a]; 2]);
+    let mask_frames = SHINE.map(|alpha| [[70, 50, 90, alpha]; 2]);
+    let [film, gloss] = [(color_frames, 10.0), (mask_frames, 20.0)].map(|(frames, rate)| {
+        let [first, second] = frames.map(|bgra| p.picture("Film", [2, 1], &bgra));
+        p.package.default_value(first, "AnimNext", DefaultValue::Object(second));
+        p.package.default_value(second, "AnimNext", DefaultValue::Object(first));
+        p.package.default_value(first, "MaxFrameRate", DefaultValue::Float(rate));
+        first
+    });
+    let [still, fixed] = [color_frames[0], mask_frames[0]].map(|bgra| p.picture("Still", [2, 1], &bgra));
+    let large = p.picture("Large", [4, 2], &[mask_frames[0][0]; 8]);
+    let (env, street) = (p.mover("TexEnvMap"), p.texture("Street", SECOND));
+    let shine = p.moved(env, street, []);
+    let screens = [
+        (film, gloss, &COLORS[..], &SHINE[..]),
+        (film, fixed, &COLORS[..], &SHINE[..1]),
+        (still, gloss, &COLORS[..1], &SHINE[..]),
+        (still, large, &COLORS[..1], &SHINE[..1]),
+        (still, fixed, &COLORS[..1], &SHINE[..1]),
+    ].map(|(color, mask, colors, alphas)| {
+        let screen = p.object(p.shader, "Screen", [("Diffuse", color), ("Specular", shine), ("SpecularityMask", mask)]);
+        (screen, mask == fixed && color == still, colors, alphas)
+    });
+    let (mut game, id) = open("reflection-mask-clocks", &[&p]);
+    for (case, (screen, shared, colors, alphas)) in screens.into_iter().enumerate() {
+        let (source, state) = game.material_source(id, screen).unwrap();
+        assert_eq!((state.blending, source.opacity), (Some(Blending::Opaque), None), "case {case}");
+        let params = game.specular_layer(source).unwrap().1;
+        let mode = if shared { SpecularMode::BaseAlpha } else { SpecularMode::GlowAlpha };
+        assert_eq!((params.mode, params.coords), (mode, SpecularCoords::EnvMap), "case {case}");
+        let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
+        if shared {
+            assert!(glow.is_none());
+            assert_eq!(rgba_of(&picture.into_first_frame())[..4], [200, 20, 30, 50]);
+            continue;
+        }
+        let mut layers = [picture, glow.unwrap()].map(Picture::into_parts);
+        assert_eq!(layers.each_ref().map(|(_, clock)| clock.is_some()), [colors.len() > 1, alphas.len() > 1], "case {case}");
+        for tick in 0..=4 {
+            let [color, mask] = layers.each_mut().map(|(image, clock)| {
+                if let Some(clock) = clock && tick > 0 && clock.tick(0.06, 0.0) {
+                    clock.write(image.data.as_mut().unwrap());
+                }
+                rgba_of(image)
+            });
+            assert_eq!(color[..4], colors[tick / 2 % colors.len()], "case {case} tick {tick}");
+            assert_eq!(mask[..4], [0, 0, 0, alphas[tick % alphas.len()]], "case {case} tick {tick}");
+        }
     }
 }
 
@@ -2399,6 +3033,67 @@ fn a_ui_flipbook_gives_every_frame_and_mip_the_same_alpha_rule() {
             clock.write(&mut data);
             assert_eq!(&data, expected, "{style:?}");
         }
+    }
+}
+
+#[test]
+fn a_primed_flipbook_leaves_its_first_frame_at_once_and_loops_where_its_chain_ends() {
+    const OPENING: u8 = 10;
+    const MIDDLE: u8 = 20;
+    const END: u8 = 30;
+    for (folder, tail, [wrapped, later, last]) in [
+        ("flipbook-loop", Some(0), [OPENING, MIDDLE, END]),
+        ("flipbook-intro", Some(1), [MIDDLE, END, MIDDLE]),
+        ("flipbook-null-tail", None, [OPENING, MIDDLE, END]),
+    ] {
+        let mut p = Paint::new("Monitor");
+        for (field, kind) in [("AnimNext", PropertyType::Object), ("MaxFrameRate", PropertyType::Float), ("PrimeCount", PropertyType::Byte)] {
+            p.package.property(p.texture, field, kind, 0);
+        }
+        let film = [("Intro", OPENING), ("Loop", MIDDLE), ("End", END)].map(|(name, green)| p.picture(name, [2, 1], &[[0, green, 0, 255]; 2]));
+        for (frame, next) in film.into_iter().zip([Some(1), Some(2), tail]) {
+            if let Some(next) = next {
+                p.package.default_value(frame, "AnimNext", DefaultValue::Object(film[next]));
+            }
+        }
+        p.package.default_value(film[0], "MaxFrameRate", DefaultValue::Float(0.7));
+        p.package.default_value(film[0], "PrimeCount", DefaultValue::Byte(1));
+
+        for field in ["SelfIllumination", "Specular", "SpecularityMask"] {
+            p.package.property(p.shader, field, PropertyType::Object, 0);
+        }
+        let env = p.mover("TexEnvMap");
+        let flat = p.texture("Glass", SECOND);
+        let shine = p.moved(env, flat, []);
+        let screen = p.object(p.shader, "Screen", [("Diffuse", film[0]), ("SelfIllumination", film[0]), ("Specular", shine), ("SpecularityMask", film[0])]);
+        let (mut game, id) = open(folder, &[&p]);
+        let (source, state) = game.material_source(id, screen).unwrap();
+        assert!(state.unlit);
+        assert_eq!(source.specular.unwrap().mask, SpecularMask::BaseAlpha);
+        let mut variants = Vec::from(animated_paths(&mut game, source));
+        for style in [None, Some(TileStyle::Masked), Some(TileStyle::Translucent)] {
+            let (image, clock) = game.ui_picture(id, film[0], style).unwrap().0.into_parts();
+            variants.push((image.data.unwrap(), clock.unwrap()));
+        }
+        for (variant, (pixels, clock)) in variants.iter_mut().enumerate() {
+            for (delta, changed, green) in [(0.0, false, OPENING), (0.5, true, MIDDLE), (0.5, false, MIDDLE), (0.5, true, END), (1.5, true, wrapped), (1.5, true, later)] {
+                assert_eq!(clock.tick(delta, 0.0), changed, "{folder} {variant} {green}");
+                if changed {
+                    clock.write(pixels);
+                }
+                assert_eq!(pixels[1], green, "{folder} {variant}");
+            }
+        }
+
+        let (mut styled, _) = game.ui_picture(id, film[0], Some(TileStyle::Masked)).unwrap();
+        styled.sync_flipbook(&variants[0].1);
+        let (image, clock) = styled.into_parts();
+        let (mut pixels, mut clock) = (image.data.unwrap(), clock.unwrap());
+        assert_eq!(pixels[1], later, "{folder}");
+        assert!(!clock.tick(0.5, 0.0), "{folder}");
+        assert!(clock.tick(1.0, 0.0), "{folder}");
+        clock.write(&mut pixels);
+        assert_eq!(pixels[1], last, "{folder}");
     }
 }
 

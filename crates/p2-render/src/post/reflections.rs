@@ -21,7 +21,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, Msaa, ViewTarget};
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 use bevy::transform::TransformSystems;
@@ -30,7 +30,10 @@ use bevy::transform::components::GlobalTransform;
 use crate::world::components::SceneView;
 use p2_host::settings::{ModernLevel, Settings};
 use crate::effects::particle_frame::DrawnParticles;
-use crate::gpu::screen_pass::{PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, prepare_pass_uniforms, screen_pipeline, tag_pass_views};
+use crate::gpu::screen_pass::{
+    PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_view_pass, follow_view_pass, half_texture, half_viewport, prepare_pass_uniforms,
+    screen_pipeline, tag_pass_views, visible_depth,
+};
 use crate::modern::modern_level;
 use crate::gpu::shaders::{ShaderDef, add_libraries, add_shaders};
 use crate::gpu::stage_encoder::{AfterOpaque, StageEncoder};
@@ -253,15 +256,16 @@ fn init_reflections_pipeline(mut commands: Commands, render_device: Res<RenderDe
             binding_types::texture_2d(TextureSampleType::Depth),
             binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
             binding_types::uniform_buffer::<Reflections>(true),
+            binding_types::texture_2d(TextureSampleType::Depth),
         )
     };
     let trace = BindGroupLayoutDescriptor::new(MARCH_LABEL, &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, scene_entries()));
-    let (scene, scene_sampler, depth, normals, uniform) = scene_entries();
+    let (scene, scene_sampler, depth, normals, uniform, current_depth) = scene_entries();
     let composite = BindGroupLayoutDescriptor::new(
         LABEL,
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (scene, scene_sampler, depth, normals, uniform, binding_types::texture_2d(TextureSampleType::Float { filterable: false })),
+            (scene, scene_sampler, depth, normals, uniform, current_depth, binding_types::texture_2d(TextureSampleType::Float { filterable: false })),
         ),
     );
     let sampler = render_device.create_sampler(&SamplerDescriptor {
@@ -308,42 +312,44 @@ fn prepare_reflection_views(
 }
 
 fn reflect(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &ReflectionsView, &PassUniformOffset<Reflections>)>,
+    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &ViewDepthStencilTexture, &ReflectionsView, &PassUniformOffset<Reflections>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ReflectionsPipeline>,
     buffer: Res<PassUniforms<Reflections>>,
-    mut trace_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureViewId, BufferId)>>,
-    mut composite_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureViewId, BufferId, TextureViewId)>>,
+    mut trace_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureId, TextureViewId, BufferId)>>,
+    mut composite_groups: Local<ViewBindGroups<(TextureViewId, TextureId, TextureId, TextureViewId, BufferId, TextureViewId)>>,
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
-    let (target, prepass, prepared, offset) = view.into_inner();
-    let (Some(trace), Some(composite), Some(depth), Some(depth_texture), Some(normals), Some(uniform), Some(uniforms)) = (
+    let (target, prepass, view_depth, prepared, offset) = view.into_inner();
+    let (Some(trace), Some(composite), Some(depth), Some(depth_texture), Some(current_depth), Some(normals), Some(uniform), Some(uniforms)) = (
         pipeline_cache.get_render_pipeline(prepared.trace),
         pipeline_cache.get_render_pipeline(prepared.composite),
         prepass.depth_only_view(),
         prepass.depth.as_ref().map(|depth| depth.texture.texture.id()),
+        visible_depth(view_depth),
         prepass.normal_view(),
         buffer.0.binding(),
         buffer.0.buffer().map(|uniforms| uniforms.id()),
     ) else {
         return;
     };
+    let current_texture = view_depth.texture().id();
     let post = target.post_process_write();
     let device = ctx.render_device();
     let traced = &prepared.traced.default_view;
-    let trace_group = trace_groups.get_or_make(entity, (post.source.id(), depth_texture, normals.id(), uniforms), || {
+    let trace_group = trace_groups.get_or_make(entity, (post.source.id(), depth_texture, current_texture, normals.id(), uniforms), || {
         device.create_bind_group(
             MARCH_LABEL,
             &pipeline_cache.get_bind_group_layout(&pipeline.trace),
-            &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform.clone())),
+            &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform.clone(), current_depth)),
         )
     });
-    let composite_group = composite_groups.get_or_make(entity, (post.source.id(), depth_texture, normals.id(), uniforms, traced.id()), || {
+    let composite_group = composite_groups.get_or_make(entity, (post.source.id(), depth_texture, current_texture, normals.id(), uniforms, traced.id()), || {
         device.create_bind_group(
             LABEL,
             &pipeline_cache.get_bind_group_layout(&pipeline.composite),
-            &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform, traced)),
+            &BindGroupEntries::sequential((post.source, &pipeline.sampler, depth, normals, uniform, current_depth, traced)),
         )
     });
     ScreenStep { label: MARCH_LABEL, pipeline: trace, bind_group: trace_group }.draw_into(&mut ctx, &[traced], offset.0);

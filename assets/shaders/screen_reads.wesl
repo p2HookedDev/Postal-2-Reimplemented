@@ -13,7 +13,6 @@ const SCREEN_AO_DEPTH_SHARE: f32 = 0.08;
 const SCREEN_AO_DEPTH_UNITS: f32 = 10.0;
 const SCREEN_AO_LEAST_WEIGHT: f32 = 1e-3;
 const SCREEN_DEPTH_LEAST: f32 = 1e-6;
-const SCREEN_DEPTH_UNREAD: f32 = -1.0;
 
 const SCREEN_WRITTEN: u32 = 1u;
 const SCREEN_AO_ROWS: u32 = 2u;
@@ -32,9 +31,12 @@ fn screen_header(screen: u32) -> u32 {
 const SCREEN_PROBE_UNITS: f32 = 2.0;
 const SCREEN_PROBE_SHARE: f32 = 0.005;
 
-@if(SCREEN_SUN)
-fn on_screen_surface(frag: vec4<f32>) -> bool {
-@if(SCREEN_PROBED && BINDLESS && DEPTH_PREPASS) {
+fn on_screen_surface(frag: vec4<f32>, header: u32) -> bool {
+@if((SCREEN_PROBED || !SCREEN_SUN) && BINDLESS && DEPTH_PREPASS) {
+@if(!SCREEN_SUN)
+    if (header & SCREEN_AO_ROWS) == 0u {
+        return false;
+    }
     let own = screen_distance(frag.z);
     let held = screen_distance(textureLoad(depth_prepass_texture, vec2<u32>(frag.xy), 0));
     return abs(held - own) <= SCREEN_PROBE_UNITS + SCREEN_PROBE_SHARE * own;
@@ -71,20 +73,16 @@ fn screen_ao_texel(screen: u32, at: vec2<u32>, ao_from: u32) -> vec3<f32> {
     return vec3<f32>(vec3(held, held >> 8u, held >> 16u) & vec3(255u)) / 255.0;
 }
 
-fn screen_ao(screen: u32, frag: vec2<f32>, header: u32, depth: f32) -> vec3<f32> {
+fn screen_ao(screen: u32, frag: vec4<f32>, header: u32, on_screen: bool) -> vec3<f32> {
 @if(BINDLESS && DEPTH_PREPASS) {
-    if (header & SCREEN_AO_ROWS) == 0u {
+    if !on_screen || (header & SCREEN_AO_ROWS) == 0u {
         return vec3(1.0);
     }
-    let pixel = vec2<u32>(frag);
+    let pixel = vec2<u32>(frag.xy);
     let full = textureDimensions(depth_prepass_texture);
     let last = (full + 1u) / 2u - 1u;
     let ao_from = SCREEN_SUN_FROM + (full.y + SCREEN_SUN_PIXELS - 1u) / SCREEN_SUN_PIXELS;
-    var own_depth = depth;
-    if own_depth == SCREEN_DEPTH_UNREAD {
-        own_depth = textureLoad(depth_prepass_texture, pixel, 0);
-    }
-    let own = screen_distance(own_depth);
+    let own = screen_distance(frag.z);
     let tolerance = SCREEN_AO_DEPTH_SHARE * own + SCREEN_AO_DEPTH_UNITS;
     let low = pixel / 2u;
     let between = vec2<f32>(pixel % 2u) * 0.5;
@@ -110,7 +108,7 @@ fn screen_ao(screen: u32, frag: vec2<f32>, header: u32, depth: f32) -> vec3<f32>
         }
     }
     if weight < SCREEN_AO_LEAST_WEIGHT {
-        return screen_ao_texel(screen, min(low, last), ao_from);
+        return vec3(1.0);
     }
     return sum / weight;
 }

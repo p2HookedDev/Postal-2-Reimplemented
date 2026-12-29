@@ -386,7 +386,7 @@ impl RoqDecoder {
     }
 
     pub fn advance_frame(&mut self) -> Result<bool, RoqError> {
-        Ok(self.decode_frame(false)?.is_some())
+        Ok(self.decode_frame(None)?.is_some())
     }
 
     /// RGBA bytes of the most recently decoded picture, in row order.
@@ -400,11 +400,14 @@ impl RoqDecoder {
     }
 
     pub fn next_sound(&mut self) -> Result<Option<(Vec<i16>, u16)>, RoqError> {
-        self.decode_frame(true)
+        let mut audio = Vec::new();
+        let channels = self.decode_frame(Some(&mut audio))?;
+        Ok(channels.map(|count| (audio, count)))
     }
 
-    fn decode_frame(&mut self, with_sound: bool) -> Result<Option<(Vec<i16>, u16)>, RoqError> {
-        let (mut audio, mut channels) = (Vec::new(), 0);
+    // Some(0) is a silent picture. Only the end of the stream returns None.
+    fn decode_frame(&mut self, mut audio: Option<&mut Vec<i16>>) -> Result<Option<u16>, RoqError> {
+        let mut channels = 0;
         let mut r = Reader::new(&self.data, self.pos, 0);
         while r.remaining() > 0 {
             let (chunk, payload) = r.chunk_with_payload()?;
@@ -417,11 +420,12 @@ impl RoqDecoder {
                 ID_CODEBOOK => self.video.load_codebook(payload, chunk.arg)?,
                 ID_VQ => {
                     self.video.decode_vq(payload, chunk.arg)?;
-                    return Ok(Some((audio, channels)));
+                    return Ok(Some(channels));
                 }
-                ID_SOUND_MONO | ID_SOUND_STEREO if with_sound => {
+                ID_SOUND_MONO | ID_SOUND_STEREO => {
+                    let Some(out) = audio.as_deref_mut() else { continue };
                     let stereo = chunk.id == ID_SOUND_STEREO;
-                    decode_sound(payload.data, chunk.arg, stereo, &mut audio);
+                    decode_sound(payload.data, chunk.arg, stereo, out);
                     channels = if stereo { 2 } else { 1 };
                 }
                 _ => {}

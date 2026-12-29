@@ -166,7 +166,21 @@ impl CombineOps {
     }
 }
 
+impl<T> Stage<T> {
+    fn bitmap(texture: T, invert: bool) -> Self {
+        Self {
+            texture: Some(texture),
+            color: Combine::select(Arg::TEXTURE),
+            alpha: Combine::select(Arg::TEXTURE.complemented(invert)),
+        }
+    }
+}
+
 impl<T> StageProgram<T> {
+    pub fn bitmap(texture: T) -> Self {
+        Self { stages: vec![Stage::bitmap(texture, ALPHA_AS_DRAWN)], factor: None }
+    }
+
     pub fn rgba(&self, mut sample: impl FnMut(&T) -> [u8; 4]) -> [u8; 4] {
         self.evaluate([1.0; 4], |texture| sample(texture).map(|c| f32::from(c) / 255.0)).map(p2_math::color_byte)
     }
@@ -270,11 +284,7 @@ fn draw<T: Clone>(input: &Input<T>, invert: bool, program: &mut StageProgram<T>)
             let factor = Combine::select(Arg::of(Source::Factor));
             program.push(Stage { texture: None, color: factor, alpha: factor })
         }
-        Input::Bitmap(texture) => program.push(Stage {
-            texture: Some(texture.clone()),
-            color: Combine::select(Arg::TEXTURE),
-            alpha: Combine::select(Arg::TEXTURE.complemented(invert)),
-        }),
+        Input::Bitmap(texture) => program.push(Stage::bitmap(texture.clone(), invert)),
         Input::Combiner(node) => combine(node, invert, program),
         Input::Missing => Ok(()),
         Input::Unsupported => Err(CombinerError::Unsupported),

@@ -1,8 +1,7 @@
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::Handle;
-use bevy::camera::Camera;
+use bevy::camera::{Camera, CameraUpdateSystems};
 use bevy::core_pipeline::FullscreenShader;
-use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, Resource, With};
@@ -11,10 +10,10 @@ use bevy::math::{Mat4, Vec3, Vec4};
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, ColorTargetState, ColorWrites, FilterMode, PipelineCache, RenderPipelineDescriptor, Sampler,
-    SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, TextureFormat, TextureSampleType, TextureViewId, binding_types,
+    SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline, TextureFormat, TextureId, TextureSampleType, TextureViewId, binding_types,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::ViewTarget;
+use bevy::render::view::{ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{RenderApp, RenderStartup};
 use bevy::shader::Shader;
 use bevy::transform::components::GlobalTransform;
@@ -26,6 +25,7 @@ use crate::FrameSteps;
 use crate::effects::particle_frame::DrawnParticles;
 use crate::gpu::screen_pass::{
     PassPipelineId, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, add_screen_pass, add_view_pass, filtered_texture_and_sampler, follow_view_pass, screen_pipeline,
+    tag_pass_views, visible_depth,
 };
 use crate::gpu::shaders::{add_shaders, shader_handle};
 use crate::modern::modern_level;
@@ -53,7 +53,7 @@ impl Plugin for HeatHazePlugin {
         }
         add_shaders(app, [FILE]);
         add_view_pass::<SceneHeat>(app);
-        app.add_systems(PostUpdate, follow_heat.after(TransformSystems::Propagate));
+        app.add_systems(PostUpdate, follow_heat.after(TransformSystems::Propagate).after(CameraUpdateSystems).after(tag_pass_views));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -173,22 +173,22 @@ impl SpecializedRenderPipeline for HeatPipeline {
 }
 
 fn draw_heat(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &PassPipelineId<SceneHeat>, &PassUniformOffset<SceneHeat>)>,
+    view: ViewQuery<(&ViewTarget, &ViewDepthStencilTexture, &PassPipelineId<SceneHeat>, &PassUniformOffset<SceneHeat>)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<HeatPipeline>,
     buffer: Res<PassUniforms<SceneHeat>>,
-    mut groups: Local<ViewBindGroups<(TextureViewId, TextureViewId, BufferId)>>,
+    mut groups: Local<ViewBindGroups<(TextureViewId, TextureId, BufferId)>>,
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
-    let (target, prepass, id, offset) = view.into_inner();
+    let (target, view_depth, id, offset) = view.into_inner();
     let (Some(render_pipeline), Some(depth), Some(uniform), Some(uniforms)) =
-        (pipeline_cache.get_render_pipeline(id.0), prepass.depth_only_view(), buffer.0.binding(), buffer.0.buffer().map(|uniforms| uniforms.id()))
+        (pipeline_cache.get_render_pipeline(id.0), visible_depth(view_depth), buffer.0.binding(), buffer.0.buffer().map(|uniforms| uniforms.id()))
     else {
         return;
     };
     let post = target.post_process_write();
-    let bind_group = groups.get_or_make(entity, (post.source.id(), depth.id(), uniforms), || {
+    let bind_group = groups.get_or_make(entity, (post.source.id(), view_depth.texture().id(), uniforms), || {
         ctx.render_device().create_bind_group(LABEL, &pipeline_cache.get_bind_group_layout(&pipeline.layout), &BindGroupEntries::sequential((post.source, &pipeline.sampler, uniform, depth)))
     });
     ScreenStep { label: LABEL, pipeline: render_pipeline, bind_group }.draw_into(&mut ctx, &[post.destination], offset.0);

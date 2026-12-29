@@ -182,14 +182,11 @@ fn a_masked_shader_moves_and_tints_its_stages_beside_the_baked_picture() {
     }
 }
 
-#[test]
-fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene() {
-    use crate::world::scene::SectionView;
-    use bevy::prelude::{AlphaMode, StandardMaterial};
+fn pool_package() -> PackageBuilder {
     use p2_test_package::DefaultValue;
 
     let mut p = PackageBuilder::new("Pool");
-    let [texture, cube, constant, shader, combiner] = ["Texture", "Cubemap", "ConstantColor", "Shader", "Combiner"].map(|class| p.class(class, None));
+    let [texture, cube, constant, shader, combiner, env] = ["Texture", "Cubemap", "ConstantColor", "Shader", "Combiner", "TexEnvMap"].map(|class| p.class(class, None));
     for name in ["Diffuse", "Opacity", "Specular", "SpecularityMask", "SelfIllumination", "SelfIlluminationMask"] {
         p.property(shader, name, PropertyType::Object, 0);
     }
@@ -200,8 +197,8 @@ fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene()
     p.property(combiner, "CombineOperation", PropertyType::Byte, 0);
     let faces = p.property(cube, "Faces", PropertyType::Object, 0);
     p.array_dim(faces, 6);
-    let [base, mask, gloss] = ["Base", "Mask", "Gloss"].map(|name| {
-        let image = p.texture(texture, name, vec![([1, 1], vec![115; 4])]);
+    let [base, mask, gloss, film] = [("Base", [115; 4]), ("Mask", [115; 4]), ("Gloss", [115; 4]), ("Film", [20, 30, 40, 210])].map(|(name, texel)| {
+        let image = p.texture(texture, name, vec![([1, 1], texel.to_vec())]);
         p.default_value(image, "Format", DefaultValue::Byte(5));
         image
     });
@@ -217,7 +214,7 @@ fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene()
         p.default_value(product, "CombineOperation", DefaultValue::Byte(p2_assets::ColorOperation::Multiply as u8));
         product
     });
-    let [pond, glass] = [("Pond", stained, mask), ("Glass", reflected, dye)].map(|(name, color, alpha)| {
+    let [pond, _] = [("Pond", stained, mask), ("Glass", reflected, dye)].map(|(name, color, alpha)| {
         let surface = p.object(shader, name);
         p.default_value(surface, "Diffuse", DefaultValue::Object(color));
         p.default_value(surface, "Opacity", DefaultValue::Object(alpha));
@@ -225,15 +222,14 @@ fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene()
     });
     p.default_value(pond, "Specular", DefaultValue::Object(sky));
     p.default_value(pond, "SpecularityMask", DefaultValue::Object(gloss));
-    let [pane, mirror, clear, wall] = [("Pane", base, gloss), ("Mirror", base, base), ("Clear", base, 0), ("Wall", 0, gloss)].map(|(name, opacity, shine)| {
+    for (name, opacity, shine) in [("Pane", base, gloss), ("Mirror", base, base), ("Clear", base, 0), ("Wall", 0, gloss)] {
         let surface = p.object(shader, name);
         for (field, input) in [("Diffuse", base), ("Opacity", opacity), ("Specular", sky), ("SpecularityMask", shine)] {
             if input != 0 {
                 p.default_value(surface, field, DefaultValue::Object(input));
             }
         }
-        surface
-    });
+    }
     let tube = p.object(shader, "Tube");
     for field in ["Diffuse", "Opacity", "SelfIllumination", "SelfIlluminationMask"] {
         p.default_value(tube, field, DefaultValue::Object(base));
@@ -259,12 +255,33 @@ fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene()
     for (field, image) in [("Diffuse", mixed), ("SelfIllumination", mixed), ("SelfIlluminationMask", gloss), ("Opacity", base)] {
         p.default_value(fire, field, DefaultValue::Object(image));
     }
-    let system = p.write_to_temp("render-combined-shaders/System").unwrap();
+    p.property(env, "Material", PropertyType::Object, 0);
+    p.property(env, "EnvMapType", PropertyType::Byte, 0);
+    let room = p.object(env, "Room");
+    p.default_value(room, "Material", DefaultValue::Object(sky));
+    p.default_value(room, "EnvMapType", DefaultValue::Byte(0));
+    for (name, color, shine) in [("StainedSky", stained, sky), ("StainedRoom", stained, room), ("MixedSky", mixed, sky), ("MixedRoom", mixed, room)] {
+        let surface = p.object(shader, name);
+        for (field, input) in [("Diffuse", color), ("Specular", shine), ("SpecularityMask", film)] {
+            p.default_value(surface, field, DefaultValue::Object(input));
+        }
+    }
+    p
+}
+
+#[test]
+fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene() {
+    use crate::world::scene::SectionView;
+    use bevy::prelude::{AlphaMode, StandardMaterial};
+
+    let system = pool_package().write_to_temp("render-combined-shaders/System").unwrap();
     std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
     let mut library = Library::new(None);
     let (game, id) = library.open(system.parent().unwrap(), "System/Pool.u").unwrap();
     let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
     let cache = MaterialCache::default();
+    let [pane, tube, mirror, clear, wall, pond, glass, fire] = ["Pane", "Tube", "Mirror", "Clear", "Wall", "Pond", "Glass", "Fire"]
+        .map(|name| export_reference(game.export_by_path(&format!("Pool.{name}")).unwrap().1));
     for (surface, mode) in [(pane, 4.0), (tube, 4.0), (mirror, 2.0), (clear, 1.0), (wall, 2.0)] {
         let view = SectionView::textured(Handle::default(), cache.images(game, &mut assets, id, surface));
         let base = view.texture.clone();
@@ -288,6 +305,47 @@ fn separate_opacity_keeps_combined_colour_and_reflection_bindings_in_the_scene()
         assert_eq!((material.alpha_mode, material.base_color_texture), (mode, None));
         assert_eq!(textures.iter().flatten().count(), count);
         assert_eq!((view.glow.is_some(), reflection.is_some(), cube.is_some()), (surface != glass, surface == pond, surface == glass));
+    }
+}
+
+#[test]
+fn an_opaque_combined_colour_reflects_through_its_own_mask_without_changing_its_stages() {
+    use crate::world::scene::SectionView;
+    use crate::world::view::{SceneLights, section_standard};
+    use bevy::color::Color;
+    use bevy::material::AlphaMode;
+    use bevy::math::Vec4;
+    use p2_bevy_assets::library::SpecularMode;
+
+    let system = pool_package().write_to_temp("render-opaque-combined-shaders/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Pool.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    for (combined, inputs) in [("Stained", 1), ("Mixed", 3)] {
+        let mut drawn = |name: &str| SectionView::textured(Handle::default(), cache.skin_images(game, &mut assets, &SkinMaterial::Path(format!("Pool.{name}"))));
+        let bare = drawn(combined);
+        let bound = [("Sky", 0.0), ("Room", 1.0)].map(|(shine, world)| {
+            let view = drawn(&format!("{combined}{shine}"));
+            let staged = view.layers.stages.as_ref().unwrap();
+            assert_eq!((staged.images.role, staged.images.glow_mask, staged.tint), (StageRole::Diffuse, false, [1.0; 4]));
+            assert_eq!(view.layers.stages, bare.layers.stages);
+            let params = &view.layers.params;
+            assert_eq!(params.specular, Vec4::new(f32::from(SpecularMode::GlowAlpha as u8), world, 1.0, 0.0));
+            assert_eq!((params.detail.z, params.lighting, params.blend_cutoff, view.fullbright), (0.0, 0, 0.0, false));
+            let ([detail, reflection, flat], textures, stage_cube) = view.layers.images();
+            assert_eq!(textures.iter().flatten().count(), inputs);
+            assert!(detail.is_none() && flat.is_none() && stage_cube.is_none());
+            let material = view.layers.lit(section_standard(&view, SceneLights::Ignored));
+            assert_eq!((material.alpha_mode, material.base_color, material.base_color_texture), (AlphaMode::Opaque, Color::linear_rgba(1.0, 1.0, 1.0, 1.0), None));
+            [(material.emissive_texture, vec![0, 0, 0, 210]), (reflection, vec![115; 24])]
+        });
+        for (image, texels) in bound.into_iter().flatten() {
+            let image = image.expect("a bound image");
+            let (_, picture) = assets.images.iter().find(|(handle, _)| *handle == image).unwrap();
+            assert_eq!(picture.data.as_ref(), Some(&texels));
+        }
     }
 }
 
@@ -403,6 +461,106 @@ fn a_spinning_blade_turns_its_colour_and_leaves_its_opacity_and_reflection_mask_
     assert_eq!(picture(stage_0), ([SIDE, SIDE, 1], STEEL.to_vec()));
     assert_eq!(picture(base.emissive_texture), ([SIDE, SIDE, 1], vec![0, 0, 0, SHINE[3]]));
     assert_eq!(picture(specular), ([1, 1, 6], vec![140; 4]));
+}
+
+#[test]
+fn a_tinted_reflection_draws_its_imported_cube_in_camera_or_world_space() {
+    use super::super::mesh_sections::static_section;
+    use super::super::mesh_sections::tests::mesh_with;
+    use crate::world::mesh_light::DynamicLit;
+    use crate::world::scene::linear_tint;
+    use crate::world::shader_layers::PassState;
+    use crate::world::view::{SceneLights, section_standard};
+    use bevy::color::Color;
+    use bevy::material::AlphaMode;
+    use p2_bevy_assets::static_mesh_to_meshes;
+    use p2_test_package::DefaultValue as Value;
+
+    const RED: [u8; 4] = [204, 0, 0, 255];
+    const GLASS: [u8; 4] = [40, 90, 200, 128];
+    const TEXEL: [u8; 4] = [10, 20, 30, 64];
+
+    let mut skies = PackageBuilder::new("Skies");
+    let [texture, cube, env] = ["Texture", "Cubemap", "TexEnvMap"].map(|class| skies.class(class, None));
+    skies.property(texture, "Format", PropertyType::Byte, 0);
+    skies.property(env, "Material", PropertyType::Object, 0);
+    skies.property(env, "EnvMapType", PropertyType::Byte, 0);
+    let faces = skies.property(cube, "Faces", PropertyType::Object, 0);
+    skies.array_dim(faces, 6);
+    let [sky, torn] = ["Sky", "Torn"].map(|name| skies.object(cube, name));
+    for face in 0..6 {
+        let picture = skies.texture(texture, &format!("Face{face}"), vec![([1, 1], vec![30, 20, face, 100 + face])]);
+        skies.default_value(picture, "Format", Value::Byte(5));
+        skies.default_object_at(sky, "Faces", face, picture);
+        if face != 3 {
+            skies.default_object_at(torn, "Faces", face, picture);
+        }
+    }
+    for (name, input, kind) in [("Camera", sky, 1), ("World", sky, 0), ("Broken", torn, 1)] {
+        let map = skies.object(env, name);
+        skies.default_value(map, "Material", Value::Object(input));
+        skies.default_value(map, "EnvMapType", Value::Byte(kind));
+    }
+
+    let mut rooms = PackageBuilder::new("Rooms");
+    let rgba = rooms.struct_type("Color");
+    for member in ["B", "G", "R", "A"] {
+        rooms.property(rgba, member, PropertyType::Byte, 0);
+    }
+    let coat = rooms.class("ColorModifier", None);
+    for (field, kind) in [("Color", PropertyType::Struct(rgba)), ("Material", PropertyType::Object), ("AlphaBlend", PropertyType::Bool), ("RenderTwoSided", PropertyType::Bool)] {
+        rooms.property(coat, field, kind, 0);
+    }
+    for (name, class, input, color, alpha_blend, two_sided) in [
+        ("Panel", "TexEnvMap", "Camera", RED, false, true), ("Pane", "TexEnvMap", "World", GLASS, true, false),
+        ("Torn", "TexEnvMap", "Broken", RED, false, true), ("Bare", "Cubemap", "Sky", RED, false, true),
+    ] {
+        let input = rooms.import("Skies", ("Skies", class), input);
+        let modifier = rooms.object(coat, name);
+        for (field, value) in [("Material", Value::Object(input)), ("Color", Value::Color(color)), ("AlphaBlend", Value::Bool(alpha_blend)), ("RenderTwoSided", Value::Bool(two_sided))] {
+            rooms.default_value(modifier, field, value);
+        }
+    }
+    let folder = "render-tinted-reflection/System";
+    skies.write_to_temp(folder).unwrap();
+    let system = rooms.write_to_temp(folder).unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, _) = library.open(system.parent().unwrap(), "System/Rooms.u").unwrap();
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+
+    for path in ["Rooms.Torn", "Skies.Broken", "Rooms.Bare", "Skies.Sky"] {
+        assert!(cache.skin_at(game, &mut assets, &[Some(SkinMaterial::Path(path.into()))], 0).is_none(), "{path}");
+    }
+    let source = mesh_with(1);
+    let mut cubes = Vec::new();
+    for (name, input, color, alpha_blend, two_sided, code) in [("Panel", "Camera", RED, false, true, 2), ("Pane", "World", GLASS, true, false, 3)] {
+        let live = TintedSkin { material: format!("Skies.{input}"), color, two_sided, alpha_blend };
+        for skin in [SkinMaterial::Path(format!("Rooms.{name}")), SkinMaterial::Tinted(live)] {
+            let found = cache.skin_at(game, &mut assets, &[Some(skin)], 0).expect("a reflection without a Combiner");
+            let view = static_section(&mut static_mesh_to_meshes(&source).remove(0), &source, Some(found));
+            let staged = view.layers.diffuse_stages().expect("a staged cube");
+            assert_eq!(staged.images.program.rgba(|_| TEXEL), TEXEL);
+
+            let base = view.layers.lit(section_standard(&view, SceneLights::Ignored));
+            let [r, g, b, a] = linear_tint(Some(color));
+            assert_eq!(base.base_color, Color::linear_rgba(r, g, b, a));
+            assert!(base.base_color_texture.is_none() && base.emissive_texture.is_none());
+            assert_eq!((base.alpha_mode, base.double_sided), (if alpha_blend { AlphaMode::Blend } else { AlphaMode::Opaque }, two_sided));
+
+            let DynamicLit { layers, stage_0, stage_cube, specular, flat_specular, pass, .. } = DynamicLit::new(&view.layers);
+            assert_eq!(pass, PassState { depth_write: alpha_blend.then_some(true), ..Default::default() });
+            assert_eq!((layers.stage_count, layers.stages[0].ops.z, layers.stages[0].ops.w), (1, STAGE_CUBE, code));
+            assert!(stage_0.is_none() && specular.is_none() && flat_specular.is_none());
+            cubes.push(stage_cube.expect("a bound cube"));
+        }
+    }
+    assert!(cubes.iter().all(|cube| *cube == cubes[0]));
+    let (_, picture) = assets.images.iter().find(|(handle, _)| *handle == cubes[0]).unwrap();
+    assert_eq!(picture.texture_descriptor.size.depth_or_array_layers, 6);
+    let texels: Vec<u8> = (0..6).flat_map(|face| [face, 20, 30, 100 + face]).collect();
+    assert_eq!(picture.data.as_ref(), Some(&texels));
 }
 
 #[test]

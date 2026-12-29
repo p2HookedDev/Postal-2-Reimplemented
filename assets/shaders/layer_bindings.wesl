@@ -108,6 +108,14 @@ fn clear_texel(in: VertexOutput, flags: u32, color: vec4<f32>, material_class: f
     return !premultiplied(flags) || (all(color.rgb <= vec3(0.0)) && u32(late_layers(in).specular.x + 0.5) == 0u);
 }
 
+fn clip_sky_near(world_position: vec3<f32>) {
+@if(SKY_VIEW) {
+    if sky_before_near(world_position, view.world_from_view, view.clip_from_view[3][2]) {
+        discard;
+    }
+}
+}
+
 fn moving_glow(in: VertexOutput) -> bool {
 @if(VERTEX_UVS_A)
     return late_layers(in).detail.z == 2.0;
@@ -118,7 +126,7 @@ fn moving_glow(in: VertexOutput) -> bool {
 fn secondary_uv(in: VertexOutput, uv: vec2<f32>) -> vec2<f32> {
     let late = late_layers(in);
     let rows = moved_rows(in, late.moving_row, MOVING_SECONDARY, late.secondary_u, late.secondary_v);
-    return vec2(dot(rows[0].xyz, vec3(uv, 1.0)), dot(rows[1].xyz, vec3(uv, 1.0)));
+    return divided_uv(rows[0], rows[1], uv);
 }
 
 fn apply_layers(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_input: pbr_types::PbrInput, layers: ShaderLayers) -> vec4<f32> {
@@ -193,14 +201,14 @@ fn apply_layers_uv(in: VertexOutput, color: vec4<f32>, base_alpha: f32, pbr_inpu
         var texel: vec4<f32>;
         if late.specular.w < 0.5 {
 @if(BINDLESS)
-            texel = textureSampleLevel(bindless_textures_cube[index.specular], bindless_samplers_filtering[index.specular_sampler], direction, 0.0);
+            texel = textureSampleBias(bindless_textures_cube[index.specular], bindless_samplers_filtering[index.specular_sampler], direction, view.mip_bias);
 @else
-            texel = textureSampleLevel(specular_texture, specular_sampler, direction, 0.0);
+            texel = textureSampleBias(specular_texture, specular_sampler, direction, view.mip_bias);
         } else {
             var flat_uv = direction.xy;
 @if(VERTEX_UVS_A)
             if late.specular.w > 1.5 {
-                flat_uv = uv;
+                flat_uv = in.uv;
             }
             flat_uv = secondary_uv(in, flat_uv);
 @if(BINDLESS)
@@ -449,11 +457,7 @@ fn light_pass_fog(pbr_input: pbr_types::PbrInput, fogged: vec3<f32>) -> vec3<f32
 // Bevy fogs to the full fog colour, but a premultiplied surface covers only its alpha; specular fogs to black
 // (unverified).
 fn post_lighting(pbr_input: pbr_types::PbrInput, color: vec4<f32>) -> vec4<f32> {
-@if(SKY_VIEW) {
-    if sky_before_near(pbr_input.world_position.xyz, view.world_from_view, view.clip_from_view[3][2]) {
-        discard;
-    }
-}
+    clip_sky_near(pbr_input.world_position.xyz);
 @if(P2_ADDITIVE || P2_BRIGHTEN || P2_DARKEN || P2_MODULATE || P2_ALPHA_MODULATE) {
     // Alpha one keeps Bevy from multiplying the colour by the texture alpha.
     let left = main_pass_post_lighting_processing(pbr_input, vec4(1.0)).rgb

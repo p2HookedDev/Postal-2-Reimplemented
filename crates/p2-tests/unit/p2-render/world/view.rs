@@ -722,6 +722,46 @@ fn a_sky_copy_follows_a_blended_actor_and_its_relit_material() {
 }
 
 #[test]
+fn the_sky_pass_binds_the_full_haze_gradient_beside_a_small_white_image() {
+    use crate::world::level::{MaterialCache, PendingAssets, SceneAssets};
+    use bevy::ecs::system::SystemState;
+    use p2_bevy_assets::library::Library;
+    use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
+
+    let mut p = PackageBuilder::new("Clouds");
+    let [texture, shader] = ["Texture", "Shader"].map(|name| p.class(name, None));
+    p.property(texture, "Format", PropertyType::Byte, 0);
+    let haze = p.object(shader, "Haze");
+    for (field, side, format, bytes_per_block) in [("Diffuse", 8_u32, 3, 8), ("Opacity", 256, 8, 16)] {
+        p.property(shader, field, PropertyType::Object, 0);
+        let data = vec![255; (side / 4).pow(2) as usize * bytes_per_block];
+        let image = p.texture(texture, field, vec![([side; 2], data)]);
+        p.default_value(image, "Format", DefaultValue::Byte(format));
+        p.default_value(haze, field, DefaultValue::Object(image));
+    }
+    let system = p.write_to_temp("sky-haze/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().unwrap(), "System/Clouds.u").unwrap();
+    let mut app = view_app();
+    crate::modern::add_modern_flags(&mut app);
+    app.update();
+    let mut pending = PendingAssets::new(app.world().resource(), app.world().resource(), &Assets::default());
+    let found = MaterialCache::default().images(game, &mut pending, id, haze).unwrap();
+    let section = SectionView { no_scene_lights: true, fullbright: true, ..SectionView::textured(Handle::default(), Some(found)) };
+    let mut stores = SystemState::<SectionMaterials>::new(app.world_mut());
+    let mut current = stores.get_mut(app.world_mut()).unwrap();
+    let sky = scene_section_material(&section, Vec3::ZERO, Some((Vec3::ZERO, Quat::IDENTITY)), &mut current, &mut FxHashMap::default());
+    let SectionMaterial::Blended(handle) = sky else { panic!("haze needs the blended sky pass") };
+    let material = current.actors.blended.get(&handle).unwrap();
+    assert!(material.extension.sky && material.base.unlit && material.base.base_color_texture.is_none());
+    assert_eq!(material.extension.layers.stage_count, 2);
+    let size = |image: &Option<Handle<Image>>| pending.image_size(image.as_ref().unwrap()).unwrap();
+    assert_eq!(size(&material.extension.stage_0), UVec2::splat(256));
+    assert_eq!(size(&material.extension.stage_1), UVec2::splat(8));
+}
+
+#[test]
 fn an_unlit_material_preserves_its_glow_detail_and_depth_on_actors_and_sky_sections() {
     use bevy::ecs::system::SystemState;
     use p2_assets::Depth;
@@ -775,15 +815,15 @@ fn live_skin_colors_follow_the_material_slot_and_remain_independent_for_world_an
         let mut materials = stores.get_mut(app.world_mut()).unwrap();
         materials.set_skin_colors(actor, call, vec![[0; 4], [255; 4], color]);
         let look = if call.is_some() { ActorLook::Canvas } else { ActorLook::Spawned };
-        let SectionMaterial::Standard(handle) = materials.material(look, &section) else { panic!() };
+        let SectionMaterial::Blended(handle) = materials.material(look, &section) else { panic!() };
         handle
     };
     let world = draw(&mut app, &mut stores, owner, None, [255, 0, 0, 128]);
     let other = draw(&mut app, &mut stores, peer, None, [0, 255, 0, 96]);
     let call_a = draw(&mut app, &mut stores, owner, Some(0), [0, 0, 255, 255]);
     let call_b = draw(&mut app, &mut stores, owner, Some(1), [255, 255, 255, 64]);
-    let read = |app: &App, handle: &Handle<StandardMaterial>| {
-        let color = app.world().resource::<Assets<StandardMaterial>>().get(handle).unwrap().base_color.to_linear();
+    let read = |app: &App, handle: &Handle<BlendedMaterial>| {
+        let color = drawn_base(app, MaterialId::Blended(handle.id())).base_color.to_linear();
         [color.red, color.green, color.blue, color.alpha]
     };
     let expected = |color| crate::world::scene::linear_tint(Some(color));
@@ -931,23 +971,32 @@ fn a_live_skin_requests_blending_but_respects_the_switch_targets_final_sides() {
         })
     };
     let early = draw(&mut app, ActorLook::Spawned);
-    let tested = RenderState { two_sided: false, ..cut(Blending::Masked, FrameBufferBlending::Overwrite) };
+    let tested = RenderState {
+        depth: Some(p2_assets::Depth { write: false, test: true }),
+        two_sided: false,
+        ..cut(Blending::Masked, FrameBufferBlending::Overwrite)
+    };
+    let masked = RenderState { blending: Some(Blending::Masked), alpha_ref: Some(127), ..Default::default() };
+    let translucent = RenderState { blending: Some(Blending::Alpha), shader_opacity: true, ..Default::default() };
     let mut previous = saved.clone();
-    for (state, mode, cutoff) in [
-        (RenderState::default(), AlphaMode::Blend, 0.0),
-        (tested, AlphaMode::Blend, 100.5 / 255.0),
-        (cut(Blending::Additive, FrameBufferBlending::Translucent), AlphaMode::Add, 100.5 / 255.0),
-        (saved, AlphaMode::Blend, 100.5 / 255.0),
+    for (state, mode, cutoff, write) in [
+        (RenderState::default(), AlphaMode::Blend, 0.0, Some(true)),
+        (translucent, AlphaMode::Blend, 0.0, None),
+        (masked, AlphaMode::Blend, 127.5 / 255.0, Some(true)),
+        (tested, AlphaMode::Blend, 100.5 / 255.0, Some(false)),
+        (cut(Blending::Additive, FrameBufferBlending::Translucent), AlphaMode::Add, 100.5 / 255.0, None),
+        (saved, AlphaMode::Blend, 100.5 / 255.0, None),
     ] {
         let two_sided = state.final_blend.is_none() || state.two_sided;
         let now = drawn_as(state.clone());
-        let raw = (now.alpha_mode, now.layers.params.blend_cutoff, now.two_sided);
+        let raw = (now.alpha_mode, now.layers.params.blend_cutoff, now.two_sided, state.depth.map(|depth| depth.write));
         restyle_switched(app.world_mut(), &[(image, SwitchedLook { was: drawn_as(previous), now })].into());
         previous = state;
         let late = draw(&mut app, ActorLook::Canvas);
         for handles in [&early, &late] {
-            for (handle, (mode, cutoff, two_sided)) in handles.iter().zip([raw, (mode, cutoff, two_sided)]) {
+            for (handle, (mode, cutoff, two_sided, write)) in handles.iter().zip([raw, (mode, cutoff, two_sided, write)]) {
                 let drawn = app.world().resource::<Assets<BlendedMaterial>>().get(handle).unwrap();
+                assert_eq!(drawn.extension.pass.depth_write, write);
                 assert_eq!((drawn.base.alpha_mode, drawn.extension.layers.blend_cutoff), (mode, cutoff));
                 assert_eq!((drawn.base.double_sided, drawn.base.cull_mode), (two_sided, cull_for(two_sided)));
             }

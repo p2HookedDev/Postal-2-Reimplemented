@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::post::reflections::{LayersHeld, write_class_in_prepass};
+use crate::post::reflections::{CLASS_PREPASS_SHADER, LayersHeld, write_class_in_prepass};
 use crate::world::shader_layers::{PassState, ShaderLayers, StageRole};
 
 static WIRE_FILL: AtomicBool = AtomicBool::new(false);
@@ -161,6 +161,7 @@ pub(crate) enum ShaderDef {
     HalfFloats,
     SkyView,
     SeeThrough,
+    BlendWritesDepth,
     PoolMirror,
     GlassMirror,
     ScreenSun,
@@ -189,6 +190,7 @@ impl ShaderDef {
             Self::HalfFloats => "HALF_FLOATS",
             Self::SkyView => "SKY_VIEW",
             Self::SeeThrough => "P2_SEE_THROUGH",
+            Self::BlendWritesDepth => "P2_BLEND_WRITES_DEPTH",
             Self::PoolMirror => "POOL_MIRROR",
             Self::GlassMirror => "GLASS_MIRROR",
             Self::ScreenSun => "SCREEN_SUN",
@@ -323,20 +325,33 @@ pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: M
             Mark::Pass => apply_pass(descriptor, mesh_key, key.pass),
             Mark::NoNormalMap => unmark_normal_map(descriptor),
             Mark::BothSides => cast_both_sides(descriptor, mesh_key),
-            Mark::SeeThrough => push_fragment_def(descriptor, is_alpha_blend(mesh_key) && !fragment_has(descriptor, ShaderDef::AlphaModulate), ShaderDef::SeeThrough),
-            Mark::PoolMirror => push_fragment_def(descriptor, pool_mirror(mesh_key, key) && is_main(descriptor), ShaderDef::PoolMirror),
+            Mark::SeeThrough => {
+                let straight = is_alpha_blend(mesh_key) && !fragment_has(descriptor, ShaderDef::AlphaModulate);
+                let writes_depth = descriptor.depth_stencil.as_ref().is_some_and(|depth| depth.depth_write_enabled == Some(true));
+                push_fragment_def(descriptor, straight.then_some(ShaderDef::SeeThrough));
+                push_fragment_def(descriptor, (straight && writes_depth && is_main(descriptor)).then_some(ShaderDef::BlendWritesDepth));
+            }
+            Mark::PoolMirror => push_fragment_def(descriptor, (pool_mirror(mesh_key, key) && is_main(descriptor)).then_some(ShaderDef::PoolMirror)),
             Mark::GlassMirror => mark_glass_mirror(descriptor, mesh_key, key),
             Mark::EarlyDepth => test_depth_early(descriptor, mesh_key, key),
             Mark::ScreenSun(prepassed) => mark_over_screen(descriptor, mesh_key, key, prepassed, ShaderDef::ScreenSun),
-            Mark::DebugViews => push_fragment_def(descriptor, key.debug == DebugShading::Compiled, ShaderDef::DebugViews),
+            Mark::DebugViews => push_fragment_def(descriptor, (key.debug == DebugShading::Compiled).then_some(ShaderDef::DebugViews)),
             Mark::Class(held) => write_class_in_prepass(descriptor, held),
             Mark::Sky => mark_sky(descriptor, key),
-            Mark::Overlay => push_fragment_def(descriptor, key.overlay, ShaderDef::OverlayActor),
-            Mark::Stages => match key.stages {
-                Some(StageRole::Diffuse) => push_fragment_def(descriptor, true, ShaderDef::CombinerStages),
-                Some(StageRole::Specular) => push_fragment_def(descriptor, true, ShaderDef::SpecularStages),
-                None => {}
-            },
+            Mark::Overlay => push_fragment_def(descriptor, key.overlay.then_some(ShaderDef::OverlayActor)),
+            Mark::Stages => {
+                // A staged diffuse has no base texture for the standard prepass to test.
+                if key.stages == Some(StageRole::Diffuse) && !is_main(descriptor)
+                    && mesh_key.contains(MeshPipelineKey::MAY_DISCARD) && !mesh_key.contains(MeshPipelineKey::DEFERRED_PREPASS)
+                    && let Some(fragment) = descriptor.fragment.as_mut()
+                {
+                    fragment.shader = CLASS_PREPASS_SHADER;
+                }
+                push_fragment_def(descriptor, key.stages.map(|role| match role {
+                    StageRole::Diffuse => ShaderDef::CombinerStages,
+                    StageRole::Specular => ShaderDef::SpecularStages,
+                }));
+            }
         }
     }
 }
@@ -349,8 +364,8 @@ fn fragment_has(descriptor: &RenderPipelineDescriptor, def: ShaderDef) -> bool {
     descriptor.fragment.as_ref().is_some_and(|fragment| fragment.shader_defs.contains(&ShaderDefVal::from(def)))
 }
 
-fn push_fragment_def(descriptor: &mut RenderPipelineDescriptor, wanted: bool, def: ShaderDef) {
-    if wanted && let Some(fragment) = descriptor.fragment.as_mut() {
+fn push_fragment_def(descriptor: &mut RenderPipelineDescriptor, def: Option<ShaderDef>) {
+    if let (Some(fragment), Some(def)) = (descriptor.fragment.as_mut(), def) {
         fragment.shader_defs.push(def.into());
     }
 }
@@ -385,7 +400,7 @@ fn special_blend(descriptor: &RenderPipelineDescriptor, mesh_key: MeshPipelineKe
 
 fn apply_pass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, pass: PassState) {
     if let Some((def, src_factor, dst_factor)) = special_blend(descriptor, mesh_key, pass) {
-        push_fragment_def(descriptor, true, def);
+        push_fragment_def(descriptor, Some(def));
         if let Some(blend) = target_blend(descriptor) {
             blend.color = BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
         }
@@ -488,15 +503,14 @@ fn mark_over_screen(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPip
     let screen = mesh_key.contains(MeshPipelineKey::NORMAL_PREPASS) && mesh_key.msaa_samples() == 1 && fragment_has(descriptor, ShaderDef::Bindless);
     let own_depth = matches!(prepassed, Prepassed::Coplanar) || (key.pass.depth_write != Some(false) && !key.pass.no_depth_test);
     let wanted = screen && own_depth && over_prepass(descriptor, mesh_key, key, prepassed);
-    push_fragment_def(descriptor, wanted, def);
     let probed = screen && !wanted && matches!(prepassed, Prepassed::Own) && is_alpha_blend(mesh_key) && !key.sky && is_main(descriptor) && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS);
-    push_fragment_def(descriptor, probed, def);
-    push_fragment_def(descriptor, probed && !fragment_has(descriptor, ShaderDef::ScreenProbed), ShaderDef::ScreenProbed);
+    push_fragment_def(descriptor, (wanted || probed).then_some(def));
+    push_fragment_def(descriptor, (probed && !fragment_has(descriptor, ShaderDef::ScreenProbed)).then_some(ShaderDef::ScreenProbed));
 }
 
 pub(crate) fn mark_cached_lamps(descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
     let wanted = is_main(descriptor) && layout.0.contains(Mesh::ATTRIBUTE_COLOR) && fragment_has(descriptor, ShaderDef::Bindless);
-    push_fragment_def(descriptor, wanted, ShaderDef::CachedLamps);
+    push_fragment_def(descriptor, wanted.then_some(ShaderDef::CachedLamps));
 }
 
 fn cast_both_sides(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {

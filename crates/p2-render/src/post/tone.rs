@@ -4,7 +4,7 @@ use bevy::camera::{Camera, CameraUpdateSystems, Projection};
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::Core3d;
 use bevy::ecs::entity::Entity;
-use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Commands, Component, Has, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::light::DirectionalLight;
 use bevy::math::{Mat4, Vec2, Vec3, Vec4};
@@ -26,8 +26,8 @@ use crate::FrameSteps;
 use crate::world::components::{SceneView, SunShadow};
 use crate::post::sun_shafts::{SunShafts, SunShaftsPlugin, SunShaftsView};
 use crate::gpu::screen_pass::{
-    PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass,
-    screen_pipeline,
+    PassPipelineId, PassUniformOffset, PassUniforms, PassView, ScreenStep, ViewBindGroups, filtered_texture_and_sampler, follow_view_pass,
+    screen_pipeline, tag_pass_views,
 };
 use p2_host::settings::{NEUTRAL_LEVEL, ModernLevel, Settings};
 use crate::gpu::shaders::{add_libraries, add_shaders};
@@ -50,7 +50,7 @@ impl Plugin for TonePlugin {
         add_libraries(app);
         add_shaders(app, [FILE]);
         app.add_plugins((ExtractComponentPlugin::<ToneEffects>::default(), SunShaftsPlugin))
-            .add_systems(PostUpdate, follow_effects.after(TransformSystems::Propagate).after(CameraUpdateSystems));
+            .add_systems(PostUpdate, follow_effects.after(TransformSystems::Propagate).after(CameraUpdateSystems).after(tag_pass_views));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -99,7 +99,7 @@ pub(crate) fn sun_on_screen(clip_from_world: Mat4, forward: Vec3, to_sun: Vec3) 
 fn follow_effects(
     mut commands: Commands,
     settings: Res<Settings>,
-    views: Query<(Entity, &Camera, &GlobalTransform, &Projection, Option<&ToneEffects>, Option<&SunShafts>), With<SceneView>>,
+    views: Query<(Entity, &Camera, &GlobalTransform, &Projection, Has<PassView>, Option<&ToneEffects>, Option<&SunShafts>), With<SceneView>>,
     suns: Query<(&DirectionalLight, &GlobalTransform), With<SunShadow>>,
 ) {
     let level = |query: ModernLevel| f32::from(settings.modern_level(query));
@@ -107,7 +107,7 @@ fn follow_effects(
     let photo_around = |query: ModernLevel| if settings.photo_active() { around_neutral(query) } else { 0.0 };
     let rays = level(ModernLevel::GodRays) * RAYS_PER_LEVEL;
     let sun = suns.iter().map(|(light, place)| (light.color.to_linear(), place)).find(|(color, _)| color.red + color.green + color.blue > 0.0);
-    for (entity, camera, eye, projection, shown, shafts_shown) in &views {
+    for (entity, camera, eye, projection, drawn_in, shown, shafts_shown) in &views {
         if !settings.modern_graphics() {
             follow_view_pass(commands.entity(entity), shown, None);
             follow_view_pass(commands.entity(entity), shafts_shown, None);
@@ -133,7 +133,8 @@ fn follow_effects(
             balance: white_balance(photo_around(ModernLevel::PhotoWarmth)).extend(1.0),
         };
         let mut shafts = None;
-        if rays > 0.0
+        if drawn_in
+            && rays > 0.0
             && let Some((color, place)) = sun
             && let Some((at, facing)) = sun_on_screen(camera.clip_from_view() * eye.to_matrix().inverse(), eye.forward().as_vec3(), place.back().as_vec3())
             && let Some(reaching) = SunShafts::new(at, aspect)
@@ -191,7 +192,7 @@ pub(crate) fn draw_tone(
     else {
         return;
     };
-    let shafts = shafts.map_or(&no_shafts.texture_view, SunShaftsView::rays);
+    let shafts = shafts.and_then(SunShaftsView::rays).unwrap_or(&no_shafts.texture_view);
     let post = target.post_process_write();
     let bind_group = groups.get_or_make(entity, (post.source.id(), shafts.id(), uniforms), || {
         ctx.render_device().create_bind_group(

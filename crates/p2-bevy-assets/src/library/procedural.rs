@@ -1,10 +1,7 @@
 use super::*;
-use p2_assets::{MaterialClass, WetParams, read_fire_params, read_ice_params};
+use p2_assets::{MaterialClass, TextureTiming, WetParams, read_fire_params, read_ice_params};
 use p2_render_cpu::{FireSim, IceSim, WaterSim, WetSim};
 
-const MIN_FRAME_RATE: &str = "MinFrameRate";
-const MAX_FRAME_RATE: &str = "MaxFrameRate";
-const PRIME_COUNT: &str = "PrimeCount";
 const STILL_PRIME_STEPS: u8 = 48;
 const CONSTANT_TIME_STEP: f32 = 1.0 / 120.0;
 
@@ -147,15 +144,12 @@ impl Game {
     }
 
     fn fractal_picture(&mut self, (id, export): MaterialId, mut sim: ProceduralSim, texture: &Texture, [width, height]: [u32; 2], palette: Vec<[u8; 4]>) -> Option<Picture> {
-        let (rates, prime_count) = self.with_objects(id, |objects, source| {
-            let object = objects.read(source, export).ok()?;
-            Some(((object.float(MIN_FRAME_RATE), object.float(MAX_FRAME_RATE)), object.byte(PRIME_COUNT)))
-        })?;
-        let steps = sim.prime(prime_count, crate::texture_quality().no_fractal_anim);
+        let timing = self.with_objects(id, |objects, source| Some(TextureTiming::read(&objects.read(source, export).ok()?)))?;
+        let steps = sim.prime(timing.prime_count, crate::texture_quality().no_fractal_anim);
         let first = if steps == 0 && !matches!(sim, ProceduralSim::Wet(_)) { texture.mips.first()?.data.clone() } else { sim.indices().to_vec() };
         let mips = vec![Mip { width, height, data: first }];
         let image = texture_image(&Texture { mips, ..texture.clone() }, Some(palette.as_slice()), TextureDecode::Rgba)?;
-        let clock = FlipbookClock::new(1, rates.0, rates.1);
+        let clock = FlipbookClock::new(1, timing.min_frame_rate, timing.max_frame_rate);
         Some(Picture::new(image, Some(ProceduralSource { sim, masked: texture.masked, palette, clock })))
     }
 }

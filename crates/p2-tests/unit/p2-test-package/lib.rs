@@ -183,6 +183,50 @@ fn a_struct_tag_takes_the_shortest_size_that_holds_its_members() {
 }
 
 #[test]
+fn each_size_code_reads_back_its_whole_length_before_the_array_index() {
+    let mut builder = PackageBuilder::new("Fixture");
+    builder.class("Holder", None);
+    let package = Package::parse(&builder.bytes()).unwrap();
+    let name = package.names.iter().position(|name| name.text == "Holder").unwrap() as i32;
+    let cases = [
+        (1_u32, 0_u8, 0), (2, 1, 0), (4, 2, 0), (12, 3, 0), (16, 4, 0),
+        (0, 5, 1), (3, 5, 1), (0xff, 5, 1), (0x100, 6, 2), (0xffff, 6, 2), (0x1_0000, 7, 4), (u32::MAX, 7, 4),
+    ];
+    for (size, code, width) in cases {
+        let info = TagKind::Object.info(TagSize::shortest(size as usize));
+        assert_eq!(info, 5 | code << 4, "{size}");
+        let mut bytes = Vec::new();
+        compact(&mut bytes, name);
+        bytes.push(info | TAG_HAS_INDEX);
+        bytes.extend_from_slice(&size.to_le_bytes()[..width]);
+        bytes.push(9);
+        let mut r = Reader::new(&bytes);
+        let tag = package.read_tag(&mut r).unwrap().unwrap();
+        assert_eq!((tag.kind, tag.size, tag.array_index), (Some(TagKind::Object), size as usize, 9));
+        assert!(r.at_end());
+    }
+}
+
+#[test]
+fn values_keep_their_own_size_codes_on_disk() {
+    let mut builder = PackageBuilder::new("Fixture");
+    for (value, expected) in [
+        (DefaultValue::Str("Hi".to_owned()), vec![0x7d, 4, 0, 0, 0, 3, b'H', b'i', 0]),
+        (DefaultValue::Bool(true), vec![0xd3, 0]),
+        (DefaultValue::Bool(false), vec![0x53, 0]),
+        (DefaultValue::Byte(9), vec![0x01, 9]),
+        (DefaultValue::Int(3), vec![0x22, 3, 0, 0, 0]),
+        (DefaultValue::Name(1), vec![0x56, 1, 1]),
+        (DefaultValue::Object(-64), vec![0x55, 2, 0xc0, 1]),
+    ] {
+        assert_eq!(builder.tag(value), expected);
+    }
+    let mut indexed = Vec::new();
+    sized_tag(&mut indexed, TagKind::Object, 5, -64);
+    assert_eq!(indexed, [0xd5, 2, 5, 0xc0, 1]);
+}
+
+#[test]
 fn indexed_references_fill_their_own_elements_and_leave_the_next_tag_readable() {
     let mut builder = PackageBuilder::new("Fixture");
     let class = builder.class("Cubemap", None);

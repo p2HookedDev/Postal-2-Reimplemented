@@ -36,7 +36,7 @@ fn write<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, image: &Handle<I
 
 fn panned_u(seconds: f64) -> [f32; 4] {
     let Moving::Uv { modifiers, .. } = panned() else { unreachable!() };
-    uv_rows(&modifiers, seconds, [1.0, 1.0]).0.to_array()
+    projected_uv_rows(&modifiers, seconds, [1.0, 1.0]).0.to_array()
 }
 
 #[test]
@@ -161,6 +161,50 @@ fn a_mapped_glow_moves_its_own_image_and_keeps_the_lightmapped_floor_still() {
     assert_eq!(after.extension.layers.secondary_u.to_array(), panned_u(0.75));
     animated.forget(material);
     assert!(animated.watched.is_empty());
+}
+
+#[test]
+fn a_flat_reflection_divides_by_its_own_rows_beside_a_scaled_base() {
+    use crate::world::scene::MaterialImages;
+    use p2_assets::{RenderState, TexCoordCount};
+    use p2_bevy_assets::library::{SpecularCoords, SpecularMode, SpecularParams};
+
+    const U: [f32; 4] = [0.5, 0.0, 0.25, 0.25];
+    const V: [f32; 4] = [0.0, 0.75, -0.5, 0.5];
+    let mut images = Assets::<Image>::default();
+    let (base, shine, rows) = (images.add(Image::default()), images.add(Image::default()), images.add(Image::default()));
+    let planes = [[2.0, 0.0, 1.0, 0.0], [0.0, 3.0, 2.0, 0.0], [1.0, -2.0, 4.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let state = RenderState {
+        uv: vec![UvModifier::Scaler { scale: [0.5, 0.25], offset: [0.0; 2] }],
+        specular_uv: vec![UvModifier::Matrix { planes }, UvModifier::Projected { count: TexCoordCount::Three }],
+        ..Default::default()
+    };
+    let params = SpecularParams { mode: SpecularMode::Add, world: false, constant: 1.0, coords: SpecularCoords::BaseUv };
+    let found = MaterialImages { image: base.clone(), specular: Some((shine.clone(), params)), state, ..Default::default() };
+    let section = SectionView::textured(Handle::default(), Some(found));
+    let mut store = Assets::<MeshLitMaterial>::default();
+    let id = store.add(MeshLitMaterial { base: StandardMaterial::default(), extension: DynamicLit::new(&section.layers) }).id();
+    let mut animated = AnimatedMaterials::default();
+    animated.watch(MaterialId::MeshLit(id), &section, Some(&base));
+    let [(_, Moving::Uv { .. }), (_, Moving::Secondary { image, .. })] = animated.watched.as_slice() else { panic!("expected the base and the reflection") };
+    assert_eq!(*image, shine.id());
+
+    let mut texels = [[0.0; 4]; MOVING_TEXELS];
+    for (_, moving) in &animated.watched {
+        let row = RowSink { image: &rows, row: 1, texels: &mut texels, changed: &mut false };
+        assert!(write_moving(&mut store, id, moving, 0.0, &images, Some(row)));
+    }
+    assert_eq!(texels[BASE_TEXEL..STAGE_TEXEL], [[2.0, 0.0, 0.0, 0.0], [0.0, 4.0, 0.0, 0.0], U, V]);
+    let shared = store.get(id).unwrap();
+    assert_eq!((shared.extension.layers.moving_row, shared.base.uv_transform), (1, Affine2::IDENTITY));
+
+    for (_, moving) in &animated.watched {
+        assert!(write_moving(&mut store, id, moving, 0.0, &images, None));
+    }
+    let own = store.get(id).unwrap();
+    let layers = &own.extension.layers;
+    assert_eq!((layers.moving_row, layers.secondary_u.to_array(), layers.secondary_v.to_array()), (0, U, V));
+    assert_eq!((own.base.uv_transform, layers.base_u, layers.base_v), (Affine2::from_scale(Vec2::new(2.0, 4.0)), Vec4::ZERO, Vec4::ZERO));
 }
 
 #[test]

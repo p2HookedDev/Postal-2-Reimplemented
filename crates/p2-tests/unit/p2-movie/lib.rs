@@ -95,6 +95,23 @@ fn picture_only_playback_preserves_motion_and_skips_only_that_frames_sound() {
 }
 
 #[test]
+fn sound_reads_distinguish_silent_frames_skipped_audio_and_end_of_stream() {
+    let picture = || chunk(ID_VQ, 0, &[0, 0]);
+    let data = movie(&[
+        picture(),
+        chunk(ID_SOUND_MONO, 100, &[1, 2]), picture(),
+        chunk(ID_SOUND_STEREO, 0, &[3, 4]), picture(),
+        picture(),
+    ]);
+    let mut dec = RoqDecoder::new(&data).unwrap();
+    assert_eq!(dec.next_sound().unwrap(), Some((vec![], 0)));
+    assert!(dec.advance_frame().unwrap());
+    assert_eq!(dec.next_sound().unwrap(), Some((vec![9, 16], 2)));
+    assert_eq!(dec.next_sound().unwrap(), Some((vec![], 0)));
+    assert_eq!(dec.next_sound().unwrap(), None);
+}
+
+#[test]
 fn mono_sound() {
     let data = movie(&[
         chunk(ID_SOUND_MONO, 1000, &[0x03, 0x82, 0x7F]),

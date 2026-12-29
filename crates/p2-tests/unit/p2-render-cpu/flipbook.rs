@@ -13,6 +13,31 @@ fn steps_once_a_frame_time_has_passed_and_starts_over() {
 }
 
 #[test]
+fn the_first_update_can_both_prime_the_loop_and_advance_a_timed_frame() {
+    let timing = TextureTiming { min_frame_rate: 0.0, max_frame_rate: 2.0, prime_count: u8::MAX };
+    let mut clock = FlipbookClock::for_chain(3, 1, timing);
+    assert!(!clock.tick(0.0));
+    assert_eq!(clock.shown(), 0);
+    assert!(clock.tick(0.5));
+    assert_eq!(clock.shown(), 2, "255 steps reach frame 1, then the interval reaches frame 2");
+    assert!(clock.tick(0.5));
+    assert_eq!(clock.shown(), 1);
+    assert!(!clock.tick(0.25));
+}
+
+#[test]
+fn an_unprimed_intro_runs_once_even_when_the_last_frame_links_to_itself() {
+    let timing = TextureTiming { min_frame_rate: 0.0, max_frame_rate: 4.0, prime_count: 0 };
+    for (repeat_from, frames) in [(1, [1, 2, 1, 2]), (2, [1, 2, 2, 2]), (3, [1, 2, 0, 1])] {
+        let mut clock = FlipbookClock::for_chain(3, repeat_from, timing);
+        for shown in frames {
+            assert!(clock.tick(0.25));
+            assert_eq!(clock.shown(), shown);
+        }
+    }
+}
+
+#[test]
 fn a_minimum_rate_at_or_above_the_maximum_keeps_the_remainder() {
     let mut clock = FlipbookClock::new(2, 15.0, 15.0);
     assert!(clock.tick(0.1));

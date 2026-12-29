@@ -163,7 +163,7 @@ impl RowSink<'_> {
     fn write(&mut self, moving: &Moving, seconds: f64, images: &Assets<Image>) {
         match moving {
             Moving::Uv { modifiers, image } => self.set(BASE_TEXEL, projected_uv_rows(modifiers, seconds, image_size(images, *image))),
-            Moving::Secondary { modifiers, image } => self.set(SECONDARY_TEXEL, uv_rows(modifiers, seconds, image_size(images, *image))),
+            Moving::Secondary { modifiers, image } => self.set(SECONDARY_TEXEL, projected_uv_rows(modifiers, seconds, image_size(images, *image))),
             Moving::Stages(staged) => {
                 for (index, stage) in staged.images.program.stages.iter().enumerate() {
                     if let Some(slot) = &stage.texture {
@@ -302,7 +302,7 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
                 && write_part(store, id, M::BASE_ROWS, |rows| *rows != [u, v], |rows| *rows = [u, v])
                 && write_part(store, id, M::LAYERS, |layers| (layers.base_u, layers.base_v) != divided, |layers| (layers.base_u, layers.base_v) = divided)
         }
-        Moving::Secondary { modifiers, image } => write_secondary_uv(store, id, uv_rows(modifiers, seconds, image_size(images, *image))),
+        Moving::Secondary { modifiers, image } => write_secondary_uv(store, id, projected_uv_rows(modifiers, seconds, image_size(images, *image))),
         Moving::Stages(staged) => {
             let rows: Vec<_> = staged.images.program.stages.iter().map(|stage| stage.texture.as_ref().map(|slot| staged.rows(slot, seconds))).collect();
             let differs = |layers: &ShaderLayers| layers.stages.iter().zip(&rows).any(|(data, row)| row.is_some_and(|row| (data.u, data.v) != row));

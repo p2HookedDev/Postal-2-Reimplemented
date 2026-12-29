@@ -67,12 +67,25 @@ pub const LOD_SET_LIGHT_MAP: u8 = 3;
 const ANIM_NEXT: &str = "AnimNext";
 const MIN_FRAME_RATE: &str = "MinFrameRate";
 const MAX_FRAME_RATE: &str = "MaxFrameRate";
+const PRIME_COUNT: &str = "PrimeCount";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextureAnimation {
     pub next: i32,
+    pub timing: TextureTiming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureTiming {
     pub min_frame_rate: f32,
     pub max_frame_rate: f32,
+    pub prime_count: u8,
+}
+
+impl TextureTiming {
+    pub fn read(object: &ObjectProperties) -> Self {
+        Self { min_frame_rate: object.float(MIN_FRAME_RATE), max_frame_rate: object.float(MAX_FRAME_RATE), prime_count: object.byte(PRIME_COUNT) }
+    }
 }
 
 pub fn read_texture<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: Source<'a>, export: usize) -> Result<Texture, Error> {
@@ -84,7 +97,7 @@ pub fn read_texture<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>, src: 
     let clamp = ["UClampMode", "VClampMode"].map(|name| object.byte(name) == 1);
     let lod_set = object.byte("LODSet");
     let min_lod = object.int("MinLOD");
-    let animation = object.object_in(ANIM_NEXT, src.package).map(|next| TextureAnimation { next, min_frame_rate: object.float(MIN_FRAME_RATE), max_frame_rate: object.float(MAX_FRAME_RATE) });
+    let animation = object.object_in(ANIM_NEXT, src.package).map(|next| TextureAnimation { next, timing: TextureTiming::read(&object) });
     let mut mips = Vec::new();
     walk_mips(&object, src, export, |mip| mips.push(Mip { width: mip.width, height: mip.height, data: mip.data.to_vec() }))?;
     Ok(Texture { format, palette, mips, masked, clamp, lod_set, min_lod, animation })

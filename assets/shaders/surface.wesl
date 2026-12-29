@@ -21,9 +21,9 @@ import package::p2_render::sun_shadow::{sun_faced, sun_seen};
 import package::p2_render::shadow_common::{ROOFED_SKY, ShadowLookup, world_lookup};
 import package::p2_render::relief::base_relief;
 import package::p2_render::lamp_fragment::lamp_light;
-import package::p2_render::screen_reads::{SCREEN_DEPTH_UNREAD, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
+import package::p2_render::screen_reads::{on_screen_surface, screen_ao, screen_header, screen_sky_fill, screen_sky_mean, screen_sky_reflect};
 @if(SCREEN_SUN)
-import package::p2_render::screen_reads::{on_screen_surface, screen_sun};
+import package::p2_render::screen_reads::screen_sun;
 import package::p2_render::lamp_book::book_of;
 @if(CACHED_LAMPS)
 import package::p2_render::lamp_cache::{cached_sky, find_patch};
@@ -36,14 +36,14 @@ import package::p2_render::liquid_pool::{Pool, no_pool, pool_blood, wet_color, w
 import bevy_pbr::render::{pbr_bindings::material_indices, mesh_bindings::mesh};
 import package::p2_render::room_glint::glint_room;
 
-fn mixed_screen_ao(screen: u32, frag_coord: vec2<f32>, header: u32, depth: f32) -> vec3<f32> {
-    let read = screen_ao(screen, frag_coord, header, depth);
+fn mixed_screen_ao(read: vec3<f32>) -> vec3<f32> {
     return vec3(mix(1.0, read.x, AO_STRENGTH), read.yz);
 }
 
-fn material_screen_ao(in: VertexOutput, frag_coord: vec2<f32>) -> vec3<f32> {
+fn material_screen_ao(in: VertexOutput, frag_coord: vec4<f32>) -> vec3<f32> {
     let screen = material_screen(in);
-    return mixed_screen_ao(screen, frag_coord, screen_header(screen), SCREEN_DEPTH_UNREAD);
+    let header = screen_header(screen);
+    return mixed_screen_ao(screen_ao(screen, frag_coord, header, on_screen_surface(frag_coord, header)));
 }
 
 fn material_screen(in: VertexOutput) -> u32 {
@@ -118,18 +118,18 @@ fn modern_light(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f3
 fn modern_seen(in: VertexOutput, pbr_input: PbrInput, sun: u32, normal: vec3<f32>, flag: u32, lookup: ShadowLookup) -> ModernLight {
     let screen_index = material_screen(in);
     let header = screen_header(screen_index);
+    let on_screen = on_screen_surface(pbr_input.frag_coord, header);
+    let screen = mixed_screen_ao(screen_ao(screen_index, pbr_input.frag_coord, header, on_screen));
 @if(SCREEN_SUN)
-    let on_screen = on_screen_surface(pbr_input.frag_coord);
+    let use_screen_sun = on_screen;
 @else
-    let on_screen = false;
-    let depth = select(SCREEN_DEPTH_UNREAD, pbr_input.frag_coord.z, on_screen);
-    let screen = mixed_screen_ao(screen_index, pbr_input.frag_coord.xy, header, depth);
+    let use_screen_sun = false;
 @if(CACHED_LAMPS)
     let sky = cached_sky(in, find_patch(in));
 @else
     let sky = -1.0;
     var seen = vec3(0.0);
-    if on_screen {
+    if use_screen_sun {
 @if(SCREEN_SUN)
         seen = sun_faced(sun, normal, screen_sun(screen_index, pbr_input.frag_coord.xy, header));
     } else {

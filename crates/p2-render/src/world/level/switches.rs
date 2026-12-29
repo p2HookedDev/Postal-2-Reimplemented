@@ -31,7 +31,7 @@ struct Displayed {
 
 // A layer-only change must leave a playing bitmap or water simulation in place.
 fn independent_base(source: TextureSource) -> Option<(Export, Option<Export>)> {
-    let masked = !source.diffuse_opacity && source.specular.is_some_and(|layer| matches!(layer.mask, SpecularMask::Texture(_)));
+    let masked = !source.keep_base_alpha && source.specular.is_some_and(|layer| matches!(layer.mask, SpecularMask::Texture(_)));
     let baked = matches!(source.glow, Some(GlowSource::Baked(_) | GlowSource::Moving { .. }));
     if masked || baked || source.opacity.is_some() || source.combine.is_some() || source.stages.is_some() {
         return None;
@@ -241,6 +241,9 @@ fn switch_target(game: &mut Game, images: &mut Assets<Image>, choice: Choice) ->
         Some((add_layer(picture, &mut layer_animations), size))
     }).filter(|images| super::materials::switch_stages(images, &state)).map(std::sync::Arc::new);
     if stages.is_none() {
+        if game.needs_cube_stage(source) {
+            return None;
+        }
         layer_animations.clear();
     }
     let mut layer = |picture| add_layer(picture, &mut layer_animations);

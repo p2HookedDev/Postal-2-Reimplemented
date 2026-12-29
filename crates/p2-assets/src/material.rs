@@ -21,6 +21,7 @@ const V_OFFSET: &str = "VOffset";
 const WORLD_ENV_MAP: u8 = 10;
 const CAMERA_ENV_MAP: u8 = 11;
 const TEX_COORDS_UNCHANGED: u8 = 13;
+const MASKED_ALPHA_REF: u8 = 127;
 const TEX_COORD_SOURCE: &str = "TexCoordSource";
 const TEX_COORD_PROJECTED: &str = "TexCoordProjected";
 const TEX_COORD_COUNT: &str = "TexCoordCount";
@@ -175,6 +176,7 @@ pub struct SpecularLayer {
     pub material: i32,
     pub mask: i32,
     pub mask_is_diffuse: bool,
+    pub outer_uv: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -672,7 +674,7 @@ fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderSta
         state.two_sided = flag("bTwoSided");
     }
     let (blending, alpha_ref) = if flag("bMasked") {
-        (Blending::Masked, Some(127))
+        (Blending::Masked, Some(MASKED_ALPHA_REF))
     } else if flag("bAlphaTexture") {
         (Blending::Alpha, Some(0))
     } else {
@@ -700,7 +702,7 @@ fn shader(shader: i32, object: &ObjectProperties, pkg: &Package, state: &mut Ren
     }
     if specular != 0 {
         let mask = object.reference_in("SpecularityMask", pkg);
-        state.specular.get_or_insert(SpecularLayer { material: specular, mask, mask_is_diffuse: mask != 0 && mask == diffuse });
+        state.specular.get_or_insert(SpecularLayer { material: specular, mask, mask_is_diffuse: mask != 0 && mask == diffuse, outer_uv: state.uv.len() });
     }
     let (opacity, other_package) = match &mut state.opacity_override {
         Some(held) => {
@@ -727,6 +729,7 @@ fn shader(shader: i32, object: &ObjectProperties, pkg: &Package, state: &mut Ren
     };
     if state.blending.is_none() {
         state.blending = Some(blending);
+        state.alpha_ref = (output == OutputBlending::Masked).then_some(MASKED_ALPHA_REF);
         state.darken = output == OutputBlending::Darken;
     }
     let lit_combiner = diffuse != 0 && opacity == 0 && !unlit;
@@ -848,7 +851,7 @@ impl RenderState {
         self.coords_named == self.uv_stream.is_some() && !self.uv.iter().any(|modifier| matches!(modifier, UvModifier::Projected { .. }))
     }
 
-    fn begin_stages(&mut self) {
+    pub fn begin_stages(&mut self) {
         self.combiner_uv = self.uv.len();
         self.combiner_uv_stream = self.uv_stream;
         self.combiner_env_map = self.env_map;

@@ -2,6 +2,53 @@ use super::*;
 use bevy::ecs::world::World;
 
 #[test]
+fn every_view_takes_the_texture_bias_in_its_first_frame_and_follows_a_change() {
+    use bevy::asset::AssetApp;
+    use p2_handoff::SlotPlan;
+
+    let settings = |bias: &str, detail: &str| Settings::read(|key| match key {
+        "ini:Engine.Engine.RenderDevice DefaultTexMipBias" => bias,
+        "ini:Engine.Engine.RenderDevice DetailTexMipBias" => detail,
+        _ => "",
+    }.to_owned());
+    let mut app = super::super::tests::view_app();
+    app.init_asset::<ChildSceneMaterial>().insert_resource(settings("1.25", ""));
+    let hud = app.world_mut().spawn(hud_camera()).id();
+    let other = app.world_mut().spawn((Camera3d::default(), MipBias(3.0))).id();
+    let assert_biases = |app: &mut App, expected: f32| {
+        let world = app.world_mut();
+        assert_eq!(world.query::<(&SceneView, &MipBias)>().iter(world).count(), 1);
+        for (camera, bias) in world.query_filtered::<(Entity, Option<&MipBias>), With<Camera3d>>().iter(world) {
+            assert_eq!(bias.unwrap().0, if camera == other { 3.0 } else { expected });
+        }
+    };
+    app.update();
+    assert_biases(&mut app, 1.25);
+
+    let mirror = ChildView { through: Through::Mirror { normal: Vector::ZERO, d: 0.0 }, zone: 0, far_zone: 0, polygons: Vec::new() };
+    app.insert_resource(child_scenes::PendingChildScenes(vec![mirror]));
+    app.world_mut().resource_mut::<HudView>().overlays = vec![SlotPlan { fov: 50.0, clear_z: false }; 2];
+    app.world_mut().resource_mut::<MainView>().viewport = Some((UVec2::new(60, 10), UVec2::new(1280, 960)));
+    app.update();
+    let world = app.world_mut();
+    assert!(world.query::<(&ChildCamera, &MipBias)>().iter(world).next().is_some());
+    assert_eq!(world.query::<(&OverlayCamera, &MipBias)>().iter(world).count(), 3);
+    assert_biases(&mut app, 1.25);
+
+    app.insert_resource(settings("-2", ""));
+    app.update();
+    assert_biases(&mut app, -2.0);
+    let written = |app: &App| app.world().entity(hud).get_ref::<MipBias>().unwrap().last_changed();
+    let before = written(&app);
+    app.insert_resource(settings("-2", "4"));
+    app.update();
+    assert_eq!(written(&app), before);
+    app.insert_resource(settings("bad", "4"));
+    app.update();
+    assert_biases(&mut app, -0.5);
+}
+
+#[test]
 fn world_scaling_restores_the_primary_camera_and_leaves_other_targets_alone() {
     use crate::post::resolution::test_device_limit;
     use p2_host::settings::{MODERN_GRAPHICS, MODERN_RENDER_SCALE};

@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use bevy::app::{App, Plugin, PostUpdate, SubApp};
 use bevy::asset::Handle;
-use bevy::camera::Camera;
+use bevy::camera::{Camera, Camera3d};
 use bevy::color::LinearRgba;
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::prepass::DepthPrepass;
@@ -25,7 +25,7 @@ use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::view::{ExtractedView, Msaa};
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture};
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderSystems};
 use bevy::shader::Shader;
@@ -50,11 +50,28 @@ pub(crate) fn add_view_pass<T: ExtractComponent<RenderApp>>(app: &mut App) {
     app.add_plugins(ExtractComponentPlugin::<T>::default());
 }
 
-pub(crate) fn tag_pass_views(mut commands: Commands, views: Query<(Entity, &Camera, &Msaa, Has<DepthPrepass>, Option<&PassView>), With<SceneView>>) {
-    for (entity, camera, msaa, depth, tagged) in &views {
+pub(crate) fn tag_pass_views(
+    mut commands: Commands,
+    mut views: Query<(Entity, &Camera, &mut Camera3d, &Msaa, Has<DepthPrepass>, Option<&PassView>), With<SceneView>>,
+) {
+    for (entity, camera, mut scene, msaa, depth, tagged) in &mut views {
         let drawn_in = camera.is_active && matches!(msaa, Msaa::Off) && depth;
+        if drawn_in {
+            let usage = TextureUsages::from(scene.depth_texture_usages);
+            if !usage.contains(TextureUsages::TEXTURE_BINDING) {
+                scene.depth_texture_usages = (usage | TextureUsages::TEXTURE_BINDING).into();
+            }
+        }
         follow_view_pass(commands.entity(entity), tagged, drawn_in.then_some(PassView));
     }
+}
+
+pub(crate) fn visible_depth(view: &ViewDepthStencilTexture) -> Option<&TextureView> {
+    let texture = view.texture();
+    if texture.sample_count() != 1 || !texture.usage().contains(TextureUsages::TEXTURE_BINDING) {
+        return None;
+    }
+    view.attachment.depth_stencil_views().depth_only_view()
 }
 
 pub(crate) fn follow_view_pass<T: Component + PartialEq>(mut view: EntityCommands, shown: Option<&T>, wanted: Option<T>) {

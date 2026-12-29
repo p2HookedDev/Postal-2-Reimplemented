@@ -16,7 +16,7 @@ import package::p2_render::sun_shadow::{sun_found, sun_index};
 import package::p2_render::shadow_common::world_lookup;
 import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, moving_glow, post_lighting, test_blend_alpha, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, clip_sky_near, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, moving_glow, post_lighting, test_blend_alpha, transformed_uv, MOVING_BASE};
 import package::p2_render::layer_types::{LIGHT_1X, LIGHT_UNLIT};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
@@ -53,7 +53,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     _ = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, color);
 @if((P2_SEE_THROUGH || BLEND_PREMULTIPLIED_ALPHA) && !DEBUG_VIEWS) {
     if clear_texel(in, pbr_input.material.flags, color, layers.blend.y) {
+@if(P2_BLEND_WRITES_DEPTH) {
+        clip_sky_near(pbr_input.world_position.xyz);
+        return FragmentOutput(vec4(0.0));
+}
+@else {
         discard;
+}
     }
 }
     let ranges = cluster_ranges(pbr_input);

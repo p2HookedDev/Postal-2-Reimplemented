@@ -19,6 +19,46 @@ fn a_material_program_runs_on_just_one_side_of_lighting() {
 }
 
 #[test]
+fn the_colour_pass_and_stage_role_select_independent_fragment_definitions() {
+    let pass = PassState { blend: Some(FrameBufferBlending::AlphaModulate), ..PassState::default() };
+    let marks = [Mark::Pass, Mark::SeeThrough, Mark::Stages];
+    for (role, stage) in [(StageRole::Diffuse, ShaderDef::CombinerStages), (StageRole::Specular, ShaderDef::SpecularStages)] {
+        let key = SkyKey { pass, stages: Some(role), ..world() };
+        let mut descriptor = RenderPipelineDescriptor::default();
+        apply_marks(&mut descriptor, MeshPipelineKey::BLEND_ALPHA, key, &marks);
+        assert!(descriptor.fragment.is_none());
+
+        descriptor.fragment = Some(FragmentState::default());
+        apply_marks(&mut descriptor, MeshPipelineKey::BLEND_ALPHA, key, &marks);
+        assert_eq!(descriptor.fragment.unwrap().shader_defs, [ShaderDef::AlphaModulate, stage].map(ShaderDefVal::from));
+    }
+}
+
+#[test]
+fn a_depth_only_pass_tests_staged_diffuse_alpha_but_leaves_other_prepasses_intact() {
+    let cut = MeshPipelineKey::MAY_DISCARD;
+    for marks in [Mark::WORLD, Mark::DECALS, Mark::ACTOR] {
+        for (role, bits, staged) in [
+            (Some(StageRole::Diffuse), cut, true),
+            (Some(StageRole::Diffuse), MeshPipelineKey::empty(), false),
+            (Some(StageRole::Diffuse), cut | MeshPipelineKey::DEFERRED_PREPASS, false),
+            (Some(StageRole::Specular), cut, false),
+            (None, cut, false),
+        ] {
+            let mut descriptor = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..Default::default() };
+            let key = SkyKey { stages: role, ..world() };
+            apply_marks(&mut descriptor, bits, key, marks);
+            assert_ne!(descriptor.fragment.as_ref().unwrap().shader, CLASS_PREPASS_SHADER);
+            descriptor.vertex.shader_defs.push(ShaderDef::PrepassPipeline.into());
+            descriptor.fragment = Some(FragmentState::default());
+            apply_marks(&mut descriptor, bits, key, marks);
+            assert_eq!(descriptor.fragment.as_ref().unwrap().shader == CLASS_PREPASS_SHADER, staged);
+            assert_eq!(fragment_has(&descriptor, ShaderDef::CombinerStages), role == Some(StageRole::Diffuse));
+        }
+    }
+}
+
+#[test]
 fn a_lit_pipeline_keeps_no_normal_map_def() {
     let defs = ["STANDARD_MATERIAL_NORMAL_MAP", "STANDARD_MATERIAL_NORMAL_MAP_UV_B", "VERTEX_UVS"].map(ShaderDefVal::from).to_vec();
     let mut descriptor = RenderPipelineDescriptor { fragment: Some(FragmentState { shader_defs: defs, ..Default::default() }), ..Default::default() };
@@ -87,17 +127,12 @@ fn only_see_through_glass_over_the_depth_and_the_copy_mirrors_and_marks_its_alph
 
 #[test]
 fn a_framebuffer_mode_replaces_the_blend_of_its_own_main_pipeline_and_added_glass_keeps_its_mark() {
-    use bevy::render::render_resource::{ColorTargetState, ColorWrites, TextureFormat, VertexState};
     const ALPHA: MeshPipelineKey = MeshPipelineKey::BLEND_ALPHA;
     const PREMULTIPLIED: MeshPipelineKey = MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA;
     const MULTIPLY: MeshPipelineKey = MeshPipelineKey::BLEND_MULTIPLY;
     let sent = |marks: &[Mark], bits: MeshPipelineKey, key: SkyKey, vertex: &[&'static str]| {
-        let target = ColorTargetState { format: TextureFormat::Rgba16Float, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL };
-        let mut descriptor = RenderPipelineDescriptor {
-            vertex: VertexState { shader_defs: vertex.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() },
-            fragment: Some(FragmentState { targets: vec![Some(target)], ..Default::default() }),
-            ..Default::default()
-        };
+        let mut descriptor = blended_descriptor();
+        descriptor.vertex.shader_defs = vertex.iter().map(|&def| ShaderDefVal::from(def)).collect();
         apply_marks(&mut descriptor, bits | MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE, key, marks);
         let blend = *target_blend(&mut descriptor).expect("a blended target");
         (blend, descriptor.fragment.expect("a fragment stage").shader_defs)
@@ -142,21 +177,68 @@ fn the_shaders_know_glass_by_its_class_number() {
     assert_eq!(shader_const(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/modern.wesl")), "GLASS_CLASS"), f64::from(glass));
 }
 
+fn blended_descriptor() -> RenderPipelineDescriptor {
+    use bevy::render::render_resource::{ColorTargetState, ColorWrites, DepthStencilState, TextureFormat};
+    let target = ColorTargetState { format: TextureFormat::Rgba16Float, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL };
+    RenderPipelineDescriptor {
+        fragment: Some(FragmentState { targets: vec![Some(target)], ..Default::default() }),
+        depth_stencil: Some(DepthStencilState {
+            format: TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn alpha_bitmaps_keep_depth_and_source_alpha_in_both_world_pipelines() {
+    let pass = PassState { depth_write: Some(true), ..Default::default() };
+    let modern = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE;
+    for extra in [MeshPipelineKey::empty(), modern] {
+        let mut descriptor = blended_descriptor();
+        let key = SkyKey { pass, mirror: extra == modern, ..world() };
+        let bits = MeshPipelineKey::BLEND_ALPHA | extra;
+        apply_marks(&mut descriptor, bits, key, Mark::WORLD);
+        assert_eq!(target_blend(&mut descriptor).copied(), Some(BlendState::ALPHA_BLENDING));
+        assert!(fragment_has(&descriptor, ShaderDef::BlendWritesDepth));
+        assert!(!fragment_has(&descriptor, ShaderDef::GlassMirror));
+        let depth = descriptor.depth_stencil.unwrap();
+        assert_eq!(depth.depth_write_enabled, Some(true));
+        assert_eq!(depth.depth_compare, Some(CompareFunction::GreaterEqual));
+    }
+}
+
+#[test]
+fn only_a_depth_writing_straight_world_blend_keeps_clear_fragments() {
+    let alpha = MeshPipelineKey::BLEND_ALPHA;
+    for (mode, blend, write, expected) in [
+        (alpha, None, None, false),
+        (alpha, None, Some(false), false),
+        (alpha, None, Some(true), true),
+        (alpha, Some(FrameBufferBlending::AlphaModulate), Some(true), false),
+        (MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA, None, Some(true), false),
+        (MeshPipelineKey::BLEND_OPAQUE, None, Some(true), false),
+    ] {
+        let key = SkyKey { pass: PassState { blend, depth_write: write, ..Default::default() }, ..world() };
+        for prepass in [false, true] {
+            let mut descriptor = blended_descriptor();
+            if prepass {
+                descriptor.vertex.shader_defs.push(ShaderDef::PrepassPipeline.into());
+            }
+            apply_marks(&mut descriptor, mode, key, Mark::WORLD);
+            assert_eq!(fragment_has(&descriptor, ShaderDef::BlendWritesDepth), expected && !prepass);
+        }
+    }
+}
+
 #[test]
 fn a_final_blend_sets_the_main_pass_depth_and_only_the_write_of_a_prepass() {
-    use bevy::render::render_resource::{DepthStencilState, TextureFormat, VertexState};
     let depth = |pass: PassState, defs: &[&'static str]| {
-        let mut descriptor = RenderPipelineDescriptor {
-            vertex: VertexState { shader_defs: defs.iter().map(|&def| ShaderDefVal::from(def)).collect(), ..Default::default() },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            ..Default::default()
-        };
+        let mut descriptor = blended_descriptor();
+        descriptor.vertex.shader_defs = defs.iter().map(|&def| ShaderDefVal::from(def)).collect();
         apply_marks(&mut descriptor, MeshPipelineKey::BLEND_ALPHA, SkyKey { pass, ..world() }, Mark::DECALS);
         descriptor.depth_stencil.map(|depth| (depth.depth_write_enabled, depth.depth_compare))
     };

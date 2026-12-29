@@ -9,6 +9,7 @@ use crate::post::resolution::{ScaledScene, WorldResolution};
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::ecs::message::MessageReader;
 use crate::world::scene::SkyPlace;
+use p2_host::settings::SHIPPED_TEX_MIP_BIAS;
 
 pub fn view_rotation(rotation: Rotator) -> Quat {
     let matrix = rotator_matrix(rotation);
@@ -20,11 +21,21 @@ pub fn view_rotation(rotation: Rotator) -> Quat {
     Quat::from_mat3(&Mat3::from_cols(right, up, -forward)).normalize()
 }
 
+#[derive(Component)]
+pub(super) struct FollowsMipBias;
 
-const DEFAULT_MIP_BIAS: f32 = -0.5;
+pub(super) fn plain_output() -> (Msaa, Tonemapping, DebandDither, MipBias, FollowsMipBias) {
+    (Msaa::Off, Tonemapping::None, DebandDither::Disabled, MipBias(SHIPPED_TEX_MIP_BIAS), FollowsMipBias)
+}
 
-pub(super) fn plain_output() -> (Msaa, Tonemapping, DebandDither, MipBias) {
-    (Msaa::Off, Tonemapping::None, DebandDither::Disabled, MipBias(DEFAULT_MIP_BIAS))
+fn follow_mip_bias(settings: Option<Res<Settings>>, mut cameras: Query<&mut MipBias, With<FollowsMipBias>>, added: Query<(), Added<FollowsMipBias>>) {
+    let Some(settings) = settings.filter(|settings| settings.is_changed() || !added.is_empty()) else { return };
+    let wanted = settings.texture_mip_bias();
+    for mut bias in &mut cameras {
+        if bias.0 != wanted {
+            bias.0 = wanted;
+        }
+    }
 }
 
 #[derive(SystemParam)]
@@ -56,6 +67,7 @@ impl Plugin for ViewCameraPlugin {
             .add_systems(Update, place_camera.in_set(SceneViewSystems::Place))
             .add_systems(Update, move_sky.before(place_camera))
             .add_systems(PostUpdate, reset_canvas.before(EguiPostUpdateSet::EndPass).before(SceneViewSystems::Overlays))
+            .add_systems(PostUpdate, follow_mip_bias.after(SceneViewSystems::Overlays))
             .add_systems(
                 PostUpdate,
                 (prepare_overlay_cameras, (place_overlay_cameras, show_canvas_layers))

@@ -18,7 +18,8 @@ struct Reflections {
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var normals: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> reflections: Reflections;
-@group(0) @binding(5) var traced: texture_2d<f32>;
+@group(0) @binding(5) var current_depth: texture_depth_2d;
+@group(0) @binding(6) var traced: texture_2d<f32>;
 
 const PIXELS_PER_STEP: f32 = 6.0;
 const REFINE_STEPS: i32 = 5;
@@ -29,6 +30,7 @@ const ROUGH_TO: f32 = 0.5;
 const BLUR_PIXELS: f32 = 12.0;
 const SPREAD_PIXELS: f32 = 3.0;
 const PLANE_TOLERANCE: f32 = 0.01;
+const RELATIVE_DEPTH_TOLERANCE: f32 = 1e-5;
 const UNTRACED: vec4<f32> = vec4(0.0, 0.0, 0.0, -1.0);
 
 struct FullscreenOutput {
@@ -86,7 +88,7 @@ fn uv_of(p: vec3<f32>) -> vec2<f32> {
 
 fn depth_at(uv: vec2<f32>, viewport: vec4<f32>, size: vec2<f32>) -> f32 {
     let texel = clamp(texel_at(uv, viewport), vec2(0), vec2<i32>(size) - 1);
-    return textureLoad(depth, texel, 0);
+    return textureLoad(current_depth, texel, 0);
 }
 
 fn surface_z(uv: vec2<f32>, z: f32) -> f32 {
@@ -201,6 +203,10 @@ fn spot_at(texel: vec2<i32>, viewport: vec4<f32>) -> Spot {
     let gloss = select(record, record - BLOOD_RECORD, blood);
     let mirror = select(0.0, min(gloss, 1.0), gloss >= LEAST_RECORD);
     if surface.x >= ROUGH_TO && reflections.puddle_count.x == 0.0 && mirror == 0.0 {
+        return unmarked_spot(here, shown);
+    }
+    // A nearer reversed depth means a later draw covered the prepass normal and material.
+    if textureLoad(current_depth, texel, 0) > z * (1.0 + RELATIVE_DEPTH_TOLERANCE) {
         return unmarked_spot(here, shown);
     }
     let origin = view_at(reflections.view_from_clip, viewport_uv(vec2<f32>(texel) + 0.5, viewport), z);

@@ -361,12 +361,14 @@ fn section_of(texture: &Handle<bevy::image::Image>, tint: [f32; 4], state: Rende
     SectionView { tint, ..SectionView::textured(Handle::default(), Some(images)) }
 }
 
-fn tinted_section(texture: &Handle<bevy::image::Image>, tint: [f32; 4]) -> SectionView {
-    section_of(texture, tint, RenderState::default())
+fn glowing_and_plain(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::image::Image>) -> Vec<SectionView> {
+    let alpha = RenderState { blending: Some(Blending::Alpha), ..Default::default() };
+    vec![SectionView { glow: Some(glow.clone()), ..section_of(texture, PALE, alpha) }, section_of(texture, DARK, RenderState::default())]
 }
 
-fn glowing_and_plain(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::image::Image>) -> Vec<SectionView> {
-    vec![SectionView { glow: Some(glow.clone()), alpha_mode: AlphaMode::Blend, ..tinted_section(texture, PALE) }, tinted_section(texture, DARK)]
+fn solid_glow_and_translucent_face(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::image::Image>) -> Vec<SectionView> {
+    let alpha = RenderState { blending: Some(Blending::Alpha), ..Default::default() };
+    vec![SectionView { glow: Some(glow.clone()), ..section_of(texture, PALE, RenderState::default()) }, section_of(texture, DARK, alpha)]
 }
 
 fn masked_glow_depth_and_cutoff(texture: &Handle<bevy::image::Image>, glow: &Handle<bevy::image::Image>) -> Vec<SectionView> {
@@ -626,11 +628,18 @@ fn a_tinted_emitter_blends_both_sides_until_a_final_blend_sets_its_own() {
 
 #[test]
 fn a_particles_colour_multiplies_the_tint_of_each_section_it_draws() {
-    let mut burst = MeshBurst::new(true, glowing_and_plain);
+    let mut burst = MeshBurst::new(true, solid_glow_and_translucent_face);
     burst.show(&[ORANGE, WHITE]);
     burst.assert_colors(burst.parent, &[PALE_IN_ORANGE, DARK_IN_ORANGE, PALE, DARK]);
     let ids = burst.ids(burst.parent);
-    assert_eq!(burst.standard(&burst.drawn(burst.parent)[0]).emissive_texture, burst.sections[0].glow);
+    let drawn = burst.drawn(burst.parent);
+    for pair in drawn.as_chunks::<2>().0 {
+        let [SectionMaterial::Blended(handle), SectionMaterial::Standard(_)] = pair else { panic!("only the solid glow needs a depth override") };
+        let glow = burst.app.world().resource::<Assets<BlendedMaterial>>().get(handle).unwrap();
+        assert_eq!(glow.extension.pass.depth_write, Some(true));
+        assert_eq!(glow.base.emissive_texture, burst.sections[0].glow);
+        assert!(pair.iter().all(|material| burst.standard(material).alpha_mode == AlphaMode::Blend));
+    }
 
     burst.show(&[WHITE, ORANGE]);
     burst.assert_colors(burst.parent, &[PALE, DARK, PALE_IN_ORANGE, DARK_IN_ORANGE]);
@@ -677,7 +686,7 @@ fn a_particle_modulates_the_animated_section_and_keeps_its_uv_motion() {
 
 #[test]
 fn a_repeat_tints_its_own_copies_of_each_section() {
-    let mut burst = MeshBurst::new(true, glowing_and_plain);
+    let mut burst = MeshBurst::new(true, solid_glow_and_translucent_face);
     let repeat = burst.app.world_mut().spawn(Transform::default()).id();
     burst.app.world_mut().resource_mut::<DrawnParticles>().repeats.push(DrawnRepeat { source: burst.parent, shown: burst_actor(repeat, &[WHITE]) });
     burst.show(&[ORANGE]);
@@ -688,7 +697,7 @@ fn a_repeat_tints_its_own_copies_of_each_section() {
 
 #[test]
 fn tinted_copies_go_with_their_actor_and_shared_materials_with_the_level() {
-    let mut burst = MeshBurst::new(true, glowing_and_plain);
+    let mut burst = MeshBurst::new(true, solid_glow_and_translucent_face);
     burst.show(&[ORANGE, WHITE]);
     assert_eq!(burst.stored(), (3, 3));
     burst.app.world_mut().entity_mut(burst.parent).despawn();

@@ -12,7 +12,7 @@ import package::p2_render::decal_walk::{cluster_ranges, decal_list, NO_PROJECTOR
 import package::p2_render::liquid_pool::{no_pool, pool_at, pool_mirror, wet_color, POOL_BASE_TONE};
 import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
-import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, moving_glow, post_lighting, stored_inverse, test_blend_alpha, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, clip_sky_near, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, moving_glow, post_lighting, stored_inverse, test_blend_alpha, transformed_uv, MOVING_BASE};
 import package::p2_render::layer_types::LIGHT_UNLIT;
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
@@ -80,7 +80,13 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let color = pbr_input.material.base_color;
 @if((P2_SEE_THROUGH || BLEND_PREMULTIPLIED_ALPHA) && !DEBUG_VIEWS) {
     if clear_texel(plain, pbr_input.material.flags, color, layers.blend.y) {
+@if(P2_BLEND_WRITES_DEPTH) {
+        clip_sky_near(pbr_input.world_position.xyz);
+        return FragmentOutput(vec4(0.0));
+}
+@else {
         discard;
+}
     }
 }
     let normal = normalize(pbr_input.world_normal);

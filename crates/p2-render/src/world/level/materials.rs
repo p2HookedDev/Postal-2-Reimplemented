@@ -163,6 +163,9 @@ impl MaterialCache {
                         Some((t.add_picture(picture), size))
                     }).clone()
                 }).map(Arc::new);
+                if stages.is_none() && game.needs_cube_stage(source) {
+                    return None;
+                }
                 // Without the staged colour a black mask alone would dim the fallback picture.
                 let glow = glow.filter(|_| stages.is_some() || !matches!(source.glow, Some(GlowSource::StageMask(_)))).map(|glow| t.add_picture(glow));
                 Some(MaterialImages { image: handle, glow, detail, specular, stages, skin: None, state: RenderState::default() })
