@@ -46,6 +46,8 @@ use p2_host::frame_times::{FrameTimes, VmProfile, end_frame};
 
 pub(crate) mod photo;
 mod reveal;
+mod simulation_clock;
+use simulation_clock::{SimulationClock, TickBatch};
 mod vm_thread;
 mod world;
 mod sound;
@@ -138,6 +140,7 @@ pub struct Play {
     unstepped: f32,
     pub smooth_step: bool,
     waited: f32,
+    fixed: Option<SimulationClock>,
     backlog: InputBacklog,
     look: LookAhead,
 }
@@ -177,6 +180,7 @@ impl Default for Play {
             unstepped: 0.0,
             smooth_step: true,
             waited: 0.0,
+            fixed: std::env::args_os().any(|arg| arg == "-fixedvm").then(SimulationClock::default),
             backlog: InputBacklog::default(),
             look: LookAhead::default(),
         }
@@ -287,6 +291,9 @@ impl Play {
         self.frame_clock = StepClock::default();
         self.unstepped = 0.0;
         self.waited = 0.0;
+        if let Some(clock) = &mut self.fixed {
+            *clock = SimulationClock::default();
+        }
         self.backlog = InputBacklog::default();
         self.look = LookAhead::default();
     }
@@ -423,7 +430,11 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     let play = &mut *play;
     play.canvas.frame_seconds = time.delta_secs();
     let Some(world) = play.world.as_mut() else { return };
-    play.waited += time.delta_secs();
+    if let Some(clock) = &mut play.fixed {
+        clock.advance(time.delta());
+    } else {
+        play.waited += time.delta_secs();
+    }
     if input.playing && (input.mouse != [0.0; 2] || !input.key_events.is_empty() || !input.typed.is_empty()) {
         play.backlog.first_input.get_or_insert_with(Instant::now);
     }
@@ -432,7 +443,9 @@ fn gather_input(time: Res<Time>, mut play: ResMut<Play>, mut input: ResMut<Playe
     play.backlog.toggle_fullscreen |= std::mem::take(&mut input.toggle_fullscreen);
     play.backlog.mouse = [0, 1].map(|i| play.backlog.mouse[i] + input.mouse[i]);
     let frame_step = if play.smooth_step { play.frame_clock.step(time.delta_secs()) } else { time.delta_secs().min(MAX_STEP) };
-    play.unstepped += frame_step;
+    if play.fixed.is_none() {
+        play.unstepped += frame_step;
+    }
     world.shown.frame(frame_step);
     world.frame_time = frame_step;
 }
@@ -445,6 +458,9 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     if held || !world.wait(VmWait::Look) {
         if held {
             play.waited = 0.0;
+            if let Some(clock) = &mut play.fixed {
+                *clock = SimulationClock::default();
+            }
             play.backlog.drop_held_input();
             world.frame.diagnostics.timing = None;
             world.frame_time = 0.0;
@@ -455,14 +471,22 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         return;
     }
     let inline = !threaded || !world.presented;
-    let waited = std::mem::take(&mut play.waited);
-    let step = if play.smooth_step { play.clock.step(waited) } else { waited.min(MAX_STEP) };
-    let sent = play.backlog.mouse;
-    let mut job = next_job(world, drawn, &input, &mut play.backlog, &times, step, canvas);
-    job.sounding.clone_from(&sources.0);
-    job.sounding.sort_unstable();
-    job.sounding.dedup();
-    let mut job = Some(job);
+    let batch = if let Some(clock) = &mut play.fixed {
+        times.vm_dropped += clock.drain_dropped();
+        clock.take()
+    } else {
+        let waited = std::mem::take(&mut play.waited);
+        let step = if play.smooth_step { play.clock.step(waited) } else { waited.min(MAX_STEP) };
+        Some(TickBatch { step, count: 1 })
+    };
+    let mut job = batch.map(|batch| {
+        let mut job = next_job(world, drawn, &input, &mut play.backlog, &times, batch, canvas);
+        job.sounding.clone_from(&sources.0);
+        job.sounding.sort_unstable();
+        job.sounding.dedup();
+        job
+    });
+    let sent = job.as_ref().map_or([0.0; 2], |job| job.mouse);
     if inline
         && world.frame.kept.travel.is_none()
         && let Some(job) = job.take()
@@ -487,11 +511,15 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     }
     play.look.track_in_flight(sent, world.frame.view.filter(|_| new), inline);
     if !new {
+        world.frame.step = 0.0;
         return;
     }
+    times.vm_steps += world.frame.steps;
     times.add_vm(&mut world.frame.diagnostics.times, &mut world.frame.diagnostics.profile);
     world.seconds += world.frame.step;
-    world.frame.step = std::mem::take(&mut play.unstepped).min(MAX_STEP);
+    if play.fixed.is_none() {
+        world.frame.step = std::mem::take(&mut play.unstepped).min(MAX_STEP);
+    }
 }
 
 fn look_ahead(play: Res<Play>, input: Res<PlayerInput>, mut play_cameras: PlayCameras) {
@@ -500,7 +528,7 @@ fn look_ahead(play: Res<Play>, input: Res<PlayerInput>, mut play_cameras: PlayCa
     }
 }
 
-fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, backlog: &mut InputBacklog, times: &FrameTimes, step: f32, canvas: HudCanvas) -> Job {
+fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, backlog: &mut InputBacklog, times: &FrameTimes, batch: TickBatch, canvas: HudCanvas) -> Job {
     let submitted = Instant::now();
     let DrawnActors { models, attached, cameras: drawing_cameras, shadow_only, movers, mut mark_sight, mut drawn_entities } = drawn;
     world.followed.clear();
@@ -538,7 +566,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         submitted,
         first_input: backlog.first_input.take(),
         frame,
-        step,
+        batch,
         playing: input.playing,
         held,
         mouse: std::mem::take(&mut backlog.mouse),

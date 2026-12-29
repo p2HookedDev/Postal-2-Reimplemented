@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use bevy::app::{App, AppExit, Plugin, Update};
 use bevy::ecs::error::Result;
 use bevy::ecs::prelude::{Commands, Local, MessageReader, MessageWriter, ResMut, Resource, Single, With};
@@ -18,7 +17,7 @@ use p2_host::install;
 use p2_bevy_assets::library::SYSTEM_FOLDER;
 use p2_package::Loader;
 use p2_bevy_host::diagnostics::spot_check_asked;
-use p2_bevy_host::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors, found_map, start_map, url_map};
+use p2_bevy_host::map::{CanvasArea, Hud, LoadMap, MapFailed, MapSystems, Particles, Session, SpawnedActors};
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum GameState {
@@ -73,15 +72,11 @@ fn browse_windowed(mut form: ResMut<GameDirForm>, mut window: Single<&mut Window
     }
 }
 
-fn new_game(root: &Path) -> anyhow::Result<(String, Option<String>, Session)> {
+fn new_game(root: &Path) -> anyhow::Result<(LoadMap, Session)> {
     let system = system_ini(root);
     let loader = Loader::open(&root.join(SYSTEM_FOLDER))?;
-    let url = match start_map(std::env::args().skip(1), &loader) {
-        Some(url) => url,
-        None => system.get("URL", "LocalMap").context("no [URL] LocalMap in the system ini")?.to_owned(),
-    };
-    let options = (url_map(&url) != url).then(|| url.clone());
-    Ok((found_map(&loader, root, url_map(&url)), options, Session::new(root.to_path_buf())))
+    let target = LoadMap::startup(root, &loader, &system, std::env::args().skip(1)).map_err(anyhow::Error::msg)?;
+    Ok((target, Session::new(root.to_path_buf())))
 }
 
 fn place_map(
@@ -172,12 +167,12 @@ fn launcher(
     if play && let Some(info) = form.info.clone() {
         info!("playing from {}: {}", info.dir.display(), info.edition());
         match new_game(&info.dir) {
-            Ok((package, url, session)) => {
+            Ok((target, session)) => {
                 if let Err(e) = save_game_dir(&info.dir) {
                     warn!("could not remember the game folder: {e}");
                 }
                 state.failure = None;
-                loads.write(LoadMap { package, url });
+                loads.write(target);
                 commands.insert_resource(session);
                 commands.insert_resource(Particles::default());
                 commands.insert_resource(SpawnedActors::default());

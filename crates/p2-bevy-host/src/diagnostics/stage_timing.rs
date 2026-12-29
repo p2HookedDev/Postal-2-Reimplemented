@@ -181,7 +181,12 @@ pub fn log_frame_times(mut times: ResMut<FrameTimes>, time: Res<Time<Real>>, mut
         return;
     }
     let frames = f64::from(since.frames);
-    let ticks = std::mem::take(&mut times.vm_frames);
+    let jobs = std::mem::take(&mut times.vm_frames);
+    let ticks = std::mem::take(&mut times.vm_steps);
+    let dropped = std::mem::take(&mut times.vm_dropped);
+    if ticks != jobs || !dropped.is_zero() {
+        bevy::log::info!("VM scheduling: {jobs} jobs, {ticks} steps, {:.2} ms dropped", dropped.as_secs_f64() * 1000.0);
+    }
     let per_tick = f64::from(ticks.max(1));
     let ms = |time: &std::time::Duration| time.as_secs_f64() * 1000.0;
     let list = |parts: &mut dyn Iterator<Item = (&str, std::time::Duration)>, per: f64| {
@@ -199,7 +204,7 @@ pub fn log_frame_times(mut times: ResMut<FrameTimes>, time: Res<Time<Real>>, mut
     if sampled > 0 {
         let mut vm: Vec<_> = times.vm_parts.drain().collect();
         vm.sort_by(|(a, a_total), (b, b_total)| b_total.cmp(a_total).then_with(|| a.cmp(b)));
-        bevy::log::info!("vm tick by class and phase (ms per profiled tick, {sampled} of {ticks}, overlapping): {}", list(&mut vm.iter().take(16).map(|(n, t)| (n.as_str(), *t)), f64::from(sampled)));
+        bevy::log::info!("vm tick by class and phase (ms per profiled job, {sampled} of {jobs}, overlapping): {}", list(&mut vm.iter().take(16).map(|(n, t)| (n.as_str(), *t)), f64::from(sampled)));
     }
     if let Some(mut slowest) = times.take_slowest() {
         slowest.main.sort_by_key(|(_, time)| std::cmp::Reverse(*time));

@@ -10,6 +10,7 @@ const STRETCH: &str = "ScaleAxes";
 const VETO: &str = "RejectChild";
 const PREVIOUS: &str = "PreviousChild";
 const LAST: &str = "LastChild";
+const NOTIFIED: &str = "NotifiedBy";
 const QUARTER: i32 = 16384;
 const UP: Vector = Vector::new(0.0, 0.0, 32.0);
 const EXT: Vector = Vector::new(1.0, 1.0, 1.0);
@@ -42,6 +43,16 @@ impl Motion {
             p.property(equal, arg, PropertyType::Object, CPF_PARM);
         }
         let event = "EncroachingOn";
+        let notify = "EncroachedBy";
+        if let Some(bit) = crate::states::probe_bit(notify) {
+            p.probe(class, bit);
+        }
+        let notified = p.property(class, NOTIFIED, PropertyType::Object, 0);
+        let receive = p.function(class, notify, p2_script::flags::FUNC_EVENT);
+        let source = p.property(receive, "Source", PropertyType::Object, CPF_PARM);
+        p.script(receive, Script::new()
+            .token(Token::Let).token(Token::InstanceVariable).object(notified).token(Token::LocalVariable).object(source)
+            .token(Token::Return).token(Token::Nothing));
         if let Some(bit) = crate::states::probe_bit(event) {
             p.probe(class, bit);
         }
@@ -128,6 +139,35 @@ impl Motion {
 
 const X: Vector = Vector::new(1.0, 0.0, 0.0);
 const Y: Vector = Vector::new(0.0, 1.0, 0.0);
+
+#[test]
+fn blocked_mesh_move_obeys_the_script_veto_before_committing_the_pose() {
+    let mut m = Motion::new("blocked-panel");
+    let base = m.wall;
+    let blocker = m.vm.new_object(m.class, None);
+    let target = X * 4096.0;
+    assert!(m.vm.store.set(base, Actor::bBlockActors, Bool(true)));
+    assert!(m.vm.store.set(blocker, Actor::Location, Value::Vector(target - X * 64.0)));
+    for flag in [Actor::bBlockActors, Actor::bCollideActors, Actor::bBlockZeroExtentTraces, Actor::bBlockNonZeroExtentTraces] {
+        assert!(m.vm.store.set(blocker, flag, Bool(true)));
+    }
+    for field in [Actor::CollisionRadius, Actor::CollisionHeight] {
+        assert!(m.vm.store.set(blocker, field, Float(1.0)));
+    }
+    m.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+    m.vm.relocate(blocker);
+    assert!(m.vm.store.set(base, VETO, Object(Some(blocker))));
+    assert!(!m.vm.move_encroacher(base, target, Rotator::ZERO).unwrap());
+    assert_eq!(m.vm.store.get(base, LAST), Some(Object(Some(blocker))));
+    assert_eq!(m.vm.store.get(blocker, NOTIFIED), Some(Object(None)));
+    m.check(Vector::ZERO, X);
+    assert!(m.vm.store.set(base, VETO, Object(None)));
+    assert!(m.vm.move_encroacher(base, target, Rotator::ZERO).unwrap());
+    assert_eq!(m.vm.store.get(base, PREVIOUS), Some(Object(Some(blocker))));
+    assert_eq!(m.vm.store.get(blocker, NOTIFIED), Some(Object(Some(base))));
+    m.check(target, X);
+    m.clear(Vector::ZERO, X);
+}
 
 #[test]
 fn mesh_flags_second_child_veto_restores_base_but_only_undoes_prior_translation() {

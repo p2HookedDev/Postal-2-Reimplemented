@@ -14,6 +14,68 @@ fn drawn_as(state: RenderState) -> SectionView {
 }
 
 #[test]
+fn section_mips_and_skin_flags_survive_classic_and_modern_material_binding() {
+    use crate::modern::{ModernBound, ModernFlags, MODERN_FLAGS};
+    use crate::post::debug_view::DebugView;
+    use crate::world::level::TintedSkin;
+    use bevy::ecs::system::SystemState;
+    use p2_assets::{Mip, Texture, TextureFormat};
+    use p2_host::settings::{MODERN_GRAPHICS, Settings};
+
+    let texture = Texture {
+        format: TextureFormat::P8,
+        palette: None,
+        mips: vec![Mip { width: 4, height: 2, data: vec![0, 1, 0, 1, 0, 1, 0, 1] }, Mip { width: 2, height: 1, data: vec![1, 0] }],
+        masked: true,
+        clamp: [false; 2],
+        lod_set: 0,
+        min_lod: 0,
+        animation: None,
+    };
+    let palette = [[255; 4], [40, 80, 120, 255]];
+    let decoded = p2_bevy_assets::texture_image(&texture, Some(&palette), p2_bevy_assets::TextureDecode::Keep).unwrap();
+    assert_eq!(decoded.texture_descriptor.mip_level_count, 2);
+    assert_eq!(&decoded.data.as_ref().unwrap()[..8], &[0, 0, 0, 0, 40, 80, 120, 255]);
+    let mut app = view_app();
+    crate::modern::add_modern_flags(&mut app);
+    app.update();
+    let image = app.world_mut().resource_mut::<Assets<Image>>().add(decoded);
+    let mut state = SystemState::<SectionMaterials>::new(app.world_mut());
+    let mut modes = Vec::new();
+    for settings in [Settings::default(), Settings::read(|key| if key == MODERN_GRAPHICS { "True".into() } else { String::new() })] {
+        let flags = ModernFlags::of(&settings, DebugView::Off);
+        modes.push(flags.bits);
+        app.insert_resource(flags);
+        let mut cache = FxHashMap::default();
+        let mut drawn = Vec::new();
+        for (blend, two_sided, alpha) in [(false, false, AlphaMode::Mask(0.5)), (false, true, AlphaMode::Mask(0.5)), (true, true, AlphaMode::Blend)] {
+            let mut images = MaterialImages { image: image.clone(), state: RenderState { blending: Some(Blending::Masked), ..Default::default() }, ..Default::default() };
+            let skin = TintedSkin { material: "Paint.Panel".into(), color: [128, 255, 255, 255], two_sided, alpha_blend: blend };
+            skin.apply(&mut images);
+            let section = SectionView { no_scene_lights: true, ..SectionView::textured(Handle::default(), Some(images)) };
+            let mut stores = state.get_mut(app.world_mut()).unwrap();
+            let SectionMaterial::MeshLit(handle) = scene_section_material(&section, Vec3::ZERO, None, &mut stores, &mut cache) else { panic!() };
+            drawn.push((handle, two_sided, alpha));
+        }
+        assert_eq!(cache.len(), 3);
+        let missing = SectionView::textured(Handle::default(), None);
+        let SectionMaterial::Standard(grey) = scene_section_material(&missing, Vec3::ZERO, None, &mut state.get_mut(app.world_mut()).unwrap(), &mut cache) else { panic!() };
+        assert_eq!(grey, app.world().resource::<MissingTextureMaterial>().0);
+        app.update();
+        let materials = app.world().resource::<Assets<MeshLitMaterial>>();
+        for (handle, two_sided, alpha) in drawn {
+            let material = materials.get(&handle).unwrap();
+            assert_eq!(material.extension.modern_binding(), (&MODERN_FLAGS, flags.key));
+            assert_eq!(material.base.base_color_texture.as_ref(), Some(&image));
+            assert_eq!(material.base.alpha_mode, alpha);
+            assert_eq!(material.base.double_sided, two_sided);
+            assert_eq!(material.base.cull_mode.is_none(), two_sided);
+        }
+    }
+    assert_ne!(modes[0], modes[1]);
+}
+
+#[test]
 fn switched_material_takes_scrolling_blending_and_sides() {
     let mut world = bevy::ecs::world::World::new();
     let image: Handle<Image> = Handle::default();

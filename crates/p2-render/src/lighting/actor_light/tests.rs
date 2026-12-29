@@ -413,6 +413,48 @@ fn rust_structs_match_the_shader_structs() {
 }
 
 #[test]
+fn mirrored_sections_relight_after_pivot_and_scale_changes_in_both_modes() {
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_host::settings::MODERN_GRAPHICS;
+
+    for modern in ["False", "True"] {
+        let mut world = light_world(vec![[0.5; 3]; 3]);
+        world.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { modern.to_owned() } else { String::new() }));
+        let source = Arc::new(StaticMesh {
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            ..Default::default()
+        });
+        let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: [0; 3].into(), glow: 0 };
+        let sections = [0, 1].map(|_| {
+            let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, source.positions.clone());
+            let target = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            let lit = ActorLit::static_mesh(ObjectId::from_index(1), Arc::clone(&source), [1.0; 3].into(), Vector::ZERO);
+            let entity = world.spawn((lit, ActorFrame { place: Some(place), base: None }, Mesh3d(target.clone()))).id();
+            (entity, target)
+        });
+        world.run_system_once(light_actors).unwrap();
+        for scale in [[-2.0, 1.0, 0.5], [0.0, 1.0, 1.0], [1.0; 3]] {
+            for (entity, target) in &sections {
+                let mut query = world.query::<(&mut ActorLit, &mut ActorLightCache)>();
+                let (mut lit, mut cache) = query.get_mut(&mut world, *entity).unwrap();
+                assert!(cache.lit.is_some());
+                lit.resize_static_mesh(&mut cache, scale.into(), [1.0, 2.0, 0.0].into());
+                assert!(cache.lit.is_none());
+                world.resource_mut::<Assets<Mesh>>().get_mut(target).unwrap().remove_attribute(Mesh::ATTRIBUTE_COLOR);
+            }
+            world.run_system_once(light_actors).unwrap();
+            for (_, target) in &sections {
+                let mesh = world.resource::<Assets<Mesh>>().get(target).unwrap();
+                let colors = mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap();
+                assert_eq!(colors.len(), 3, "modern={modern} scale={scale:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn one_actor_with_different_lod_meshes_gets_colors_for_each_source() {
     use bevy::ecs::system::RunSystemOnce;
     use p2_host::settings::MODERN_GRAPHICS;

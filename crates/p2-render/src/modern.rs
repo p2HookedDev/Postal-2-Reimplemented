@@ -31,7 +31,7 @@ use crate::world::level_collision::LevelCollision;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::view::{ChildCamera, HudCamera, NoSunCast, OverlayCamera};
 use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting, SunSet, settle_step};
-use crate::world::blended::OpaqueDecals;
+use crate::world::blended::{BlendedMaterial, OpaqueDecals};
 use crate::world::lightmapped::{BakedLight, LightmappedMaterial};
 use crate::lighting::map_lights::{MapLights, follow_map_lights};
 use crate::post::modern_bloom::ModernBloom;
@@ -453,6 +453,7 @@ fn sun_casters(
                 Added<CanvasDrawn>,
                 Changed<MeshMaterial3d<LightmappedMaterial>>,
                 Changed<MeshMaterial3d<MeshLitMaterial>>,
+                Changed<MeshMaterial3d<BlendedMaterial>>,
                 Changed<MeshMaterial3d<ActorLitMaterial>>,
                 Changed<MeshMaterial3d<StandardMaterial>>,
             )>,

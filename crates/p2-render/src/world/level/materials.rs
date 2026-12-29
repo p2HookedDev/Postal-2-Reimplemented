@@ -29,6 +29,14 @@ pub struct TintedSkin {
     pub alpha_blend: bool,
 }
 
+impl TintedSkin {
+    pub(crate) fn apply(&self, images: &mut MaterialImages) {
+        images.state.multiply_color(self.color);
+        images.state.two_sided |= self.two_sided;
+        images.state.color_blend |= self.alpha_blend;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CombinedSkin {
     pub material1: String,
@@ -87,9 +95,7 @@ impl MaterialCache {
             SkinMaterial::Tinted(tinted) => {
                 let (package, export) = game.export_by_path(&tinted.material)?;
                 let mut images = self.images(game, t, package, export_reference(export))?;
-                images.state.multiply_color(tinted.color);
-                images.state.two_sided |= tinted.two_sided;
-                images.state.color_blend |= tinted.alpha_blend;
+                tinted.apply(&mut images);
                 Some(images)
             }
         }

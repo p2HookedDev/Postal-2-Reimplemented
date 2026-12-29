@@ -18,7 +18,7 @@ pub use reach::{light_zones, radius_multiplier, zone_hops};
 pub use primitive::{CYLINDER_PULL_BACK, Primitive, line_pull_back_units, pull_back, pull_back_units, segment_cylinder, world_to_local};
 pub use static_world::{LineOverlay, LineShape, LineSource, StaticCylinder, StaticShape, StaticWorld, Struck, HitSurface, segment_cells};
 pub use tree::{TriangleTree, segment_near_box};
-pub use sweep::{box_overlaps_triangle, mesh_box_check, mesh_box_overlaps, terrain_box_check, triangle_reaches};
+pub use sweep::{box_overlaps_triangle, mesh_box_check, mesh_box_check_at, mesh_box_overlaps, terrain_box_check, triangle_reaches};
 const NOT_CSG: u8 = 0x21;
 const MAX_TREE_DEPTH: usize = 2048;
 

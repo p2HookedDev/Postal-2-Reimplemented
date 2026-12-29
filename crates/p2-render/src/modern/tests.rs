@@ -199,6 +199,47 @@ fn every_solid_world_mesh_casts_and_movers_stand_apart() {
 }
 
 #[test]
+fn switched_sections_refresh_sun_layers_without_replacing_handles() {
+    use crate::world::scene::SectionView;
+    use crate::world::view::{SwitchedLook, restyle_switched};
+    let mut world = World::new();
+    let settings = |on: &'static str| Settings::read(move |key| if key == MODERN_GRAPHICS { on.into() } else { String::new() });
+    let image = bevy::asset::Handle::default();
+    let base = StandardMaterial { base_color_texture: Some(image.clone()), ..Default::default() };
+    let mut plain = Assets::<StandardMaterial>::default();
+    let fixed = world.spawn((Mesh3d::default(), MeshMaterial3d(plain.add(base.clone())))).id();
+    world.insert_resource(plain);
+    let mut decals = Assets::<BlendedMaterial>::default();
+    let material = decals.add(BlendedMaterial { base, extension: OpaqueDecals::new(&Default::default()) });
+    let follow = FollowActor { actor: p2_handoff::ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+    let moving = world.spawn((Mesh3d::default(), follow, MeshMaterial3d(material))).id();
+    world.insert_resource(decals);
+    let system = world.register_system(sun_casters);
+    let section = |alpha_mode| SectionView { alpha_mode, ..SectionView::textured(Default::default(), None) };
+    let mut previous = AlphaMode::Opaque;
+    for mode in ["False", "True", "False"] {
+        world.insert_resource(settings(mode));
+        for alpha in [AlphaMode::Mask(0.5), AlphaMode::Blend, AlphaMode::Opaque] {
+            let look = SwitchedLook { was: section(previous), now: section(alpha) };
+            restyle_switched(&mut world, &[(image.id(), look)].into());
+            let fixed_handle = world.get::<MeshMaterial3d<StandardMaterial>>(fixed).unwrap();
+            let moving_handle = world.get::<MeshMaterial3d<BlendedMaterial>>(moving).unwrap();
+            assert_eq!(world.resource::<Assets<StandardMaterial>>().get(&fixed_handle.0).unwrap().alpha_mode, alpha);
+            assert_eq!(world.resource::<Assets<BlendedMaterial>>().get(&moving_handle.0).unwrap().base.alpha_mode, alpha);
+            previous = alpha;
+            world.run_system(system).unwrap();
+            let casts = mode == "True" && alpha != AlphaMode::Blend;
+            for (entity, layer) in [(fixed, STATIC_CASTER_LAYER), (moving, MOVER_LAYER)] {
+                let layers = world.get::<RenderLayers>(entity).cloned().unwrap_or_default();
+                let expected = if casts { RenderLayers::from_layers(&[0, CASTER_LAYER, layer]) } else { RenderLayers::layer(0) };
+                assert_eq!(layers, expected, "{mode} {alpha:?} {entity:?}");
+            }
+            world.run_system(system).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_mover_casts_while_shadows_are_on() {
     let settings = |quality: &'static str| {
         Settings::read(move |query| match query {

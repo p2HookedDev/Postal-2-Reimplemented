@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use p2_assets::{layer_alpha, read_palette, read_static_mesh_materials, read_texture};
-use p2_collision::{Hit, HitSurface, LineShape, Primitive, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
+use p2_collision::{Hit, HitSurface, LineShape, Primitive, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check_at, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
 use p2_math::Vector;
 use p2_script::{Objects, Source};
 use crate::native_id::group;
@@ -392,7 +392,9 @@ impl<L: LoaderRef> Vm<L> {
                         surface = shape.lines.slot(triangle).map(HitSurface::Mesh);
                         hit
                     } else {
-                        mesh_box_check([&*shape.boxes], start, end, extent)?
+                        let (hit, triangle) = mesh_box_check_at(&shape.boxes, start, end, extent)?;
+                        surface = shape.boxes.slot(triangle).map(HitSurface::Mesh);
+                        hit
                     };
                     Some(pull_back(start, end, hit, units))
                 })

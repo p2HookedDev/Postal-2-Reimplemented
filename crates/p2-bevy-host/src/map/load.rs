@@ -195,7 +195,7 @@ pub(super) fn phase_fill(steps: usize, total: i64) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use bevy::asset::AssetApp;
     use bevy::ecs::message::Messages;
@@ -227,7 +227,7 @@ mod tests {
         assert!(phase_fill(10, 0).abs() < f32::EPSILON);
     }
 
-    fn host() -> App {
+    pub(in crate::map) fn host() -> App {
         use bevy::app::PluginGroup;
         let root = std::env::temp_dir().join("p2-bevy-host-no-such-install");
         let mut app = App::new();

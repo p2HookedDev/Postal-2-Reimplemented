@@ -9,11 +9,11 @@ use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 use crate::{ObjectId, Value, Vm, classes, native_id::group};
 
 const TERRAIN: &str = "TerrainInfo";
-const FIXTURE: &str = "Fixture";
 const MATERIAL: &str = "Material";
 const ENGINE: &str = "Engine";
 const FLOOR: &str = "Floor";
 const MOVER: &str = "Mover";
+const ACTOR: &str = "Actor";
 
 fn surface_vm(package: &PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
     let dir = package.write_to_temp(tag).unwrap();
@@ -23,19 +23,41 @@ fn surface_vm(package: &PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
 }
 
 fn terrain_world(tag: &str) -> (Vm<Arc<Loader>>, ObjectId, [ObjectId; 2]) {
-    let mut package = PackageBuilder::new(FIXTURE);
+    let mut package = PackageBuilder::new(ENGINE);
     let layer = package.struct_type("TerrainLayer");
     for name in ["Texture", "AlphaMap"] {
         package.property(layer, name, PropertyType::Object, 0);
     }
     let actor = package.class(TERRAIN, None);
+    let base = package.class(ACTOR, None);
+    let mover = package.class(MOVER, Some(base));
+    let rotation = package.struct_type("Rotator");
+    for axis in ["Pitch", "Yaw", "Roll"] {
+        package.property(rotation, axis, PropertyType::Int, 0);
+    }
+    package.property(base, classes::Actor::Rotation.declared().name, PropertyType::Struct(rotation), 0);
+    let vector = package.struct_type("Vector");
+    for axis in ["X", "Y", "Z"] {
+        package.property(vector, axis, PropertyType::Float, 0);
+    }
+    for field in [classes::Actor::Location, classes::Actor::RelativeLocation] {
+        package.property(base, field.declared().name, PropertyType::Struct(vector), 0);
+    }
+    package.property(base, classes::Actor::Base.declared().name, PropertyType::Object, 0);
+    package.array_property(base, "Attached", PropertyType::Object, 0);
+    for field in [classes::Actor::CollisionRadius, classes::Actor::CollisionHeight] {
+        package.property(mover, field.declared().name, PropertyType::Float, 0);
+    }
+    for flag in [classes::Actor::bMovable, classes::Actor::bCollideActors, classes::Actor::bBlockZeroExtentTraces, classes::Actor::bBlockNonZeroExtentTraces, classes::Actor::bWorldGeometry] {
+        package.property(base, flag.declared().name, PropertyType::Bool, 0);
+    }
     let layers = package.property(actor, "Layers", PropertyType::Struct(layer), 0);
     package.array_dim(layers, 32);
     package.class(MATERIAL, None);
     let mut vm = surface_vm(&package, tag);
-    let class = vm.find_class(FIXTURE, TERRAIN).unwrap();
+    let class = vm.find_class(ENGINE, TERRAIN).unwrap();
     let actor = vm.new_object(class, None);
-    let material = vm.find_class(FIXTURE, MATERIAL).unwrap();
+    let material = vm.find_class(ENGINE, MATERIAL).unwrap();
     let textures = [(); 2].map(|()| vm.new_object(material, None));
     for i in 0..3 {
         let map = vm.new_object(material, None);
@@ -62,6 +84,57 @@ fn trace(vm: &mut Vm<Arc<Loader>>, x: f32, delta: f32, extent: Vector) -> (Value
     let actor = vm.trace_native(group::Trace::Trace, None, &mut args).unwrap().unwrap();
     let [location, _, _, _, _, _, material] = args;
     (actor, location, material)
+}
+
+#[test]
+fn hinged_mover_carries_an_attachment_until_detached() {
+    use classes::Actor;
+    let (mut vm, _, _) = terrain_world("hinged-mover");
+    let [door, rider] = [MOVER, ACTOR].map(|name| {
+        let class = vm.find_class(ENGINE, name).unwrap();
+        let id = vm.new_object(class, None);
+        assert!(vm.store.set(id, Actor::bMovable, Value::Bool(true)));
+        id
+    });
+    let offset = Vector::new(4.0, 0.0, 3.0);
+    vm.store.set_vector(rider, Actor::Location, offset);
+    vm.set_base(rider, Some(door), Vector::new(0.0, 0.0, 1.0)).unwrap();
+    let open = Vector::new(128.0, -4.0, 5.0);
+    let quarter = Rotator { yaw: 16384, ..Rotator::ZERO };
+    for _ in 0..2 {
+        assert!(vm.move_encroacher(door, open, quarter).unwrap());
+        assert!((vm.store.location(rider) - open - Vector::new(0.0, 4.0, 3.0)).size() < 0.001);
+        assert_eq!(vm.store.get(rider, Actor::Base), Some(Value::Object(Some(door))));
+        assert!(vm.move_encroacher(door, Vector::ZERO, Rotator::ZERO).unwrap());
+        assert!((vm.store.location(rider) - offset).size() < 0.001);
+    }
+    vm.set_base(rider, None, Vector::ZERO).unwrap();
+    assert!(vm.move_encroacher(door, open, quarter).unwrap());
+    assert!((vm.store.location(rider) - offset).size() < 0.001);
+}
+
+#[test]
+fn opening_a_mover_restores_terrain_contacts_across_a_seam() {
+    use classes::Actor;
+    let (mut vm, terrain, [right, left]) = terrain_world("terrain-door");
+    let class = vm.find_class(ENGINE, MOVER).unwrap();
+    let door = vm.new_object(class, None);
+    for flag in [Actor::bMovable, Actor::bCollideActors, Actor::bBlockZeroExtentTraces, Actor::bBlockNonZeroExtentTraces, Actor::bWorldGeometry] {
+        assert!(vm.store.set(door, flag, Value::Bool(true)));
+    }
+    assert!(vm.store.set(door, Actor::CollisionRadius, Value::Float(8.0)));
+    assert!(vm.store.set(door, Actor::CollisionHeight, Value::Float(2.0)));
+    for open in [false, true, false, true] {
+        let location = Vector::new(if open { 128.0 } else { 0.0 }, -4.0, 5.0);
+        assert!(vm.move_encroacher(door, location, Rotator::ZERO).unwrap());
+        for extent in [Vector::ZERO, Vector::new(0.5, 0.5, 0.5)] {
+            for (x, paint) in [(-4.0, left), (4.0, right)] {
+                let (actor, _, material) = trace(&mut vm, x, 0.0, extent);
+                assert_eq!(actor, Value::Object(Some(if open { terrain } else { door })), "open={open} extent={extent:?} x={x}");
+                assert_eq!(material, Value::Object(open.then_some(paint)));
+            }
+        }
+    }
 }
 
 #[test]
@@ -121,7 +194,7 @@ impl super::World {
     pub(crate) fn set_test_mesh<const N: usize>(&mut self, actor: ObjectId, triangles: [[[f32; 3]; 3]; N], slots: [u32; N]) {
         let mesh = MeshCollision::placed(triangles, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO).with_slots(slots);
         let line = StaticShape { shape: Arc::new(mesh), primitive: Primitive::StaticMesh, owner: actor.0 };
-        self.statics = Arc::new(StaticWorld::new(None, Vec::new(), None).with_shapes(vec![line], Vec::new()));
+        self.statics = Arc::new(StaticWorld::new(None, Vec::new(), None).with_shapes(vec![line.clone()], vec![line]));
     }
 }
 

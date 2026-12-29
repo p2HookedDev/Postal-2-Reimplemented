@@ -77,11 +77,23 @@ pub fn triangle_reaches(min: Vector, max: Vector, tri: &[[f32; 3]; 3]) -> bool {
 
 pub fn mesh_box_check<'a>(meshes: impl IntoIterator<Item = &'a MeshCollision>, start: Vector, end: Vector, extent: Vector) -> Option<Hit> {
     let (min, max) = swept_bounds(start, end, extent);
-    let hits = meshes.into_iter().filter(|mesh| mesh.touches(min, max)).filter_map(|mesh| mesh_first_hit(mesh, start, end, extent, (min, max)));
+    let hits = meshes.into_iter()
+        .filter(|mesh| mesh.touches(min, max))
+        .filter_map(|mesh| mesh_first_hit(mesh, start, end, extent, (min, max)))
+        .map(|(time, _, normal)| (time, normal));
     nearest(hits, start, end)
 }
 
-fn mesh_first_hit(mesh: &MeshCollision, start: Vector, end: Vector, extent: Vector, (min, max): (Vector, Vector)) -> Option<(f32, Vector)> {
+pub fn mesh_box_check_at(mesh: &MeshCollision, start: Vector, end: Vector, extent: Vector) -> Option<(Hit, usize)> {
+    let bounds = swept_bounds(start, end, extent);
+    if !mesh.touches(bounds.0, bounds.1) {
+        return None;
+    }
+    let (time, triangle, normal) = mesh_first_hit(mesh, start, end, extent, bounds)?;
+    Some((Hit { time, location: start.lerp(end, time), normal }, triangle))
+}
+
+fn mesh_first_hit(mesh: &MeshCollision, start: Vector, end: Vector, extent: Vector, (min, max): (Vector, Vector)) -> Option<(f32, usize, Vector)> {
     let delta = end - start;
     let mut first: Option<(f32, usize, Vector)> = None;
     mesh.tree.along_swept(start, end, extent, 1.0, |triangle| {
@@ -94,7 +106,7 @@ fn mesh_first_hit(mesh: &MeshCollision, start: Vector, end: Vector, extent: Vect
         }
         first.map_or(1.0, |(time, ..)| time)
     });
-    first.map(|(time, _, normal)| (time, normal))
+    first
 }
 
 pub fn mesh_box_overlaps<'a>(meshes: impl IntoIterator<Item = &'a MeshCollision>, center: Vector, extent: Vector) -> bool {
@@ -197,7 +209,7 @@ mod tests {
         assert!(hits > 0);
     }
 
-    fn mesh_first_hit_of_every_box(mesh: &MeshCollision, start: Vector, end: Vector, extent: Vector) -> Option<(f32, Vector)> {
+    fn mesh_first_hit_of_every_box(mesh: &MeshCollision, start: Vector, end: Vector, extent: Vector) -> Option<(f32, usize, Vector)> {
         let (min, max) = swept_bounds(start, end, extent);
         let mut first: Option<(f32, usize, Vector)> = None;
         mesh.tree.any(min, max, |triangle| {
@@ -210,7 +222,7 @@ mod tests {
             }
             false
         });
-        first.map(|(time, _, normal)| (time, normal))
+        first
     }
 
     #[test]
@@ -225,7 +237,8 @@ mod tests {
             let (min, max) = swept_bounds(start, end, extent);
             let walk = mesh_first_hit(&mesh, start, end, extent, (min, max));
             let every = mesh_first_hit_of_every_box(&mesh, start, end, extent);
-            assert_eq!(walk.map(|(t, n)| (t.to_bits(), n)), every.map(|(t, n)| (t.to_bits(), n)), "{start:?} -> {end:?} {extent:?}");
+            let exact = |(t, face, normal): (f32, usize, Vector)| (t.to_bits(), face, normal);
+            assert_eq!(walk.map(exact), every.map(exact), "{start:?} -> {end:?} {extent:?}");
             hits += usize::from(every.is_some());
         }
         assert!(hits > 0);

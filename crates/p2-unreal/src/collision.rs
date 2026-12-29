@@ -648,7 +648,11 @@ mod tests {
                 let up = Vector::new(0.0, 0.0, 8.0);
                 let (_, _, face) = p2_collision::mesh_line_check_at([&*shape.lines], location + up, location - up).unwrap();
                 assert_eq!(shape.lines.slot(face), (!simple_line).then_some(3));
-                assert_eq!(shape.boxes.slot(0), (!simple_box).then_some(3));
+                let extent = Vector::new(0.5, 0.5, 0.5);
+                let (hit, face) = p2_collision::mesh_box_check_at(&shape.boxes, location + up, location - up, extent).unwrap();
+                assert_eq!(shape.boxes.slot(face), (!simple_box).then_some(3));
+                assert_eq!(hit.normal, Vector::new(0.0, 0.0, 1.0));
+                assert_eq!(hit.location, location + Vector::new(0.0, 0.0, 0.5));
                 assert_eq!(Arc::ptr_eq(&shape.lines, &shape.boxes), simple_box == simple_line);
             }
         }

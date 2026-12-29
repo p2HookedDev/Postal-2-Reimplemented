@@ -316,6 +316,21 @@ pub fn url_map(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
 }
 
+impl LoadMap {
+    pub fn startup(root: &Path, loader: &Loader, system: &p2_package::Ini, args: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let url = start_map(args, loader)
+            .or_else(|| system.get("URL", "LocalMap").map(str::to_owned))
+            .filter(|url| !url_map(url).trim().is_empty())
+            .ok_or("no [URL] LocalMap in the system ini")?;
+        let map = url_map(&url);
+        let package = found_map(loader, root, map);
+        if !root.join(&package).is_file() {
+            return Err(format!("Startup map {map} could not be found"));
+        }
+        Ok(Self { package, url: (map != url).then_some(url) })
+    }
+}
+
 pub fn travel_map(url: &str) -> Option<String> {
     if let Some(map) = crate::saves::load_slot(url).and_then(crate::saves::saved_map) {
         return Some(map);
@@ -586,6 +601,7 @@ impl Session {
     }
 
     pub fn clear(&mut self, t: &mut SceneTargets) {
+        self.pending = None;
         t.animated.0.clear();
         t.vertex_meshes.0.clear();
         t.play.set(None);
@@ -730,6 +746,57 @@ mod tests {
         despawn_map_scoped(&mut world);
         assert!([root, child, overlay].iter().all(|&entity| world.get_entity(entity).is_err()));
         assert!(world.get_entity(kept).is_ok());
+    }
+
+    #[test]
+    fn startup_resolves_game_options_and_expansion_ini_before_loading() {
+        use super::{LoadMap, Loader, Vm};
+        use p2_package::{Ini, LaunchOptions};
+        use p2_test_package::PackageBuilder;
+
+        let mut scripts = PackageBuilder::new("Modes");
+        for name in ["Base", "Addon", "Custom"] {
+            scripts.class(name, None);
+        }
+        let root = scripts.write_to_temp("startup-target").unwrap();
+        let system = root.join("System");
+        let copies = root.join("Copies");
+        let maps = root.join("Maps");
+        for dir in [&system, &maps, &copies.join("System")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for map in ["Lobby", "Addon", "UserMap"] {
+            std::fs::write(root.join(map_package(map)), []).unwrap();
+        }
+        let base = "[URL]\nLocalMap=Lobby.fuk\n[Engine.Engine]\nDefaultGame=Modes.Base";
+        let addon = "[URL]\nLocalMap=Addon\n[Engine.Engine]\nDefaultGame=Modes.Addon";
+        let name = "Expansion.ini";
+        std::fs::write(system.join(name), base).unwrap();
+        std::fs::write(copies.join("System").join(name), addon).unwrap();
+        let launch = LaunchOptions { ini: Some(name.into()), ..Default::default() };
+        let mut loader = Loader::new(&system, &[r"..\Maps\*.fuk".into(), r"..\*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let loader = std::sync::Arc::new(loader);
+        let mut vm = Vm::new(loader.clone());
+        let custom = "UserMap.fuk?Game=Modes.Custom?Mutator=Extras.One#Door";
+        for (dir, map, mode) in [(None, "Lobby", "Base"), (Some(copies), "Addon", "Addon")] {
+            let ini = p2_host::inis::GameInis::new(&system, dir, &launch).read(name);
+            vm.add_config("System", ini.clone());
+            let target = LoadMap::startup(&root, &loader, &ini, ["-log".into(), "Missing".into()]).unwrap();
+            assert_eq!(target.package, map_package(map));
+            assert!(target.url.is_none());
+            assert_eq!(vm.default_game_class(), Some(vm.find_class("Modes", mode).unwrap()));
+            let target = LoadMap::startup(&root, &loader, &ini, [custom.into(), map.into()]).unwrap();
+            assert_eq!(target.package, map_package("UserMap"));
+            assert_eq!(target.url.as_deref(), Some(custom));
+            assert_eq!(vm.url_game_class(target.url.as_deref().unwrap()), Some(vm.find_class("Modes", "Custom").unwrap()));
+        }
+        for value in ["", "?Game=Modes.Custom"] {
+            let ini = Ini::parse(&format!("[URL]\nLocalMap={value}"));
+            assert_eq!(LoadMap::startup(&root, &loader, &ini, []).unwrap_err(), "no [URL] LocalMap in the system ini");
+        }
+        let missing = Ini::parse("[URL]\nLocalMap=Gone?Game=Modes.Base");
+        assert_eq!(LoadMap::startup(&root, &loader, &missing, []).unwrap_err(), "Startup map Gone could not be found");
     }
 
     #[test]

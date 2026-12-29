@@ -17,15 +17,16 @@ fn actor_slot<T: Clone + Default>(flags: &mut Vec<T>, actor: ObjectId) -> &mut T
 }
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn build_world(&mut self, map: PackageId) {
+    pub(crate) fn build_world(&mut self, map: PackageId) -> Vec<i32> {
         let loader = self.loader.clone();
         let loaded = loader.package(map);
         let (pkg, data) = (&loaded.package, &loaded.data[..]);
-        let model = pkg
+        let level = pkg
             .exports
             .iter()
             .find(|e| pkg.object_name(e.class_index) == Some("Level"))
-            .and_then(|level| read_level(pkg, data, level).ok())
+            .and_then(|level| read_level(pkg, data, level).ok());
+        let model = level.as_ref()
             .and_then(|level| pkg.exports.get(usize::try_from(level.model.checked_sub(1)?).ok()?))
             .and_then(|model| read_model(pkg, data, model).ok());
         let mut terrains = Vec::new();
@@ -58,6 +59,7 @@ impl<L: LoaderRef> Vm<L> {
             .with_terrains(terrains, |zone| self.store.read_or(ObjectId(zone), classes::ZoneInfo::bTerrainZone, false));
         self.world = World { map: Some(map), ..World::default() };
         self.cache_world_shapes(statics);
+        level.map_or_else(Vec::new, |level| level.actors)
     }
 
     pub(crate) fn cache_world_shapes(&mut self, statics: StaticWorld) {

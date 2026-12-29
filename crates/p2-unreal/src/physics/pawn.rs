@@ -317,7 +317,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(super) fn start_new_physics(&mut self, pawn: ObjectId, delta: f32, iterations: u32) -> Result<(), Error> {
-        if delta < 0.0003 {
+        if delta < super::MIN_PHYSICS_TIME {
             return Ok(());
         }
         match self.store.physics_of(pawn) {

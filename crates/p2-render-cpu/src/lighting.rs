@@ -278,13 +278,17 @@ impl MeshPlacement {
 
     pub fn world_vertices(&self, mesh: &StaticMesh) -> Vec<(Vector, Vector)> {
         let axes = self.axes();
-        let [x, y, z] = axes;
+        // Cofactors preserve the surviving face when one axis collapses. Mirrored meshes reverse winding.
+        let largest = self.scale.x.abs().max(self.scale.y.abs()).max(self.scale.z.abs()).max(f32::MIN_POSITIVE);
+        let [x, y, z] = axes.map(|axis| axis / largest);
+        let winding = if self.scale.x * self.scale.y * self.scale.z < 0.0 { -1.0 } else { 1.0 };
+        let [nx, ny, nz] = [y.cross(z), z.cross(x), x.cross(y)].map(|axis| axis * winding);
         mesh.positions
             .iter()
             .zip(&mesh.normals)
             .map(|(&p, &n)| {
                 let position = self.place(axes, Vector::from(p));
-                let normal = x * n[0] + y * n[1] + z * n[2];
+                let normal = nx * n[0] + ny * n[1] + nz * n[2];
                 let length = normal.dot(normal).sqrt();
                 (position, if length > 1e-8 { normal / length } else { Vector::ZERO })
             })
@@ -552,6 +556,30 @@ mod tests {
             let on_gpu = 2.0 * facing / distance.max(1e-6) * (2.0 * a * a * a - 3.0 * a * a + 1.0);
             let cpu = light.sample_intensity(position, normal);
             assert!((cpu - on_gpu).abs() < 1e-5, "{distance}: {cpu} {on_gpu}");
+        }
+    }
+
+    #[test]
+    fn sloped_mesh_lighting_agrees_with_the_transformed_face() {
+        let mesh = StaticMesh {
+            positions: vec![[0.0; 3], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
+            normals: vec![[-1.0, -1.0, 1.0]; 3],
+            ..Default::default()
+        };
+        for (scale, winding) in [
+            ([2.0, 3.0, 0.5], 1.0), ([-2.0, 3.0, 0.5], -1.0), ([-2.0, -3.0, 0.5], 1.0),
+            ([2.0, 3.0, 0.0], 1.0), ([0.0, 3.0, 0.0], 1.0),
+        ] {
+            let placement = MeshPlacement {
+                location: [10.0, 20.0, 30.0].into(), rotation: [0, 16384, 0].into(),
+                scale: scale.into(), pre_pivot: [1.0, 2.0, 0.0].into(),
+            };
+            let vertices = placement.world_vertices(&mesh);
+            let edge = |i: usize| vertices[i].0 - vertices[0].0;
+            let expected = edge(1).cross(edge(2)).safe_normal() * winding;
+            for (_, normal) in vertices {
+                assert!((normal - expected).size() < 1e-5, "{scale:?}: {normal:?} vs {expected:?}");
+            }
         }
     }
 

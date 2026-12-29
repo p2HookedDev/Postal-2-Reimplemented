@@ -70,6 +70,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn texture_size(&mut self, texture: ObjectId) -> [i32; 2] {
+        use crate::classes::BitmapMaterial;
+        if self.store.object(texture).class.is_some() {
+            let size = [BitmapMaterial::USize, BitmapMaterial::VSize].map(|field| self.store.read_or(texture, field, 0));
+            if size != [0, 0] {
+                return size;
+            }
+        }
         if let Some(&size) = self.media.texture_sizes.get(&texture) {
             return size;
         }

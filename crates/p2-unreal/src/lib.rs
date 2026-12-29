@@ -553,6 +553,10 @@ impl<L: LoaderRef> Vm<L> {
         &self.loader
     }
 
+    pub fn level_change_requested(&self) -> bool {
+        self.host.commands.iter().any(|command| matches!(command, HostCommand::Travel(_) | HostCommand::Quit))
+    }
+
     pub fn take_commands(&mut self, mut pick: impl FnMut(&HostCommand) -> bool) -> impl Iterator<Item = HostCommand> {
         let pending = &mut self.host.pending_travel;
         let items = &mut self.travel_items;

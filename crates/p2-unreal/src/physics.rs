@@ -11,6 +11,7 @@ const FLOOR_CHECK: f32 = MAX_STEP_HEIGHT + 2.0;
 pub(crate) const MOVE_TEST_ADJUST: f32 = 2.0;
 const MAX_STEP_SIDE_Z: f32 = 0.08;
 const MAX_SUBSTEP: f32 = 0.05;
+const MIN_PHYSICS_TIME: f32 = 0.0003;
 pub(crate) const MAX_ITERATIONS: u32 = 8;
 const MAX_BASE_CHAIN: usize = 64;
 const BRAKE_STEP: f32 = 0.03;
@@ -193,6 +194,8 @@ mod ladder_spider;
 pub(crate) mod root_motion;
 mod base;
 mod falling;
+#[cfg(test)]
+mod landing_tests;
 pub(crate) use falling::fall_velocity;
 mod pawn;
 pub(crate) use pawn::PawnStep;

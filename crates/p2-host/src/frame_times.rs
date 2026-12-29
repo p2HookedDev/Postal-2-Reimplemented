@@ -20,6 +20,8 @@ pub struct FrameTimes {
     pub vm_parts: FxHashMap<String, Duration>,
     pub vm_reports: u64,
     pub vm_frames: u32,
+    pub vm_steps: u32,
+    pub vm_dropped: Duration,
     pub profiled_ticks: u32,
     pub(super) current: FrameParts,
     pub(super) slowest: Option<FrameParts>,

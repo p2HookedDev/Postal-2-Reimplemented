@@ -26,6 +26,8 @@ struct Panel {
 impl Panel {
     fn new(tag: &str) -> Self {
         let (mut p, actor, class, _) = mesh_trace_package();
+        let rotation = structure(&mut p, "Rotator", &["Pitch", "Yaw", "Roll"], Ty::Int);
+        p.property(actor, Actor::Rotation.declared().name, rotation, 0);
         for field in [Actor::bHidden, Actor::bBlockPlayers, Actor::bBlockActors] {
             p.property(actor, field.declared().name, Ty::Bool, 0);
         }
@@ -35,7 +37,11 @@ impl Panel {
         p.property(lod, crate::bones::STATIC_MESH, Ty::Object, 0);
         p.array_property(actor, "StaticMeshLOD", Ty::Struct(lod), 0);
         let material = p.class("Material", None);
-        let exports = ["Copper", "Tin"].map(|name| p.object(material, name));
+        let texture = p.class(TEXTURE, Some(material));
+        for flag in [crate::classes::Texture::bMasked, crate::classes::Texture::bAlphaTexture] {
+            p.property(texture, flag.declared().name, Ty::Bool, 0);
+        }
+        let exports = ["Copper", "Tin"].map(|name| p.object(texture, name));
         let set = p.native_function(actor, "SetCollision", 262);
         for field in ["Collide", "Actors", "Players"] {
             p.property(set, field, Ty::Bool, OPTIONAL);
@@ -102,6 +108,79 @@ impl Panel {
         let hits = self.vm.line_check(at + self.up, at - self.up, EXT, None, crate::world::trace::WORLD);
         assert_eq!(hits.iter().filter_map(|hit| hit.0).collect::<Vec<_>>(), expected.as_slice(), "sweep at {x}");
         assert_eq!(self.vm.world_encroached(at, EXT, None), expected.is_some(), "overlap at {x}");
+    }
+}
+
+#[test]
+fn travel_rebuilds_the_first_mesh_trace_when_returning_to_the_same_location() {
+    let mut p = Panel::new("panel-travel");
+    let [near, far] = SECTIONS;
+    let shared = 160.0;
+    let first = ("First", near, far);
+    for (map, x, empty) in [first, ("Second", far, near), first] {
+        let old = p.wall;
+        p.vm.leave_level(map).unwrap();
+        assert!(p.vm.store.is_deleted(old));
+        p.vm.set_loader(Arc::new(Loader::clone(p.vm.loader())));
+        p.vm.level_url = crate::TravelUrl::parse(map);
+        p.caller = p.vm.new_object(p.class, None);
+        p.wall = mesh_wall(&mut p.vm, p.class);
+        assert!(p.vm.store.set(p.wall, Actor::bStatic, Bool(true)));
+        assert!(p.vm.store.set(p.wall, Actor::StaticMesh, Object(Some(p.mesh))));
+        p.vm.world.primitives.seed_sections(p.mesh, [shared, x]);
+        let surface = p.paint[usize::from(x == far)];
+        assert!(p.vm.store.set(p.wall, Actor::Skins, Value::Array(vec![Object(Some(surface)); 2])));
+        p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+        p.line(shared, Some(surface));
+        p.sweep(shared, Some(p.wall));
+        p.line(x, Some(surface));
+        p.line(empty, None);
+        p.sweep(x, Some(p.wall));
+        p.sweep(empty, None);
+    }
+}
+
+#[test]
+fn detailed_box_trace_keeps_the_struck_section_after_mirroring() {
+    for fixed in [false, true] {
+        let mut p = Panel::new("mesh-box-material");
+        assert!(p.vm.store.set(p.wall, Actor::bStatic, Bool(fixed)));
+        p.vm.world.primitives.seed_sections(p.mesh, SECTIONS);
+        p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+        for (scale, yaw) in [(1.0, 0), (-2.0, 16384), (0.5, 0), (0.5, 16384)] {
+            assert!(p.vm.store.set(p.wall, Actor::Rotation, rot(0, yaw, 0)));
+            p.set(RESIZE, [Float(scale)]);
+            for (x, paint) in SECTIONS.into_iter().zip(p.paint) {
+                let center = if yaw == 0 { Vector::new(x * scale, 0.0, 0.0) } else { Vector::new(0.0, x * scale, 0.0) };
+                let start = center + p.up;
+                let end = center - p.up;
+                let mut args = [Value::Map, Value::Map, Value::Vector(end), Value::Vector(start), Value::Map, Value::Vector(EXT), Object(None)];
+                let hit = p.vm.trace_native(crate::native_id::group::Trace::Trace, None, &mut args).unwrap();
+                assert_eq!(hit, Some(Object(Some(p.wall))));
+                assert_eq!(args[6], Object(Some(paint)), "fixed={fixed} scale={scale} x={x}");
+                assert_eq!(args[1], vector(0.0, 0.0, 1.0));
+                assert_eq!(args[0], vector(center.x, center.y, 2.0));
+            }
+        }
+    }
+}
+
+#[test]
+fn mesh_alpha_changes_surface_identity_without_opening_a_hole() {
+    use crate::classes::Texture;
+    let mut p = Panel::new("panel-alpha");
+    p.vm.world.primitives.seed_sections(p.mesh, SECTIONS);
+    assert!(p.vm.store.set(p.wall, Actor::bStatic, Bool(true)));
+    p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+    for (masked, translucent) in [(false, false), (true, false), (false, true), (true, true)] {
+        let surface = p.paint[usize::from(masked)];
+        assert!(p.vm.store.set(surface, Texture::bMasked, Bool(masked)));
+        assert!(p.vm.store.set(surface, Texture::bAlphaTexture, Bool(translucent)));
+        assert!(p.vm.store.set(p.wall, Actor::Skins, Value::Array(vec![Object(Some(surface)); 2])));
+        for x in SECTIONS {
+            p.line(x, Some(surface));
+            p.sweep(x, Some(p.wall));
+        }
     }
 }
 

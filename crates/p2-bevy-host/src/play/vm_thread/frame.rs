@@ -4,6 +4,7 @@ use p2_render::world::scene::{SkyPlace, WarpLink, ZoneFog};
 
 #[derive(Default)]
 pub struct VmFrame {
+    pub(in crate::play) steps: u32,
     pub(in crate::play) step: f32,
     pub(in crate::play) view: Option<p2_unreal::PlayerView>,
     pub(in crate::play) level_time: f32,

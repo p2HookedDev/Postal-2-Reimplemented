@@ -156,7 +156,22 @@ impl<L: LoaderRef> Vm<L> {
         if !handled {
             self.event(pawn, crate::states::Event::Landed, args)?;
         }
-        self.start_new_physics(pawn, left, iterations)?;
+        // A short remainder skips walking and stasis can freeze the unadjusted contact.
+        if left < super::MIN_PHYSICS_TIME
+            && iterations < MAX_ITERATIONS
+            && !self.store.is_deleted(pawn)
+            && self.store.physics_of(pawn) == Some(EPhysics::Walking)
+            && self.store.read_or(pawn, classes::Pawn::Controller, None).is_some()
+            && floor.is_some()
+            && self.store.read_or(pawn, classes::Actor::Base, None) == floor
+            && !self.store.read_or(pawn, classes::Actor::bJustTeleported, false)
+        {
+            let down = super::gravity_direction(self.volume(pawn).gravity) * super::FLOOR_CHECK;
+            let (radius, height) = self.store.collision_size(pawn);
+            self.settle_on_floor(pawn, Vector::ZERO, down, radius, height)?;
+        } else {
+            self.start_new_physics(pawn, left, iterations)?;
+        }
         if !self.store.is_deleted(pawn) && self.store.read_or(pawn, classes::Pawn::Controller, None).is_none() && self.store.physics_of(pawn) == Some(EPhysics::None) {
             let old = self.store.rotator_of(pawn, classes::Actor::Rotation);
             let tilted = crate::projectile::slope_rotation(hit_normal, old);

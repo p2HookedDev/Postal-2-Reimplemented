@@ -19,6 +19,7 @@ const HIT: &str = "Hit";
 const NORMAL: &str = "Normal";
 const SURFACE: &str = "Surface";
 const TEXTURE: &str = "Texture";
+const SCRIPTED_TEXTURE: &str = "ScriptedTexture";
 const INPUT: &str = "Input";
 const END: &str = "EndPoint";
 const RAY_END: &str = "End";
@@ -37,9 +38,45 @@ const OUTPUT: u32 = CPF_PARM | CPF_OUT_PARM;
 const OPTIONAL: u32 = CPF_PARM | CPF_OPTIONAL_PARM;
 
 #[test]
+fn scripted_texture_dimensions_follow_live_bitmap_fields_without_a_mip_export() {
+    use crate::classes::BitmapMaterial;
+    let mut p = PackageBuilder::new(PACKAGE);
+    let bitmap = p.class("BitmapMaterial", None);
+    let scripted = p.class(SCRIPTED_TEXTURE, Some(bitmap));
+    let class = p.class(CLASS, Some(scripted));
+    p.property(class, Actor::DrawScale.declared().name, PropertyType::Float, 0);
+    let fields = [BitmapMaterial::USize, BitmapMaterial::VSize];
+    let queries = ["WidthOf", "HeightOf"];
+    for (field, name) in fields.into_iter().zip(queries) {
+        let prop = p.int_property(bitmap, field.declared().name, 0);
+        let f = p.function(class, name, 0);
+        p.script(f, Script::new().token(Token::Return).token(Token::InstanceVariable).object(prop));
+    }
+    let (mut vm, class, this) = fixture(p, "bitmap-size");
+    assert!(vm.store.set(this, Actor::DrawScale, Float(1.0)));
+    let missing = vm.stub("Missing.Panel", TEXTURE);
+    assert_eq!(vm.texture_size(missing), [0, 0]);
+    for size in [[0, 0], [512, 64], [32, 128], [0, 0]] {
+        for ((field, name), dim) in fields.into_iter().zip(queries).zip(size) {
+            assert!(vm.store.set(this, field, Int(dim)));
+            let f = vm.find_function(class, name).unwrap().unwrap();
+            assert_eq!(vm.call(&f, Some(this), class, []).unwrap(), Some(Int(dim)));
+        }
+        assert_eq!(vm.texture_size(this), size);
+        let projected = vm.projector_frustum(this, this);
+        if size == [0, 0] {
+            assert!(projected.is_none());
+        } else {
+            let radius = (size[0] as f32).hypot(size[1] as f32) * 0.5;
+            assert!((projected.unwrap().vertices[0].size() - radius).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
 fn texture_fallback_preserves_size_outputs_and_reports_unrecognized_mod_calls() {
     let mut p = PackageBuilder::new(PACKAGE);
-    let texture = p.class("ScriptedTexture", None);
+    let texture = p.class(SCRIPTED_TEXTURE, None);
     let class = p.class(CLASS, Some(texture));
     let width = "Width";
     let height = "Height";

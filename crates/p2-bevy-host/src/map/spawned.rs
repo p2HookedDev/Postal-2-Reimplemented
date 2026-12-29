@@ -985,6 +985,44 @@ mod tests {
     }
 
     #[test]
+    fn travel_retires_pending_sections_before_reusing_an_actor_and_mesh_key() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = load::tests::host();
+        let world = app.world_mut();
+        let (mut vm, actor) = mesh_fixture("scene-replacement");
+        let pool = AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+        let mut previous = None;
+        for path in [PANEL, "Props.OtherPanel", PANEL] {
+            let mesh = vm.stub(path, STATIC_MESH_CLASS);
+            assert!(vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(mesh))));
+            let model = mesh_actor(&vm, actor).unwrap();
+            let key = static_model_key(path, &model.skins);
+            let (handle, mesh) = triangle(&mut world.resource_mut::<Assets<Mesh>>());
+            assert_ne!(previous.as_ref(), Some(&handle));
+            let section = SectionView::textured(handle.clone(), None);
+            let mut spawned = world.resource_mut::<SpawnedActors>();
+            assert_eq!(spawned.pending(), 0);
+            assert!(spawned.spawn_models.is_empty());
+            spawned.spawn_models.insert(key.clone(), Some(SpawnModel::Static { mesh, sections: vec![section] }));
+            let Some(SpawnModel::Static { sections, .. }) = &spawned.spawn_models[&key] else { panic!() };
+            assert_eq!(sections[0].mesh, handle);
+            previous = Some(handle);
+            spawned.spawn_waiting.extend(SpawnedActor::new(actor, Some(model), None));
+            spawned.spawn_builds.insert(key, ModelBuild { task: pool.spawn(std::future::pending()) });
+            assert_eq!(spawned.pending(), 2);
+            assert!(spawned.building());
+            world.resource_mut::<Session>().pending = Some(PendingLoad {
+                package: map_package(path),
+                progress: Arc::default(),
+                task: std::thread::spawn(|| Err(LoadFailed { error: LoadError::Panicked { package: PANEL.into() }, left: None })),
+            });
+            world.run_system_once(|mut session: ResMut<Session>, mut targets: SceneTargets| session.clear(&mut targets)).unwrap();
+            assert!(world.resource::<Session>().loading().is_none());
+            assert!(!world.resource::<SpawnedActors>().building());
+        }
+    }
+
+    #[test]
     fn a_texture_build_stays_pending_after_it_finishes_until_it_is_taken_in() {
         let mut world = bevy::ecs::world::World::new();
         world.init_resource::<SpawnedActors>();

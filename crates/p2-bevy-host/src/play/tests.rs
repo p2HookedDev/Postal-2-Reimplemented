@@ -431,6 +431,47 @@ fn the_vm_can_move_to_its_thread() {
 }
 
 #[test]
+fn fixed_jobs_keep_input_until_due_and_present_worker_results_between_steps() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<Time>();
+    world.init_resource::<FrameTimes>();
+    world.init_resource::<MoversSeen>();
+    world.init_resource::<ShadowOnly>();
+    world.init_resource::<sound::SoundSources>();
+    let mut play = Play { fixed: Some(SimulationClock::default()), ..Default::default() };
+    play.set(Some(PlayWorld::with_actors([])));
+    world.insert_resource(play);
+    world.insert_resource(PlayerInput { mouse: [2.0, 3.0], key_events: vec![("Space", true)], ..Default::default() });
+    let frame = |world: &mut World, ms| {
+        world.resource_mut::<Time>().advance_by(Duration::from_millis(ms));
+        world.run_system_once(gather_input).expect("gather input");
+        world.run_system_once(hand_off).expect("hand off");
+    };
+    frame(&mut world, 5);
+    assert_eq!(world.resource::<FrameTimes>().vm_frames, 0);
+    assert_eq!(world.resource::<Play>().backlog.mouse, [2.0, 3.0]);
+    world.resource_mut::<PlayerInput>().mouse = [0.0; 2];
+    frame(&mut world, 12);
+    assert_eq!(world.resource::<FrameTimes>().vm_steps, 1);
+    assert!(world.resource::<Play>().backlog.key_events.is_empty());
+    assert_eq!(world.resource::<Play>().backlog.mouse, [0.0; 2]);
+    frame(&mut world, 70);
+    world.resource_mut::<Play>().wait_for_tick();
+    frame(&mut world, 1);
+    let times = world.resource::<FrameTimes>();
+    assert_eq!((times.vm_frames, times.vm_steps), (2, 5));
+    assert!(world.resource::<Play>().world().unwrap().fresh);
+    assert_eq!(world.resource::<Play>().world().unwrap().step(), 4.0 / 60.0);
+    frame(&mut world, 1);
+    assert!(!world.resource::<Play>().world().unwrap().fresh);
+    world.resource_mut::<Play>().set(Some(PlayWorld::with_actors([])));
+    frame(&mut world, 12);
+    assert_eq!(world.resource::<FrameTimes>().vm_steps, 5);
+}
+
+#[test]
 fn input_stays_where_it_was_read_while_no_map_is_played() {
     use bevy::ecs::system::RunSystemOnce;
     let mut world = World::new();

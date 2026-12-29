@@ -8,7 +8,7 @@ use p2_math::Vector;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    BspHulls, CYLINDER_PULL_BACK, Hit, MeshCollision, Primitive, Sides, box_check, fast_line_check, line_check_node, line_pull_back_units, mesh_box_check, mesh_box_overlaps, mesh_line_check,
+    BspHulls, CYLINDER_PULL_BACK, Hit, MeshCollision, Primitive, Sides, box_check, fast_line_check, line_check_node, line_pull_back_units, mesh_box_check_at, mesh_box_overlaps, mesh_line_check,
     mesh_line_check_at, point_check, point_zone, pull_back, pull_back_units, segment_cylinder, sweep::terrain_box_contact, terrain_box_check, terrain_line_contact, zone_hops,
 };
 
@@ -282,7 +282,7 @@ impl StaticWorld {
 
     pub fn mesh_contact(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit, Option<HitSurface>)> {
         if extent != Vector::ZERO {
-            return self.mesh_boxes(start, end, extent, keep).map(|(owner, hit)| (owner, hit, None));
+            return self.mesh_boxes(start, end, extent, keep);
         }
         let length = (end - start).size();
         let keep = &keep;
@@ -296,7 +296,7 @@ impl StaticWorld {
 
     pub fn terrain_and_boxes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit)> {
         let terrain = self.terrain_hits(start, end, LEVEL_PULL_BACK, |t| terrain_box_contact(t, start, end, extent)).map(|(owner, hit, _)| (owner, hit));
-        terrain.chain(self.mesh_boxes(start, end, extent, keep)).min_by(earliest)
+        terrain.chain(self.mesh_boxes(start, end, extent, keep).map(|(owner, hit, _)| (owner, hit))).min_by(earliest)
     }
 
     pub fn lines(&self, start: Vector, end: Vector, keep: impl Fn(u32) -> bool) -> Option<Hit> {
@@ -317,14 +317,18 @@ impl StaticWorld {
         })
     }
 
-    fn mesh_boxes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit)> {
+    fn mesh_boxes(&self, start: Vector, end: Vector, extent: Vector, keep: impl Fn(u32) -> bool) -> Option<(u32, Hit, Option<HitSurface>)> {
         let length = (end - start).size();
         self.box_grid.with_near(start, end, extent.x.max(extent.y), |near| {
             near.iter()
                 .map(|&i| &self.boxes[i])
                 .filter(|shape| keep(shape.owner))
-                .filter_map(|shape| mesh_box_check([&*shape.shape], start, end, extent).map(|hit| (shape.owner, pull_back(start, end, hit, pull_back_units(shape.primitive, length)))))
+                .filter_map(|shape| {
+                    let (hit, triangle) = mesh_box_check_at(&shape.shape, start, end, extent)?;
+                    Some(((shape, triangle), pull_back(start, end, hit, pull_back_units(shape.primitive, length))))
+                })
                 .min_by(earliest)
+                .map(|((shape, triangle), hit)| (shape.owner, hit, shape.shape.slot(triangle).map(HitSurface::Mesh)))
         })
     }
 

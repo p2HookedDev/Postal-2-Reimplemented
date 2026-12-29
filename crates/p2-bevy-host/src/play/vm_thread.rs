@@ -104,7 +104,7 @@ pub(super) struct Job {
     pub(super) submitted: Instant,
     pub(super) first_input: Option<Instant>,
     pub(super) frame: VmFrame,
-    pub(super) step: f32,
+    pub(super) batch: TickBatch,
     pub(super) playing: bool,
     pub(super) held: Vec<&'static str>,
     pub(super) mouse: [f32; 2],

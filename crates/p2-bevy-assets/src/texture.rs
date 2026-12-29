@@ -28,7 +28,7 @@ pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: Tex
         TextureFormat::Rgba8 => (GpuFormat::Bgra8UnormSrgb, 1),
         _ => (GpuFormat::Rgba8UnormSrgb, 1),
     };
-    if base.width % block != 0 || base.height % block != 0 {
+    if base.width == 0 || base.height == 0 || base.width % block != 0 || base.height % block != 0 {
         return None;
     }
 
@@ -37,17 +37,26 @@ pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: Tex
         TextureFormat::Dxt1 | TextureFormat::Dxt3 | TextureFormat::Dxt5 => compressed,
         _ => false,
     };
-    let mips = texture.mips.iter().take(32);
-    let mut data = Vec::with_capacity(mips.clone().map(|mip| if passthrough { mip.data.len() } else { mip.width as usize * mip.height as usize * 4 }).sum());
-    let mut levels = 0;
-    for (level, mip) in mips.enumerate() {
+    let max_levels = base.width.max(base.height).ilog2() + 1;
+    let mips = texture.mips.iter().take(max_levels as usize).enumerate().map_while(|(level, mip)| {
         let expected = ((base.width >> level).max(1), (base.height >> level).max(1));
-        let bytes = texture.format.mip_bytes(mip.width, mip.height);
-        if mip.data.is_empty() || (mip.width, mip.height) != expected || mip.data.len() < bytes {
-            break;
+        if mip.data.is_empty() || (mip.width, mip.height) != expected {
+            return None;
         }
+        let decoded = (mip.width as usize).checked_mul(mip.height as usize)?.checked_mul(4)?;
+        let bytes = texture.format.mip_bytes(mip.width, mip.height);
+        if bytes == 0 {
+            return None;
+        }
+        let source = mip.data.get(..bytes)?;
+        Some((source, if passthrough { bytes } else { decoded }))
+    });
+    let capacity = mips.clone().try_fold(0usize, |total, (_, bytes)| total.checked_add(bytes))?;
+    let mut data = Vec::with_capacity(capacity);
+    let mut levels = 0;
+    for (level, (source, _)) in mips.enumerate() {
         if passthrough {
-            data.extend_from_slice(&mip.data[..bytes]);
+            data.extend_from_slice(source);
         } else {
             let Some((_, _, texels)) = p2_assets::mip_rgba(texture, level, palette) else { break };
             data.extend(texels.iter().flatten());
@@ -289,6 +298,41 @@ mod tests {
     fn passthrough_copies_only_the_mip_size() {
         let texture = Texture { format: TextureFormat::Rgba8, palette: None, mips: vec![mip(2, 1, vec![1; 12]), mip(1, 1, vec![2; 4])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
         assert_eq!(texture_image(&texture, None, TextureDecode::Rgba).unwrap().data.unwrap(), [vec![1; 8], vec![2; 4]].concat());
+    }
+
+    #[test]
+    fn section_mips_stop_at_the_first_invalid_level_or_the_single_texel() {
+        let mut texture = Texture {
+            format: TextureFormat::Rgba8,
+            palette: None,
+            mips: vec![mip(4, 2, vec![1; 32]), mip(2, 1, vec![2; 8]), mip(1, 1, vec![3; 4]), mip(1, 1, vec![4; 4])],
+            masked: true,
+            clamp: [false; 2],
+            lod_set: 1,
+            min_lod: 9,
+            animation: None,
+        };
+        for decode in [TextureDecode::Rgba, TextureDecode::Keep] {
+            let image = texture_image(&texture, None, decode).unwrap();
+            assert_eq!(image.texture_descriptor.mip_level_count, 3);
+            let ImageSampler::Descriptor(sampler) = image.sampler else { panic!() };
+            assert_eq!(sampler.lod_min_clamp, 2.0);
+            assert_eq!(image.data.unwrap(), [vec![1; 32], vec![2; 8], vec![3; 4]].concat());
+        }
+        for broken in [mip(2, 1, vec![]), mip(2, 1, vec![2; 7]), mip(1, 2, vec![2; 8])] {
+            texture.mips[1] = broken;
+            let image = texture_image(&texture, None, TextureDecode::Keep).unwrap();
+            assert_eq!(image.texture_descriptor.mip_level_count, 1);
+            let ImageSampler::Descriptor(sampler) = image.sampler else { panic!() };
+            assert_eq!(sampler.lod_min_clamp, 0.0);
+            assert_eq!(image.data.unwrap(), vec![1; 32]);
+        }
+        for broken in [mip(0, 1, vec![0; 4]), mip(4, 2, vec![]), mip(4, 2, vec![0; 31])] {
+            texture.mips[0] = broken;
+            assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
+        }
+        texture.mips.clear();
+        assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());
     }
 
     #[test]

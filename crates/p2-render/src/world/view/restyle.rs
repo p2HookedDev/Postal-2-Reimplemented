@@ -52,7 +52,7 @@ pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &Hash
     }
 }
 
-fn restyle<M: bevy::asset::Asset>(
+fn restyle<M: bevy::pbr::Material>(
     world: &mut bevy::ecs::world::World,
     looks: &HashMap<AssetId<Image>, SwitchedLook>,
     base: impl Fn(&M) -> &StandardMaterial,
@@ -69,12 +69,17 @@ fn restyle<M: bevy::asset::Asset>(
         })
         .collect();
     let mut restyled = Vec::new();
+    let mut alpha_changes = HashSet::new();
     for (id, image) in drawing {
         let (Some(look), Some(handle)) = (looks.get(&image), store.get_strong_handle(id)) else { continue };
         let Some(mut material) = store.get_mut(id) else { continue };
         let material = &mut *material;
         let drawn = base_mut(material);
-        drawn.alpha_mode = surface_alpha_mode(drawn.alpha_mode, look.was.alpha_mode, look.now.alpha_mode);
+        let alpha = surface_alpha_mode(drawn.alpha_mode, look.was.alpha_mode, look.now.alpha_mode);
+        if drawn.alpha_mode != alpha {
+            drawn.alpha_mode = alpha;
+            alpha_changes.insert(id);
+        }
         drawn.double_sided = surface_two_sided(drawn.double_sided, look.was.two_sided, look.now.two_sided);
         drawn.cull_mode = cull_for(drawn.double_sided);
         let [r, g, b, a] = look.now.tint;
@@ -84,6 +89,14 @@ fn restyle<M: bevy::asset::Asset>(
         drawn.uv_transform = Affine2::IDENTITY;
         layered(material, &look.now.layers);
         restyled.push((wrap(handle), image));
+    }
+    // The handle survives a switch, so sun_casters needs a change tick on each affected draw.
+    if !alpha_changes.is_empty() {
+        for mut draw in world.query::<&mut MeshMaterial3d<M>>().iter_mut(world) {
+            if alpha_changes.contains(&draw.0.id()) {
+                draw.set_changed();
+            }
+        }
     }
     restyled
 }

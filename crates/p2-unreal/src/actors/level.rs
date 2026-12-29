@@ -103,14 +103,14 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn load_level(&mut self, map: p2_package::PackageId) -> Result<Vec<ObjectId>, Error> {
         self.pending_load = None;
-        let mut actors = Vec::new();
-        for export in 0..self.loader.package(map).package.exports.len() {
+        let mut actors = vec![None; self.loader.package(map).package.exports.len()];
+        for (export, slot) in actors.iter_mut().enumerate() {
             let object = self.load_object(map, export)?;
             if self.store.is_a(object, Kind::LevelInfo) && self.level.is_none() {
                 self.level = Some(object);
             }
             if self.store.is_a(object, Kind::Actor) {
-                actors.push(object);
+                *slot = Some(object);
                 if let Some(loading) = &mut self.options.level_loading {
                     loading.actors += 1;
                     (loading.on_actor)(loading.actors);
@@ -120,9 +120,9 @@ impl<L: LoaderRef> Vm<L> {
                 self.construct_scene_manager(object);
             }
         }
-        self.build_world(map);
+        let order = self.build_world(map);
         self.level_url.map = self.loader.package(map).name.clone();
-        Ok(actors)
+        Ok(level_actor_order(actors, &order))
     }
 
     pub fn begin_play(
@@ -438,6 +438,21 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
+fn level_actor_order(mut exports: Vec<Option<ObjectId>>, order: &[i32]) -> Vec<ObjectId> {
+    let mut actors = Vec::with_capacity(order.len().min(exports.len()));
+    for &reference in order {
+        if let Ok(index) = usize::try_from(reference)
+            && let Some(index) = index.checked_sub(1)
+            && let Some(actor) = exports.get_mut(index).and_then(Option::take)
+        {
+            actors.push(actor);
+        }
+    }
+    // Keep unlisted actors in export order for maps with incomplete level tables.
+    actors.extend(exports.into_iter().flatten());
+    actors
+}
+
 fn attach_target(wanted: NameId, actors: &[ObjectId], tags: &[NameId]) -> Option<ObjectId> {
     if wanted == NameId::NONE {
         return None;
@@ -450,6 +465,14 @@ mod tests {
     use super::attach_target;
     use crate::{NameId, ObjectId, TravelUrl};
     use crate::travel::TravelSource;
+
+    #[test]
+    fn level_order_skips_empty_and_repeated_slots_and_keeps_unlisted_actors() {
+        let [a, b, c, d] = [9, 6, 8, 2].map(ObjectId);
+        let exports = vec![Some(a), None, Some(b), Some(c), Some(d)];
+        assert_eq!(super::level_actor_order(exports.clone(), &[]), [a, b, c, d]);
+        assert_eq!(super::level_actor_order(exports, &[4, 0, -1, 2, 4, 3, 6, i32::MIN]), [c, b, a, d]);
+    }
 
     #[test]
     fn pending_ticks_preserve_finished_owners_when_new_actors_join() {

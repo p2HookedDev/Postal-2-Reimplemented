@@ -126,7 +126,7 @@ impl<L: LoaderRef> Vm<L> {
         (desired_move, accel_dir)
     }
 
-    fn settle_on_floor(&mut self, pawn: ObjectId, step: Vector, down: Vector, radius: f32, height: f32) -> Result<MoveHit, Error> {
+    pub(super) fn settle_on_floor(&mut self, pawn: ObjectId, step: Vector, down: Vector, radius: f32, height: f32) -> Result<MoveHit, Error> {
         let location = self.store.vector(pawn, classes::Actor::Location);
         let mut floor = self.sweep(pawn, Sweep { start: location, delta: down, radius, height }, SweepAgainst::WORLD_AND_ACTORS, None);
         let floor_distance = floor.time * FLOOR_CHECK;

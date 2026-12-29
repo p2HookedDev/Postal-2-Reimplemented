@@ -2,7 +2,7 @@ use super::*;
 
 impl Simulation {
     pub(in crate::play) fn run(&mut self, mut job: Job) -> VmFrame {
-        let mut frame = std::mem::take(&mut job.frame).recycle(job.step);
+        let mut frame = std::mem::take(&mut job.frame).recycle(job.batch.step);
         let playing = job.playing && self.player_pawn.is_some();
         self.vm.options.player_physics = playing;
         self.diagnostics.set_vm_profile(&mut self.vm, job.vm_profile);
@@ -17,47 +17,23 @@ impl Simulation {
         if playing && let Err(error) = job.key_events.iter().try_for_each(|&(key, pressed)| self.vm.key_event(key, if pressed { p2_unreal::KeyChange::Press } else { p2_unreal::KeyChange::Release })).and_then(|()| self.vm.player_input(&job.held, job.mouse)) {
             bevy::log::warn!("input: {error}");
         }
-        let errors = self.vm.tick_level(job.step);
-        self.diagnostics.last_tick = started.elapsed();
-        frame.part("vm tick", started);
+        frame.part("vm input", started);
+        frame.steps = 1;
+        let mut photo = self.simulate_step(&job, &mut frame);
+        while frame.steps < job.batch.count && !self.vm.level_change_requested() {
+            frame.steps += 1;
+            photo = self.simulate_step(&job, &mut frame);
+        }
+        frame.step = frame.steps as f32 * job.batch.step;
         if job.vm_profile == VmProfile::TickByClass && self.diagnostics.census_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.diagnostics.census_at = Some(Instant::now());
             self.diagnostics.log_census(&mut self.vm);
         }
-        for (actor, error) in errors.iter().take(3) {
-            bevy::log::warn!("{actor}: {error}");
-        }
-        for line in self.vm.diagnostics.log.drain(..) {
-            if !self.diagnostics.logged.contains(&line) {
-                bevy::log::info!("vm: {line}");
-                self.diagnostics.logged.insert(line);
-            }
-        }
         let started = Instant::now();
-        if job.playing {
-            match self.vm.player_view() {
-                Ok(Some(view)) => {
-                    self.view = Some(view);
-                    frame.view = Some(view);
-                }
-                Ok(None) => {}
-                Err(error) => bevy::log::warn!("view: {error}"),
-            }
-        }
-        self.take_audio_commands(&mut frame);
-        let photo = photo::PhotoMode::read(&mut self.vm);
-        if !photo.active {
-            self.find_drawn_without_model(&job);
-        }
-        for &actor in job.visible.iter().chain(&self.render_marks.marked).filter(|_| !photo.active) {
-            if let Err(error) = self.vm.mark_rendered(actor) {
-                bevy::log::warn!("{actor:?}: {error}");
-            }
-        }
         for &(actor, BoneFrame { location, axes }) in &job.placed {
             self.vm.place_attachment(actor, location, axes.map(Into::into));
         }
-        frame.part("vm view", started);
+        frame.part("vm attachments", started);
         let started = Instant::now();
         self.begin_reads(photo);
         let followed = &job.followed;
@@ -119,6 +95,45 @@ impl Simulation {
         frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };
         frame.diagnostics.timing = playing.then(|| ReportTiming { first_input: job.first_input, submitted: job.submitted, finished: Instant::now() });
         frame
+    }
+
+    fn simulate_step(&mut self, job: &Job, frame: &mut VmFrame) -> photo::PhotoMode {
+        let started = Instant::now();
+        let errors = self.vm.tick_level(job.batch.step);
+        self.diagnostics.last_tick = started.elapsed();
+        frame.part("vm tick", started);
+        for (actor, error) in errors.iter().take(3) {
+            bevy::log::warn!("{actor}: {error}");
+        }
+        for line in self.vm.diagnostics.log.drain(..) {
+            if !self.diagnostics.logged.contains(&line) {
+                bevy::log::info!("vm: {line}");
+                self.diagnostics.logged.insert(line);
+            }
+        }
+        let started = Instant::now();
+        if job.playing {
+            match self.vm.player_view() {
+                Ok(Some(view)) => {
+                    self.view = Some(view);
+                    frame.view = Some(view);
+                }
+                Ok(None) => {}
+                Err(error) => bevy::log::warn!("view: {error}"),
+            }
+        }
+        self.take_audio_commands(frame);
+        let photo = photo::PhotoMode::read(&mut self.vm);
+        if !photo.active {
+            self.find_drawn_without_model(job);
+        }
+        for &actor in job.visible.iter().chain(&self.render_marks.marked).filter(|_| !photo.active) {
+            if let Err(error) = self.vm.mark_rendered(actor) {
+                bevy::log::warn!("{actor:?}: {error}");
+            }
+        }
+        frame.part("vm view", started);
+        photo
     }
 
     fn finish_profile(&mut self, frame: &mut VmFrame) {
