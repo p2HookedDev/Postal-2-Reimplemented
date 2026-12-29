@@ -21,7 +21,7 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use bevy::window::{PrimaryWindow, Window, WindowResolution};
 use p2_host::settings::{GAMMA, MODERN_GRAPHICS, Settings};
-use p2_render::world::view::{OVERLAY_LAYERS, SKY_LAYER, SUN_VIEW_LAYER, SceneView};
+use p2_render::world::view::{FIRST_OVERLAY_LAYER, SKY_LAYER, SUN_VIEW_LAYER, SceneView};
 use p2_render::post::gamma::GammaPlugin;
 use p2_render::world::mesh_light::{DynamicLit, MeshLightPlugin, MeshLitMaterial};
 
@@ -51,7 +51,7 @@ fn world_gap_sky(sky_at: Vec3, sky_color: Color) -> [u8; 3] {
     let place = Transform::from_xyz(0.0, 0.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y);
     let lens = (Camera3d::default(), Tonemapping::None, DebandDither::Disabled, Msaa::Off, place);
     world.spawn((lens.clone(), Camera { order: -1, ..Camera::default() }, SceneView::default(), RenderLayers::from_layers(&[0, SKY_LAYER])));
-    let canvas = world.spawn((lens, Camera { order: 1, clear_color: ClearColorConfig::None, ..Camera::default() }, RenderLayers::layer(OVERLAY_LAYERS[0]))).id();
+    let canvas = world.spawn((lens, Camera { order: 1, clear_color: ClearColorConfig::None, ..Camera::default() }, RenderLayers::layer(FIRST_OVERLAY_LAYER))).id();
     let sun = DirectionalLight { shadow_maps_enabled: false, affects_lightmapped_mesh_diffuse: false, ..DirectionalLight::default() };
     let cascades = CascadeShadowConfigBuilder { overlap_proportion: 0.1, ..CascadeShadowConfigBuilder::default() }.build();
     world.spawn((sun, cascades, Transform::IDENTITY.looking_to(Vec3::NEG_Z, Vec3::Y), RenderLayers::layer(SUN_VIEW_LAYER)));

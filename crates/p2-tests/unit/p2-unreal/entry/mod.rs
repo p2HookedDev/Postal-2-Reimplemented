@@ -1,5 +1,7 @@
 use super::*;
 
+mod interactions;
+
 #[test]
 fn entry_map_names_match_with_or_without_the_extension() {
     assert!(is_entry_map("Entry"));

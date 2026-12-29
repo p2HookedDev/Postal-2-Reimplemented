@@ -74,7 +74,8 @@ fn an_actor_the_hud_draws_is_posed_while_its_world_model_is_culled() {
     let actor = ObjectId::from_index(1);
     world.spawn((ActorModel(actor), culled(), Visibility::Hidden));
     let follow = FollowActor { actor, scale: Vector::default(), pre_pivot: Vector::default(), skeletal: None };
-    world.spawn((follow, CanvasDrawn(0)));
+    let canvas = world.spawn((follow, CanvasDrawn(0))).id();
+    let drawn = world.spawn((Transform::from_xyz(8.0, 0.0, 0.0), SkinJoint { actor, bone: 0 }, ChildOf(canvas))).id();
     let joint = world.spawn((Transform::default(), SkinJoint { actor, bone: 0 })).id();
     let system = world.register_system(pose_joints);
 
@@ -83,6 +84,8 @@ fn an_actor_the_hud_draws_is_posed_while_its_world_model_is_culled() {
     set_pose(&mut world, actor, 2.0);
     world.run_system(system).expect("the joints are posed");
     assert_eq!(joint_at(&world, joint), Some(joint_transform(posed(2.0)).translation));
+    assert_eq!(joint_at(&world, drawn), Some(Vec3::X * 8.0));
+    assert_eq!(world.resource::<Poses>().joints[&actor], [(0, joint)]);
 }
 
 fn culled() -> ZoneCulled {
@@ -155,27 +158,33 @@ fn blending_reaches_only_the_marked_bones() {
     assert_eq!(blended[1].1, [5.0, 0.0, 0.0]);
 }
 
+impl AnimatedMesh {
+    pub(crate) fn two_bones() -> Self {
+        use p2_assets::Bone;
+        let bone = |parent, position| Bone { name: 0, parent, num_children: 0, orientation: [0.0, 0.0, 0.0, 1.0], position };
+        let mesh = SkeletalMesh {
+            materials: Vec::new(),
+            scale: Vector::new(1.0, 1.0, 1.0),
+            origin: Vector::ZERO,
+            rot_origin: Rotator::ZERO,
+            positions: Vec::new(),
+            influences: Vec::new(),
+            influence_starts: Vec::new(),
+            wedges: Vec::new(),
+            indices: Vec::new(),
+            sections: Vec::new(),
+            bones: vec![bone(0, [0.0; 3]), bone(0, [10.0, 0.0, 0.0])],
+            default_animation: 0,
+            attach_aliases: Vec::new(),
+        };
+        let walk = MeshAnimation { version: 0, bones: Vec::new(), sequences: Vec::new() };
+        Self::new(Vec::new(), Arc::new(mesh), Arc::new(walk), 0, |i| format!("b{i}"), |i| format!("b{i}"))
+    }
+}
+
 #[test]
 fn an_actor_without_animation_stands_in_its_reference_pose() {
-    use p2_assets::Bone;
-    let bone = |parent, position| Bone { name: 0, parent, num_children: 0, orientation: [0.0, 0.0, 0.0, 1.0], position };
-    let mesh = SkeletalMesh {
-        materials: Vec::new(),
-        scale: Vector::new(1.0, 1.0, 1.0),
-        origin: Vector::ZERO,
-        rot_origin: Rotator::ZERO,
-        positions: Vec::new(),
-        influences: Vec::new(),
-        influence_starts: Vec::new(),
-        wedges: Vec::new(),
-        indices: Vec::new(),
-        sections: Vec::new(),
-        bones: vec![bone(0, [0.0; 3]), bone(0, [10.0, 0.0, 0.0])],
-        default_animation: 0,
-        attach_aliases: Vec::new(),
-    };
-    let walk = MeshAnimation { version: 0, bones: Vec::new(), sequences: Vec::new() };
-    let mut item = AnimatedMesh::new(Vec::new(), Arc::new(mesh), Arc::new(walk), 0, |i| format!("b{i}"), |i| format!("b{i}"));
+    let mut item = AnimatedMesh::two_bones();
     let actor = ObjectId::from_index(1);
     item.actor = Some(actor);
     let mut world = PlayWorld::with_actors([]);

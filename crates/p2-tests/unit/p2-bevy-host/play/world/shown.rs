@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn canvas_interpolation_tracks_each_occurrence_and_forgets_a_replaced_mesh() {
+    let actor = ObjectId::from_index(7);
+    let animation = Arc::new(PlayedAnimation {
+        path: "Moves.Hand".into(),
+        animation: Arc::new(MeshAnimation { version: 0, bones: vec![], sequences: vec![] }),
+        bone_names: Vec::new(),
+        sequences: HashMap::new(),
+    });
+    let channel = |time| ChannelPose { animation: Arc::clone(&animation), sequence: 0, time, looping: false, tween: None };
+    let frame = |swap: bool| {
+        let mut frame = VmFrame::default();
+        let draws = [0.0, 0.4, 0.6].into_iter().enumerate().map(|(call, time)| {
+            let path = if swap && call == 2 { "Rifle" } else { "Hands" };
+            let model = Arc::new(CanvasMesh { path: path.into(), skins: vec![], static_mesh: false, unlit: false });
+            let pose = ActorPose {
+                base: Some(channel(time)), blends: vec![], scales: vec![], controls: vec![], directions: vec![], root_pin: None, vertex: None,
+            };
+            let place = p2_render::lighting::actor_light::ActorPlace { location: Vector::ZERO, rotation: Rotator::ZERO, glow: 0 };
+            ((actor, call), CanvasDraw { place, model: Some(model), pre_pivot: Vector::ZERO, pose: Some(Box::new(pose)), ragdoll: None })
+        });
+        frame.hud.draws = Arc::new(draws.collect());
+        frame
+    };
+    let mut shown = Shown::default();
+    shown.tick(&frame(false), &frame(true), &FxHashMap::default(), &mut FxHashSet::default());
+    shown.glide = Glide { to_mid: 1.0, to_newest: 0.5 };
+    let next = channel(0.8);
+    for (call, expected) in [0.4, 0.6, 0.8].into_iter().enumerate() {
+        assert!((shown.canvas_time((actor, call), 0, &next) - expected).abs() < 1e-6);
+    }
+    assert_eq!(shown.channel_time(actor, 0, &next), 0.8);
+    shown.tick(&frame(true), &VmFrame::default(), &FxHashMap::default(), &mut FxHashSet::default());
+    assert!(shown.canvas_from.is_empty());
+}
+
+#[test]
 fn ragdoll_glides_kept_in_place_match_glides_made_anew() {
     let bones = |x: f32, count: usize| (0..count).map(|i| Frame { axes: [[1.0, x, 0.0], [0.0, 1.0, x], [x, 0.0, 1.0]], origin: [x, i as f32, 0.0] }).collect::<Vec<_>>();
     let frame = |entries: &[(u32, f32, usize)]| VmFrame { ragdolls: entries.iter().map(|&(id, x, count)| (ObjectId::from_index(id), bones(x, count))).collect(), ..VmFrame::default() };

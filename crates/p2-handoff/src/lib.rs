@@ -11,7 +11,7 @@ mod show;
 mod window;
 
 pub use actor_fx::{FluidHit, HeadLoss, PersonHit};
-pub use canvas::{CanvasItem, SlotPlan, call_slots, slot_plans};
+pub use canvas::{ActorCall, CanvasItem, SlotPlan, actor_calls, call_slots, slot_plans};
 pub use enums::{ERenderStyle, FluidType};
 pub use portal::{orthogonal_rotation, warp_clip_plane, warp_view};
 pub use screen::{CameraEffect, Flash, MotionBlur, Overlay, ScreenEffects, Title};

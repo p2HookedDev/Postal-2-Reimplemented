@@ -2,6 +2,19 @@ use super::*;
 use bevy::render::render_resource::FragmentState;
 
 #[test]
+fn carried_views_only_start_a_new_depth_group_for_an_explicit_clear() {
+    let slots = [
+        CarriedSlot { slot: 1, fov: 1.0, clear_z: true },
+        CarriedSlot { slot: 2, fov: 1.3, clear_z: false },
+        CarriedSlot { slot: 3, fov: 1.3, clear_z: true },
+    ];
+    let groups = |slots: &[CarriedSlot]| depth_groups(slots).map(|(group, slot)| (slot.slot, group)).collect::<Vec<_>>();
+    assert_eq!(groups(&slots), [(1, 0), (2, 0), (3, 1)]);
+    assert_eq!(groups(&slots[1..]), [(2, 0), (3, 1)]);
+    assert!(groups(&[]).is_empty());
+}
+
+#[test]
 fn hud_depth_shares_fragment_variants_but_preserves_vertex_and_raster_state() {
     let mut depth = DepthOnlyPipelines::default();
     let mut color = RenderPipelineDescriptor { label: Some("first".into()), fragment: Some(FragmentState::default()), ..Default::default() };

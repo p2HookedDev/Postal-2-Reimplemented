@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn each_painted_segment_precedes_the_next_actor_and_the_last_stays_on_top() {
+    let tile = |x| CanvasItem::Tile {
+        material: "Background".into(), position: [x, 0.0], size: [10.0; 2], uv: [0.0; 4],
+        color: [255; 4], style: 1,
+    };
+    let draw = |fov| CanvasItem::Actor {
+        actor: p2_handoff::ObjectId::from_index(1), wireframe: false, clear_z: false, fov, view: None,
+        location: Default::default(), rotation: Default::default(), scale: [1.0; 3].into(),
+    };
+    let items = [tile(0.0), draw(80.0), draw(80.0), draw(70.0), tile(1.0), tile(2.0), draw(70.0), tile(3.0)];
+    let actual = canvas_segments(&items).collect::<Vec<_>>();
+    assert_eq!(actual, [(Some(0), &items[..1]), (Some(2), &items[4..6]), (None, &items[7..])]);
+    assert_eq!(canvas_segments(&items[1..4]).count(), 0);
+    assert_eq!(canvas_segments(&items[..1]).next(), Some((None, &items[..1])));
+    assert_eq!(canvas_segments(&[]).count(), 0);
+}
+
+#[test]
 fn a_map_change_keeps_the_shared_paintings_only() {
     let mut painter = CanvasPainter::default();
     let painted = Some((egui::TextureId::User(1), egui::Vec2::ONE));
@@ -117,10 +135,12 @@ fn a_flash_covers_the_scene_and_its_titles_and_a_title_waits_for_its_texture() {
     let ctx = egui::Context::default();
     let mut view = MainView::default();
     let mut painted = |source: &mut Reads| {
+        view.canvas_below.clear();
         ctx.begin_pass(egui::RawInput::default());
         let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
         painter.paint_screen_effects(&ctx, rect, &overlay, &mut view, source, &mut stores);
-        ctx.end_pass().shapes
+        assert!(ctx.end_pass().shapes.is_empty());
+        view.canvas_layers[0].end_pass().shapes
     };
     let mut source = Reads { asked: 0, ready: false };
     assert_eq!(painted(&mut source).len(), 1);
@@ -134,19 +154,101 @@ fn a_flash_covers_the_scene_and_its_titles_and_a_title_waits_for_its_texture() {
 fn a_flash_lands_in_the_lowest_canvas_layer_under_the_hud() {
     let mut world = bevy::ecs::world::World::new();
     world.init_resource::<bevy_egui::EguiUserTextures>();
-    let layer = world.spawn(bevy_egui::EguiContext::default()).id();
     let mut state = bevy::ecs::system::SystemState::<EguiContexts>::new(&mut world);
     let mut contexts = state.get_mut(&mut world).expect("the egui stores");
-    let below = contexts.ctx_for_entity_mut(layer).expect("the layer's context").clone();
     let (hud, rect) = (egui::Context::default(), egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0)));
-    let mut view = MainView { canvas_layers: vec![layer], ..MainView::default() };
+    let mut view = MainView::default();
     let mut images = Assets::<Image>::default();
-    below.begin_pass(egui::RawInput::default());
     hud.begin_pass(egui::RawInput::default());
     let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
     let overlay = ScreenEffects { effects: Vec::new(), flash: Some(Flash { colour: [0.0; 3], alpha: 0.5 }) };
     CanvasPainter::default().paint_screen_effects(&hud, rect, &overlay, &mut view, &mut Reads { asked: 0, ready: true }, &mut stores);
-    assert!(view.canvas_below[0], "the lowest layer is not turned on");
+    assert_eq!(view.canvas_below, [0]);
     assert!(hud.end_pass().shapes.is_empty());
-    assert_eq!(below.end_pass().shapes.len(), 1);
+    assert_eq!(view.canvas_layers[0].end_pass().shapes.len(), 1);
+}
+
+#[test]
+fn interleaved_images_reach_their_cameras_on_growth_and_reuse() {
+    use bevy::app::PostUpdate;
+    use bevy::camera::{Camera, Camera3d, Camera3dDepthLoadOp, RenderTargetInfo};
+    use bevy::ecs::prelude::{Entity, IntoScheduleConfigs, Res, ResMut};
+    use bevy::math::UVec2;
+    use bevy_egui::{EguiOutput, EguiPostUpdateSet, EguiRenderOutput, EguiUserTextures};
+    use crate::hud::overlay_route::HudSlotPlan;
+    use crate::world::frame_facts::HudView;
+    use crate::world::view::{CanvasLayer, OverlayCamera, hud_camera, tests::view_app};
+
+    #[derive(Resource)]
+    struct Frame(Vec<CanvasItem>);
+
+    fn paint(
+        frame: Res<Frame>, mut painter: ResMut<CanvasPainter>, mut view: ResMut<MainView>, mut hud: ResMut<HudView>,
+        mut contexts: EguiContexts, mut images: ResMut<Assets<Image>>,
+    ) {
+        hud.overlays = p2_handoff::slot_plans(&frame.0);
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let mut input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        input.viewports.get_mut(&input.viewport_id).unwrap().native_pixels_per_point = Some(2.0);
+        ctx.begin_pass(input);
+        let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
+        painter.paint_canvas(&ctx, rect, &frame.0, &mut view, &mut Reads { asked: 0, ready: true }, &mut stores);
+        assert_eq!(ctx.end_pass().shapes.len(), 1, "only the final image belongs on the HUD");
+    }
+
+    let mut app = view_app();
+    app.init_resource::<EguiUserTextures>().add_systems(PostUpdate, paint.in_set(EguiPostUpdateSet::EndPass));
+    let size = UVec2::new(1280, 960);
+    app.world_mut().resource_mut::<MainView>().viewport = Some((UVec2::ZERO, size));
+    let hud = app.world_mut().spawn(hud_camera()).id();
+    app.world_mut().get_mut::<Camera>(hud).unwrap().computed.target_info = Some(RenderTargetInfo { physical_size: size, scale_factor: 2.0 });
+    let tile = CanvasItem::Tile {
+        material: "Map".into(), position: [1.0; 2], size: [32.0; 2], uv: [0.0, 0.0, 32.0, 32.0], color: [255; 4], style: 1,
+    };
+    let actor = CanvasItem::Actor {
+        actor: p2_handoff::ObjectId::from_index(1), wireframe: false, clear_z: false, fov: 80.0, view: None,
+        location: Default::default(), rotation: Default::default(), scale: [1.0; 3].into(),
+    };
+    let mut pool = Vec::new();
+    for count in [1_usize, 8, 2, 0, 8] {
+        let mut items: Vec<_> = (0..count).flat_map(|_| [tile.clone(), actor.clone()]).collect();
+        items.push(tile.clone());
+        app.insert_resource(Frame(items));
+        app.update();
+        let world = app.world_mut();
+        let mut ordered = Vec::new();
+        let mut allocated = Vec::new();
+        for (entity, camera, layer, output, render) in world.query::<(Entity, &Camera, &CanvasLayer, &EguiOutput, &EguiRenderOutput)>().iter(world) {
+            allocated.push(entity);
+            if camera.is_active {
+                assert!(matches!(world.get::<Camera3d>(entity).unwrap().depth_load_op, Camera3dDepthLoadOp::Load));
+                assert_eq!(output.pixels_per_point, 2.0);
+                assert_eq!(render.paint_jobs.len(), 1);
+                ordered.push((camera.order, 2 * layer.0));
+            }
+        }
+        for (entity, camera, role) in world.query::<(Entity, &Camera, &OverlayCamera)>().iter(world) {
+            if camera.is_active && count != 0 {
+                assert!(matches!(world.get::<Camera3d>(entity).unwrap().depth_load_op, Camera3dDepthLoadOp::Load));
+            }
+            if let OverlayCamera::Slot(slot) = *role {
+                allocated.push(entity);
+                if camera.is_active {
+                    ordered.push((camera.order, 2 * slot + 1));
+                }
+            }
+        }
+        ordered.sort_unstable();
+        assert_eq!(ordered.iter().map(|&(_, i)| i).collect::<Vec<_>>(), (0..(2 * count).saturating_sub(1)).collect::<Vec<_>>());
+        assert!(ordered.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(ordered.last().is_none_or(|&(order, _)| order < world.get::<Camera>(hud).unwrap().order - 1));
+        let carried = &world.resource::<HudSlotPlan>().carried;
+        assert_eq!(carried.iter().map(|slot| slot.slot).collect::<Vec<_>>(), count.checked_sub(1).into_iter().collect::<Vec<_>>());
+        allocated.sort_unstable();
+        if pool.len() < allocated.len() {
+            pool = allocated.clone();
+        }
+        assert_eq!(allocated, pool);
+    }
 }

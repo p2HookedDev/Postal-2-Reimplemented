@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bevy::app::{App, Plugin};
 use bevy::camera::visibility::{RenderLayers, Visibility};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
-use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Has, Local, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{ChildOf, Commands, Component, Entity, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::system::SystemParam;
 use bevy::time::Time;
 use bevy::math::{Mat4, Vec3, Vec4};
@@ -24,7 +24,7 @@ use crate::lighting::map_lights::MapLights;
 use crate::world::frame_facts::FrameFacts;
 use crate::world::mesh_light::MeshLitMaterial;
 use crate::world::view::{AnimatedMaterials, MaterialId};
-use crate::world::components::{CanvasDrawn, OVERLAY_LAYERS, OverlayLook, SceneView};
+use crate::world::components::{CanvasDrawn, OverlayLook, SceneView};
 use p2_host::settings::{ModernLevel, Settings};
 use crate::world::view::{MainView, ShownScene};
 use bevy::transform::components::Transform;
@@ -256,10 +256,10 @@ pub(crate) enum OverlayMark {
     WorldLit = 2,
 }
 
-pub(crate) fn overlay_mark(layers: Option<&RenderLayers>, canvas_below: [bool; OVERLAY_LAYERS.len()]) -> OverlayMark {
+pub(crate) fn overlay_mark(layers: Option<&RenderLayers>, canvas_below: &[usize]) -> OverlayMark {
     match layers.and_then(slot_of_layers) {
         None => OverlayMark::Scene,
-        Some(slot) if canvas_below[slot] => OverlayMark::Flat,
+        Some(slot) if canvas_below.binary_search(&slot).is_ok() => OverlayMark::Flat,
         Some(_) => OverlayMark::WorldLit,
     }
 }
@@ -650,7 +650,7 @@ pub(crate) fn light_actors(
         &Mesh3d,
         Option<&MeshMaterial3d<StandardMaterial>>,
         Option<&MeshMaterial3d<MeshLitMaterial>>,
-        Has<CanvasDrawn>,
+        Option<&CanvasDrawn>,
         Option<&RenderLayers>,
         Option<&ChildOf>,
         Option<&mut ActorLightRecord>,
@@ -689,12 +689,12 @@ pub(crate) fn light_actors(
         .or_else(|| cameras.iter().next().copied())
         .map(|view| p2_bevy_assets::scene_to_unreal(view.translation, origin));
     let mut world = RelightWorld { environment, level, model: &level.model, origin, map_lights, view_models, eye, level_time: frames.facts.level_time, settings: frames.settings.as_deref(), lamps: frames.lamps.as_deref() };
-    let canvas_below = frames.view.as_deref().map_or([false; OVERLAY_LAYERS.len()], |view| view.canvas_below);
+    let canvas_below = frames.view.as_deref().map_or(&[][..], |view| &view.canvas_below);
     if !canvases.is_empty() {
         hud_bases.extend(
             models
                 .iter()
-                .filter(|(_, lit, _, _, _, _, _, _, canvas, ..)| *canvas && matches!(lit.shading, Shading::Tint))
+                .filter(|(_, lit, _, _, _, _, _, _, canvas, ..)| canvas.is_some() && matches!(lit.shading, Shading::Tint))
                 .map(|(_, lit, _, _, own, ..)| (lit.actor, (own.place, (lit.radius, lit.max_lights, lit.bounds)))),
         );
     }
@@ -702,7 +702,7 @@ pub(crate) fn light_actors(
     for (entity, mut lit, mut cache, mut fade, own, mesh, standard, vertex_lit, canvas, layers, parent, record) in &mut models {
         let mark = overlay_mark(layers, canvas_below);
         let overlay = mark != OverlayMark::Scene;
-        let base = (!canvas && overlay)
+        let base = (canvas.is_none() && overlay)
             .then_some(own.base)
             .flatten()
             .and_then(|base| hud_bases.get(&base).copied());
@@ -711,7 +711,7 @@ pub(crate) fn light_actors(
             attach_to_hud_base(&mut lit, &mut cache, mesh, sphere, &mut assets.meshes);
         }
         let vertex_key = match &lit.shading {
-            Shading::Vertices { mesh, .. } => Some((lit.actor, Arc::as_ptr(mesh).addr())),
+            Shading::Vertices { mesh, .. } => Some((lit.actor, Arc::as_ptr(mesh).addr(), canvas.map(|draw| draw.0))),
             Shading::Tint => None,
         };
         let vertices = vertex_key.is_some();
@@ -720,7 +720,7 @@ pub(crate) fn light_actors(
         if modern && !overlay && !cache.view_model && !glowing && last.is_some_and(|at| at.glow == frame.glow) && (vertices || fade.look.is_some()) {
             continue;
         }
-        if !overlay && !canvas && last.is_some() && (vertices || fade.look.is_some()) && (hidden(entity) || parent.is_some_and(|parent| hidden(parent.parent()))) {
+        if !overlay && canvas.is_none() && last.is_some() && (vertices || fade.look.is_some()) && (hidden(entity) || parent.is_some_and(|parent| hidden(parent.parent()))) {
             cache.unseen = true;
             continue;
         }
@@ -768,7 +768,8 @@ pub(crate) fn light_actors(
     }
 }
 
-type VertexKey = (ObjectId, usize);
+// Only sections of the same mesh in the same draw share their vertex lighting.
+type VertexKey = (ObjectId, usize, Option<usize>);
 
 #[derive(Default)]
 pub(crate) struct LightActorBuffers {

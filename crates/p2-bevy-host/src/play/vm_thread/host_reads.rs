@@ -128,11 +128,15 @@ impl Simulation {
     }
 
     pub(in crate::play) fn draw_hud(&mut self, frame: &mut VmFrame, canvas: HudCanvas) {
+        frame.render.fov = self.vm.player_fov();
         if frame.kept.travel.is_none() {
             self.hud.kept = self.render_hud(canvas).into();
+            let samples = self.vm.take_canvas_actors();
+            self.hud.draws = if self.hud.kept.is_empty() { Arc::default() } else { Arc::new(self.canvas_draws(samples)) };
             self.hud.view = self.view;
         }
         frame.hud.items = Arc::clone(&self.hud.kept);
+        frame.hud.draws = Arc::clone(&self.hud.draws);
         frame.hud.view = self.hud.view;
     }
 
@@ -149,46 +153,14 @@ impl Simulation {
         })
     }
 
-    pub(in crate::play) fn actor_mesh(&self, actor: ObjectId) -> Option<CanvasMesh> {
-        let vm = &self.vm;
-        let path = object_path(vm, actor, classes::Actor::Mesh)?;
-        let skins = skin_materials(vm, actor);
-        let scale = actor_scale(vm, actor);
-        let follow = FollowActor { actor, scale, pre_pivot: vm.store.vector(actor, classes::Actor::PrePivot), skeletal: None };
-        Some(CanvasMesh { path, skins, follow })
-    }
-
-    pub(in crate::play) fn actor_pose(&mut self, actor: ObjectId) -> Option<ActorPose> {
-        self.vm.anim_channel(actor, 0)?;
-        let vertex = self.vertex_channel(actor);
-        let base = if vertex.is_some() { None } else { self.pose_of(actor, 0) };
-        let mut blends = Vec::new();
-        for index in 1.. {
-            let Some((channel, _)) = self.vm.anim_channel(actor, index) else { break };
-            let (alpha, bone) = (p2_assets::pose::channel_weight(channel.blend_alpha, channel.frame, channel.blend_in_time), channel.blend_bone);
-            if alpha > 0.0
-                && let Some(pose) = self.pose_of(actor, index)
-            {
-                blends.push((pose, alpha, self.lower_name(bone)));
-            }
-        }
-        #[expect(clippy::needless_collect, reason = "`lower_name` needs `self` mutably while the list borrows the VM")]
-        let scales: Vec<_> = self.vm.bone_scales(actor).collect();
-        let scales = scales.into_iter().map(|(bone, scale)| (self.lower_name(bone), scale)).collect();
-        #[expect(clippy::needless_collect, reason = "`lower_name` needs `self` mutably while the list borrows the VM")]
-        let controls: Vec<_> = self.vm.bone_controls(actor).cloned().collect();
-        let controls = controls.into_iter().map(|control| (self.lower_name(control.bone), control)).collect();
-        let directions = self.vm.mesh_directions(actor).into_iter().map(|(bone, direction)| (self.lower_name(bone), direction)).collect();
-        Some(ActorPose { base, blends, scales, controls, directions, root_pin: self.vm.root_pin(actor), vertex })
-    }
-
-    fn vertex_channel(&mut self, actor: ObjectId) -> Option<VertexChannel> {
-        let (channel, animation) = self.vm.anim_channel(actor, 0)?;
-        if animation.is_none() || animation != self.vm.store.read_or(actor, classes::Actor::Mesh, None) {
-            return None;
-        }
-        let (sequence, fraction) = (channel.sequence, channel.frame.max(0.0));
-        Some(VertexChannel { sequence: self.lower_name(sequence), fraction })
+    pub(super) fn actor_pose(&mut self, sample: p2_unreal::PoseSample) -> ActorPose {
+        let base = sample.base.and_then(|channel| self.pose_of(channel));
+        let blends = sample.blends.into_iter().filter_map(|(channel, alpha, bone)| Some((self.pose_of(channel)?, alpha, self.lower_name(bone)))).collect();
+        let scales = sample.scales.into_iter().map(|(bone, scale)| (self.lower_name(bone), scale)).collect();
+        let controls = sample.controls.into_iter().map(|control| (self.lower_name(control.bone), control)).collect();
+        let directions = sample.directions.into_iter().map(|(bone, direction)| (self.lower_name(bone), direction)).collect();
+        let vertex = sample.vertex.map(|(sequence, fraction)| VertexChannel { sequence: self.lower_name(sequence), fraction });
+        ActorPose { base, blends, scales, controls, directions, root_pin: sample.root_pin, vertex }
     }
 
     pub(in crate::play) fn lower_name(&mut self, name: p2_unreal::NameId) -> Arc<str> {
@@ -199,11 +171,8 @@ impl Simulation {
         Arc::clone(made)
     }
 
-    pub(in crate::play) fn pose_of(&mut self, actor: ObjectId, index: usize) -> Option<ChannelPose> {
-        let (channel, animation) = self.vm.anim_channel(actor, index)?;
-        let (sequence, frame, looping) = (channel.sequence, channel.frame.max(0.0), channel.looping);
-        let tween = channel.tween().map(|(from, weight)| (Arc::clone(from), weight));
-        let object = animation?;
+    fn pose_of(&mut self, channel: p2_unreal::PoseChannel) -> Option<ChannelPose> {
+        let p2_unreal::PoseChannel { animation: object, sequence, frame, looping, tween } = channel;
         let vm = &mut self.vm;
         let animation = self
             .poses
@@ -303,7 +272,7 @@ fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_unreal::P
         attachment: bone_attachment(vm, actor, names),
         emitters_disabled: emitters_disabled(vm, actor),
         look: actor_look(vm, actor),
-        glow: vm.store.read_or(crate::actors::lighting_actor(vm, actor), classes::Actor::AmbientGlow, 0u8),
+        glow: vm.store.read_or(vm.lighting_actor(actor), classes::Actor::AmbientGlow, 0u8),
         brush: vm.store.is_a(actor, Kind::Brush),
         vertex_mesh_gated: false,
     }

@@ -545,12 +545,13 @@ impl<L: LoaderRef> Vm<L> {
         if state.authority_only && self.store.read_or(object, classes::Actor::Role, ENetRole::Authority as u8) < ENetRole::Authority as u8 {
             return Ok(());
         }
+        let mut observed = state.state;
         if state.latent != Latent::Idle && !self.poll_latent(object, state.latent, state.generation, delta)? {
             return Ok(());
         }
         let mut changes = 0;
         loop {
-            let Some((start, code_state, generation, state)) = self.script.states.of(object).map(|s| (s.code, s.code_state, s.generation, s.state)) else { return Ok(()) };
+            let Some((start, code_state, generation)) = self.script.states.of(object).map(|s| (s.code, s.code_state, s.generation)) else { return Ok(()) };
             let Some(mut pc) = start else { return Ok(()) };
             let code = self.load_function(code_state.0, code_state.1)?;
             let mut frame = self.state_frame(&code, object)?;
@@ -567,7 +568,14 @@ impl<L: LoaderRef> Vm<L> {
                 };
                 budget = left;
                 let flow = self.exec_statement(&mut frame, &compiled, pc)?;
-                let Some(entry) = self.script.states.of_mut(object).filter(|s| s.generation == generation) else { break true };
+                let Some(entry) = self.script.states.of_mut(object) else { break true };
+                if entry.state != observed {
+                    observed = entry.state;
+                    changes += 1;
+                }
+                if entry.generation != generation {
+                    break true;
+                }
                 match flow {
                     crate::interp::StepResult::Next => pc += 1,
                     crate::interp::StepResult::Goto(index) => pc = index,
@@ -586,11 +594,8 @@ impl<L: LoaderRef> Vm<L> {
                 }
                 return Ok(());
             }
-            if self.script.states.of(object).map(|s| s.state) != Some(state) {
-                changes += 1;
-                if changes == MAX_STATE_CHANGES {
-                    return Ok(());
-                }
+            if changes == MAX_STATE_CHANGES {
+                return Ok(());
             }
         }
     }
@@ -702,6 +707,10 @@ impl<L: LoaderRef> Vm<L> {
             self.count(crate::profiling::Work::EventNoFunction);
             return Ok(None);
         };
+        // ProcessEvent excludes indexed intrinsics. Named natives can still receive events.
+        if function.native != 0 {
+            return Ok(None);
+        }
         Ok(self.store.object(object).class.map(|class| (function, class)))
     }
 

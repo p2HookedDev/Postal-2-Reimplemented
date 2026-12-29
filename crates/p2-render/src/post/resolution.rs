@@ -26,7 +26,6 @@ use p2_host::settings::Settings;
 use crate::FrameSteps;
 use crate::gpu::screen_pass::{ViewBindGroups, filtered_texture_and_sampler, screen_pipeline};
 use crate::gpu::shaders::{add_shaders, shader_handle};
-use crate::hud::overlay_route::HUD_SLOT;
 use crate::world::view::{HudCamera, OverlayCamera, SceneView};
 
 const FILE: &str = "world_resolve.wesl";
@@ -177,7 +176,7 @@ fn resolve(
 ) {
     let entity = view.entity();
     let (source, scene) = view.into_inner();
-    let Some((_, hud)) = overlays.iter().find(|(slot, _)| slot.0 == HUD_SLOT) else { return };
+    let Some((_, hud)) = overlays.iter().find(|(camera, _)| **camera == OverlayCamera::Hud) else { return };
     let native = hud.main_texture();
     let Some(viewport) = scene.destination(UVec2::new(native.width(), native.height())) else { return };
     if hud.main_texture_format() != FORMAT || source.main_texture().id() == native.id() {

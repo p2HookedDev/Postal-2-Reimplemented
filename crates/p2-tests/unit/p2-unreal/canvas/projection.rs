@@ -56,7 +56,11 @@ fn scene(tag: &str) -> Scene {
     p.script(show, code.token(Token::NoObject).token(Token::VectorConst).int(0).int(0).int(0)
         .token(Token::RotationConst).int(0).int(0).int(0).token(Token::Nothing).token(Token::False)
         .token(Token::EndFunctionParms).return_void());
-    let pc = p.class(CONTROLLER, None);
+    let actor = p.class("Actor", None);
+    p.property(actor, "Level", Ty::Object, 0);
+    let level = p.class("LevelInfo", Some(actor));
+    p.property(level, "bBegunPlay", Ty::Bool, 0);
+    let pc = p.class(CONTROLLER, Some(actor));
     let location = p.property(pc, "Location", Ty::Struct(v), 0);
     p.property(pc, "Rotation", Ty::Struct(r), 0);
     for (owner, slot) in [(canvas, canvas_view), (interaction, owner_view)] {
@@ -125,6 +129,48 @@ fn scene(tag: &str) -> Scene {
     vm.store.set(player, classes::Actor::Rotation, Value::Rotator([1, 2, 3].into()));
     vm.store.set(player, classes::Controller::FovAngle, Float(60.0));
     Scene { vm, canvas, interaction, player, local }
+}
+
+#[test]
+fn a_suppressed_camera_event_keeps_all_three_seed_values_until_begin_play() {
+    let Scene { mut vm, player, .. } = scene("view-before-play");
+    let level = vm.find_class(PACKAGE, "LevelInfo").unwrap();
+    let level = vm.new_object(level, None);
+    let viewport = vm.viewport().unwrap();
+    assert!(vm.store.set(viewport, classes::Player::Actor, Object(Some(player))));
+    assert!(vm.store.set(player, classes::Actor::Level, Object(Some(level))));
+    let view = vm.player_view().unwrap().unwrap();
+    assert_eq!(view.actor, Some(player));
+    assert_eq!(view.location, ORIGIN);
+    assert_eq!(view.rotation, [1, 2, 3].into());
+    assert_eq!(vm.player_fov(), Some(60.0));
+    assert_eq!(vm.store.get(player, TARGET), Some(Object(None)));
+    assert!(vm.store.set(level, classes::LevelInfo::bBegunPlay, Bool(true)));
+    assert_eq!(vm.player_view().unwrap().unwrap().rotation, [0, 16384, 0].into());
+    assert_eq!(vm.player_fov(), Some(90.0));
+}
+
+#[test]
+fn world_view_starts_with_the_active_viewport_controller_and_preserves_partial_outputs() {
+    let Scene { mut vm, player, local, .. } = scene("world-view");
+    let viewport = vm.viewport().unwrap();
+    assert!(vm.store.set(viewport, classes::Player::Actor, Object(Some(player))));
+    assert_eq!(vm.player_fov(), Some(60.0));
+    let view = vm.player_view().unwrap().unwrap();
+    assert_eq!(vm.store.get(player, TARGET), Some(Object(Some(player))));
+    assert_eq!(vm.store.get(player, EYE), Some(Value::Vector(ORIGIN)));
+    assert_eq!(vm.store.get(player, ANGLE), Some(Value::Rotator([1, 2, 3].into())));
+    assert_eq!(view.actor, Some(player));
+    assert_eq!(view.location, ORIGIN);
+    assert_eq!(view.rotation, [0, 16384, 0].into());
+    assert_eq!(vm.player_fov(), Some(90.0));
+    assert_eq!(vm.player(), Some(local));
+    assert_eq!(vm.store.get(local, TARGET), Some(Object(None)));
+    vm.store.set(viewport, classes::Player::Actor, Object(None));
+    assert!(vm.player_view().unwrap().is_none());
+    assert_eq!(vm.player_fov(), None);
+    vm.host.client.viewport = None;
+    assert_eq!(vm.player_view().unwrap().unwrap().actor, Some(local));
 }
 
 #[test]

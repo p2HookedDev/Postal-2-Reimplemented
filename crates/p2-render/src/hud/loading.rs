@@ -14,7 +14,6 @@ use bevy_egui::render::egui_pass;
 use crate::FrameSteps;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
 use crate::world::view::OverlayCamera;
-use super::overlay_route::HUD_SLOT;
 
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq, ExtractResource)]
 #[extract_app(RenderApp)]
@@ -51,7 +50,7 @@ impl Plugin for LoadingPlugin {
 // The next frame can reuse this texture, so it is copied before any camera renders.
 fn remember(view: ViewQuery<(&OverlayCamera, &ViewTarget)>, mode: Res<LoadingBackdrop>, mut last: ResMut<LastFrame>) {
     let (camera, target) = view.into_inner();
-    if camera.0 == HUD_SLOT && *mode == LoadingBackdrop::Live {
+    if *camera == OverlayCamera::Hud && *mode == LoadingBackdrop::Live {
         last.source = Some(target.main_texture().clone());
     }
 }
@@ -71,7 +70,7 @@ fn prepare(
             last.source = None;
         }
     }
-    let Some((_, target)) = views.iter().find(|(camera, _)| camera.0 == HUD_SLOT) else { return };
+    let Some((_, target)) = views.iter().find(|(camera, _)| **camera == OverlayCamera::Hud) else { return };
     let key = BlitPipelineKey { target_format: target.main_texture_format(), blend_state: None, samples: 1, source_space: None };
     last.blit = Some(pipelines.specialize(&cache, &blit, key));
     if *mode != LoadingBackdrop::Travel { return; }
@@ -89,7 +88,7 @@ fn cover(
     cache: Res<PipelineCache>, mut ctx: RenderContext,
 ) {
     let (camera, target) = view.into_inner();
-    if camera.0 != HUD_SLOT || *mode == LoadingBackdrop::Live { return; }
+    if *camera != OverlayCamera::Hud || *mode == LoadingBackdrop::Live { return; }
     let mut attachment = target.get_unsampled_color_attachment();
     attachment.ops.load = LoadOp::Clear(bevy::color::LinearRgba::BLACK.into());
     let attachments = [Some(attachment)];

@@ -187,8 +187,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn player_view(&mut self) -> Result<Option<PlayerView>, Error> {
-        let Some(player) = self.host.input.player else { return Ok(None) };
-        let Some((actor, location, rotation)) = self.calc_view(player, (None, Vector::ZERO, [0; 3].into()))? else { return Ok(None) };
+        let Some(player) = self.viewport_actor(self.player()) else { return Ok(None) };
+        let (actor, location, rotation) = self.controller_view(player)?;
         let interpolating = [Some(player), self.store.read_or(player, classes::Controller::Pawn, None)].into_iter().flatten().any(|actor| self.store.read_or(actor, classes::Actor::bInterpolating, false));
         let cutscene = self.store.read_or(player, classes::Actor::bInterpolating, false)
             && self.scene_manager(|store, scene| !store.is_deleted(scene) && store.read_or(scene, classes::SceneManager::Viewer, None) == Some(player)).is_some();
@@ -196,10 +196,14 @@ impl<L: LoaderRef> Vm<L> {
         Ok(Some(PlayerView { actor, location, rotation, behind: self.store.read_or(player, classes::PlayerController::bBehindView, false), interpolating, cutscene, bob_time }))
     }
 
+    pub(crate) fn controller_view(&mut self, player: ObjectId) -> Result<(Option<ObjectId>, Vector, Rotator), Error> {
+        let start = (Some(player), self.store.location(player), self.store.rotator_of(player, classes::Actor::Rotation));
+        Ok(self.calc_view(player, start)?.unwrap_or(start))
+    }
+
     pub(crate) fn calc_view(&mut self, player: ObjectId, start: (Option<ObjectId>, Vector, Rotator)) -> Result<Option<(Option<ObjectId>, Vector, Rotator)>, Error> {
-        let Some(function) = self.find_object_function(player, PLAYER_CALC_VIEW)? else { return Ok(None) };
-        let Some(class) = self.store.object(player).class else { return Ok(None) };
-        let (_, out) = self.run(&function, Some(player), class, vec![Value::Object(start.0), Value::Vector(start.1), Value::Rotator(start.2)], crate::interp::NativeOutputs::default())?;
+        let args = vec![Value::Object(start.0), Value::Vector(start.1), Value::Rotator(start.2)];
+        let Some(out) = self.event_outs(player, PLAYER_CALC_VIEW, args)? else { return Ok(None) };
         let actor = match out.first() {
             Some(&Value::Object(actor)) => actor,
             _ => None,
@@ -208,7 +212,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn player_fov(&self) -> Option<f32> {
-        let fov = self.store.read_or(self.player()?, classes::Controller::FovAngle, 0.0);
+        let fov = self.store.read_or(self.viewport_actor(self.player())?, classes::Controller::FovAngle, 0.0);
         (fov > 0.0).then_some(fov)
     }
 

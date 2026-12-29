@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use p2_assets::{Font, read_font};
 
-pub use p2_handoff::{CanvasItem, SlotPlan, call_slots, slot_plans};
+pub use p2_handoff::{CanvasItem, SlotPlan, actor_calls, call_slots, slot_plans};
+mod actors;
+pub use actors::{CanvasActorSample, CanvasModel, DrawSkin};
 use p2_math::{Rotator, Vector};
 use rustc_hash::FxHashMap;
 use crate::native_id::group;
@@ -24,6 +26,7 @@ const FRAME_RATE_TOP: f32 = 96.0;
 pub(crate) struct Canvas {
     pub(crate) object: Option<ObjectId>,
     items: Vec<CanvasItem>,
+    actors: Vec<CanvasActorSample>,
     clear_next: bool,
     paths: FxHashMap<ObjectId, Arc<str>>,
     fonts: FxHashMap<ObjectId, Option<Arc<Font>>>,
@@ -79,18 +82,15 @@ impl<L: LoaderRef> Vm<L> {
             self.store.set(canvas, classes::Canvas::Viewport, Value::Object(Some(viewport)));
         }
         self.media.canvas.items.clear();
+        self.media.canvas.actors.clear();
         self.media.canvas.clear_next = false;
         self.process_interactions("Process_PreRender", Value::Object(Some(canvas)), InteractionOrder::LocalFirst)?;
-        let current = |vm: &Self| match vm.viewport() {
-            Some(viewport) => vm.store.read_or(viewport, classes::Player::Actor, None),
-            None => Some(controller),
-        };
-        if let Some(player) = current(self)
+        if let Some(player) = self.viewport_actor(Some(controller))
             && let Some(hud) = self.store.read_or(player, classes::PlayerController::myHUD, None)
         {
             self.event(hud, crate::states::Event::WorldSpaceOverlays, Vec::new())?;
         }
-        if let Some(controller) = current(self)
+        if let Some(controller) = self.viewport_actor(Some(controller))
             && self.shows(controller, crate::show::SHOW_ACTORS)
             && let Some(hud) = self.store.read_or(controller, classes::PlayerController::myHUD, None)
         {
@@ -243,8 +243,7 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(actor) = object_arg(args, 0) {
             let (fov, view) = if let Some(player) = self.canvas_player(canvas) {
                 let fov = optional_float(args, 3, self.store.read_or(player, classes::Controller::FovAngle, 0.0));
-                let start = (Some(player), self.store.vector(player, classes::Actor::Location), self.store.rotator_of(player, classes::Actor::Rotation));
-                let (_, eye, rotation) = self.calc_view(player, start)?.unwrap_or(start);
+                let (_, eye, rotation) = self.controller_view(player)?;
                 (fov, Some((eye, rotation)))
             } else {
                 (float_arg(args, 3), None)
@@ -252,9 +251,11 @@ impl<L: LoaderRef> Vm<L> {
             let store = &self.store;
             let draw_scale = store.read_or(actor, classes::Actor::DrawScale, 0.0);
             let scale = store.vector(actor, classes::Actor::DrawScale3D).map(|s| s * draw_scale);
-            let (location, rotation) = (store.vector(actor, classes::Actor::Location), store.rotator_of(actor, classes::Actor::Rotation));
+            let sample = self.canvas_actor(actor);
+            let (location, rotation) = (sample.location, sample.rotation);
             let canvas = &mut self.media.canvas;
             let clear_z = std::mem::take(&mut canvas.clear_next) || clears;
+            canvas.actors.push(sample);
             canvas.items.push(CanvasItem::Actor { actor, wireframe: bool_arg(args, 1), clear_z, fov, location, rotation, scale, view });
         } else if clears {
             self.media.canvas.clear_next = true;

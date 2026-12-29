@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use p2_assets::{CombineOps, EDrawType};
+use p2_assets::EDrawType;
 use p2_math::{Rotator, Vector};
 use p2_render_cpu::{MeshLight, MeshPlacement, hsv_color};
 use rustc_hash::FxHashMap;
@@ -97,7 +97,7 @@ pub struct SkeletalActor {
 }
 
 pub fn actor_lighting(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ActorLighting {
-    let lit = lighting_actor(vm, actor);
+    let lit = vm.lighting_actor(actor);
     ActorLighting {
         unlit: vm.store.read_or(lit, classes::Actor::bUnlit, false),
         glow: vm.store.read_or(lit, classes::Actor::AmbientGlow, 0u8),
@@ -105,22 +105,12 @@ pub fn actor_lighting(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ActorLighting
     }
 }
 
-pub fn lighting_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> ObjectId {
-    let mut lit = actor;
-    while vm.store.read_or(lit, classes::Actor::bUseLightingFromBase, false)
-        && let Some(base) = vm.store.read_or(lit, classes::Actor::Base, None)
-    {
-        lit = base;
-    }
-    lit
-}
-
 pub(crate) fn object_path(vm: &Vm<impl LoaderRef>, object: ObjectId, property: impl PropertyName) -> Option<String> {
     vm.store.read_or(object, property, None).map(|found| vm.store.object(found).path.clone())
 }
 
 pub(crate) fn skin_materials(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<Option<SkinMaterial>> {
-    vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| skin_material(vm, skin))).collect()
+    vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| skin_material(vm, vm.draw_skin(skin)))).collect()
 }
 
 pub(crate) fn class_model(vm: &Vm<impl LoaderRef>, class: ClassId) -> Option<(EDrawType, String, Vec<Option<SkinMaterial>>)> {
@@ -134,7 +124,7 @@ pub(crate) fn class_model(vm: &Vm<impl LoaderRef>, class: ClassId) -> Option<(ED
     let Some(Value::Object(Some(mesh))) = vm.store.default_value(class, property) else { return None };
     let skins = match vm.store.default_value(class, classes::Actor::Skins) {
         Some(Value::Array(skins)) => skins.into_iter().map(|skin| match skin {
-            Value::Object(skin) => skin.map(|skin| skin_material(vm, skin)),
+            Value::Object(skin) => skin.map(|skin| skin_material(vm, vm.draw_skin(skin))),
             _ => None,
         }).collect(),
         _ => Vec::new(),
@@ -142,40 +132,24 @@ pub(crate) fn class_model(vm: &Vm<impl LoaderRef>, class: ClassId) -> Option<(ED
     Some((draw, vm.store.object(mesh).path.clone(), skins))
 }
 
-fn skin_material(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> SkinMaterial {
-    if let Some(color) = made_tint(vm, skin)
-        && let Some(material) = object_path(vm, skin, classes::Modifier::Material)
-    {
-        let (two_sided, alpha_blend) = (vm.store.read_or(skin, classes::ColorModifier::RenderTwoSided, false), vm.store.read_or(skin, classes::ColorModifier::AlphaBlend, false));
-        return SkinMaterial::Tinted(TintedSkin { material, color, two_sided, alpha_blend });
+pub(crate) fn skin_material(vm: &Vm<impl LoaderRef>, skin: p2_unreal::DrawSkin) -> SkinMaterial {
+    use p2_unreal::DrawSkin;
+    let path = |id| vm.store.object(id).path.clone();
+    match skin {
+        DrawSkin::Material(id) => SkinMaterial::Path(path(id)),
+        DrawSkin::Tinted { material, color, two_sided, alpha_blend } => SkinMaterial::Tinted(TintedSkin { material: path(material), color, two_sided, alpha_blend }),
+        DrawSkin::Combined { material1, material2, mask, ops } => SkinMaterial::Combined(CombinedSkin { material1: path(material1), material2: path(material2), mask: mask.map(path), ops }),
     }
-    if vm.store.is_a(skin, Kind::Combiner)
-        && vm.is_transient_object(skin)
-        && let (Some(material1), Some(material2)) = (object_path(vm, skin, classes::Combiner::Material1), object_path(vm, skin, classes::Combiner::Material2))
-    {
-        let ops = CombineOps::of_script(
-            vm.store.read_or(skin, classes::Combiner::CombineOperation, 0u8),
-            vm.store.read_or(skin, classes::Combiner::AlphaOperation, 0u8),
-            vm.store.read_or(skin, classes::Combiner::InvertMask, false),
-            [vm.store.read_or(skin, classes::Combiner::Modulate2X, false), vm.store.read_or(skin, classes::Combiner::Modulate4X, false)],
-        );
-        return SkinMaterial::Combined(CombinedSkin { material1, material2, mask: object_path(vm, skin, classes::Combiner::Mask), ops });
-    }
-    SkinMaterial::Path(vm.store.object(skin).path.clone())
-}
-
-fn made_tint(vm: &Vm<impl LoaderRef>, skin: ObjectId) -> Option<[u8; 4]> {
-    (vm.store.is_a(skin, Kind::ColorModifier) && vm.is_transient_object(skin)).then(|| vm.store.color_of(skin, classes::ColorModifier::Color)).flatten()
 }
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
-    let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, made_tint(vm, skin))));
+    let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, vm.made_tint(skin))));
     let draw_type = match vm.drawn_type(actor) {
         Some(EDrawType::StaticMesh | EDrawType::Sprite) if hidden_static(vm, actor) => 0,
         Some(kind) => kind as u8,
         None => 0,
     };
-    let unlit = vm.store.read_or(lighting_actor(vm, actor), classes::Actor::bUnlit, false);
+    let unlit = vm.store.read_or(vm.lighting_actor(actor), classes::Actor::bUnlit, false);
     let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(|mesh| (mesh, None)));
     let lods = vm.static_mesh_lods(actor).into_iter().map(|(distance, mesh)| Some((distance.to_bits(), mesh)));
     look_key(meshes.into_iter().chain(skins), draw_type, unlit) ^ look_key(lods, draw_type, unlit)

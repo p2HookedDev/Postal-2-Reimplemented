@@ -3,7 +3,7 @@ use bevy::ecs::prelude::Resource;
 use bevy::image::Image;
 use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
 use p2_assets::Font;
-use p2_handoff::{CameraEffect, CanvasItem, ERenderStyle, Flash, Overlay, ScreenEffects, Title, call_slots};
+use p2_handoff::{CameraEffect, CanvasItem, ERenderStyle, Flash, Overlay, ScreenEffects, Title, actor_calls};
 use rustc_hash::FxHashMap;
 use crate::world::modern_view::ModernView;
 use crate::world::view::MainView;
@@ -59,6 +59,34 @@ fn registered(kept: &mut FxHashMap<egui::TextureId, Handle<Image>>, image: Handl
     id
 }
 
+fn canvas_segments(items: &[CanvasItem]) -> impl Iterator<Item = (Option<usize>, &[CanvasItem])> {
+    let mut calls = actor_calls(items);
+    items.split(|item| matches!(item, CanvasItem::Actor { .. })).filter_map(move |segment| {
+        let slot = calls.next().map(|call| call.slot);
+        (!segment.is_empty()).then_some((slot, segment))
+    })
+}
+
+impl MainView {
+    fn canvas_layer(&mut self, slot: usize, hud: &egui::Context) -> egui::Context {
+        let index = match self.canvas_below.binary_search(&slot) {
+            Ok(index) => return self.canvas_layers[index].clone(),
+            Err(index) => index,
+        };
+        debug_assert_eq!(index, self.canvas_below.len());
+        self.canvas_below.push(slot);
+        if index == self.canvas_layers.len() {
+            self.canvas_layers.push(egui::Context::default());
+        }
+        let layer = &self.canvas_layers[index];
+        // A newly needed layer has already missed egui's input pass. It only paints.
+        let mut input = egui::RawInput { screen_rect: Some(hud.viewport_rect()), ..Default::default() };
+        input.viewports.entry(input.viewport_id).or_default().native_pixels_per_point = Some(hud.pixels_per_point());
+        layer.begin_pass(input);
+        layer.clone()
+    }
+}
+
 impl CanvasPainter {
     pub fn forget_map(&mut self, map: &str) {
         let mut gone = Vec::new();
@@ -101,13 +129,7 @@ impl CanvasPainter {
         if screen.flash.is_none() && screen.effects.is_empty() {
             return;
         }
-        let under_hud = view.canvas_layers.first().and_then(|&layer| stores.contexts.ctx_for_entity_mut(layer).ok()).cloned();
-        if under_hud.is_some()
-            && let Some(below) = view.canvas_below.first_mut()
-        {
-            *below = true;
-        }
-        let shapes = under_hud.as_ref().unwrap_or(ctx).layer_painter(egui::LayerId::new(egui::Order::Middle, "matinee".into())).with_clip_rect(rect);
+        let shapes = view.canvas_layer(0, ctx).layer_painter(egui::LayerId::new(egui::Order::Middle, "matinee".into())).with_clip_rect(rect);
         let tint = |[r, g, b, a]: [u8; 4], alpha: f32| egui::Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha.clamp(0.0, 1.0)) as u8);
         let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         for effect in &screen.effects {
@@ -147,21 +169,9 @@ impl CanvasPainter {
     }
 
     pub fn paint_canvas(&mut self, ctx: &egui::Context, rect: egui::Rect, items: &[CanvasItem], view: &mut MainView, source: &mut impl CanvasSource, stores: &mut CanvasStores) {
-        let is_call = |item: &CanvasItem| matches!(item, CanvasItem::Actor { .. });
-        let slots = call_slots(items);
-        for (n, segment) in items.split(is_call).enumerate().filter(|(_, segment)| !segment.is_empty()) {
-            let slot = slots.get(n).copied();
-            let layer = slot.and_then(|slot| view.canvas_layers.get(slot).copied());
-            let layer = layer.and_then(|layer| stores.contexts.ctx_for_entity_mut(layer).ok()).cloned();
-            match (layer, slot) {
-                (Some(layer), Some(slot)) => {
-                    if let Some(shown) = view.canvas_below.get_mut(slot) {
-                        *shown = true;
-                    }
-                    self.paint(&layer, rect, segment, &view.modern, source, stores);
-                }
-                _ => self.paint(ctx, rect, segment, &view.modern, source, stores),
-            }
+        for (slot, segment) in canvas_segments(items) {
+            let layer = slot.map(|slot| view.canvas_layer(slot, ctx));
+            self.paint(layer.as_ref().unwrap_or(ctx), rect, segment, &view.modern, source, stores);
         }
     }
 

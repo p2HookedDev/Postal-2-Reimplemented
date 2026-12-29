@@ -11,6 +11,7 @@ pub(crate) struct Shown {
     pub(crate) places: Places,
     view_from: Option<[(Vector, Rotator); 2]>,
     pose_from: FxHashMap<ObjectId, Vec<ChannelFrom>>,
+    canvas_from: FxHashMap<DrawKey, Vec<ChannelFrom>>,
     ragdoll_from: FxHashMap<ObjectId, [Vec<Frame>; 2]>,
     picked: Vec<Frame>,
 }
@@ -23,6 +24,7 @@ impl Default for Shown {
             places: Places::default(),
             view_from: None,
             pose_from: FxHashMap::default(),
+            canvas_from: FxHashMap::default(),
             ragdoll_from: FxHashMap::default(),
             picked: Vec::new(),
         }
@@ -43,17 +45,19 @@ impl Shown {
         self.pose_from.retain(|actor, _| posed(old, actor) && posed(new, actor));
         for (&actor, pose) in &old.poses {
             let Some(pose) = pose.as_ref().filter(|_| posed(new, &actor)) else { continue };
-            let shown = self.pose_from.entry(actor).or_default();
-            let mut count = 0;
-            for (index, channel) in channels(pose).enumerate() {
-                let next = ChannelFrom::new(shown.get(index), ChannelTime::of(channel), glide);
-                match shown.get_mut(index) {
-                    Some(held) => *held = next,
-                    None => shown.push(next),
-                }
-                count = index + 1;
+            remember_channels(self.pose_from.entry(actor).or_default(), pose, glide);
+        }
+        let continuing = |key: &DrawKey| {
+            let from = old.hud.draws.get(key)?;
+            let to = new.hud.draws.get(key)?;
+            to.pose.as_ref()?;
+            (from.model == to.model).then_some(from.pose.as_deref()?)
+        };
+        self.canvas_from.retain(|key, _| continuing(key).is_some());
+        for &key in old.hud.draws.keys() {
+            if let Some(pose) = continuing(&key) {
+                remember_channels(self.canvas_from.entry(key).or_default(), pose, glide);
             }
-            shown.truncate(count);
         }
         let ragdolled = |actor: &ObjectId, bones: &[Frame]| new.ragdolls.get(actor).is_some_and(|now| now.len() == bones.len());
         self.ragdoll_from.retain(|actor, _| old.ragdolls.get(actor).is_some_and(|bones| ragdolled(actor, bones)));
@@ -89,6 +93,10 @@ impl Shown {
         glided_time(self.pose_from.get(&actor).and_then(|from| from.get(index)), ChannelTime::of(channel), self.glide)
     }
 
+    pub(crate) fn canvas_time(&self, key: DrawKey, index: usize, channel: &ChannelPose) -> f32 {
+        glided_time(self.canvas_from.get(&key).and_then(|from| from.get(index)), ChannelTime::of(channel), self.glide)
+    }
+
     pub(super) fn ragdoll<'a>(&'a self, actor: ObjectId, to: &'a [Frame]) -> Cow<'a, [Frame]> {
         let from = self.ragdoll_from.get(&actor).filter(|_| self.glide.to_newest < 1.0);
         from.map_or(to.into(), |[from, mid]| {
@@ -97,6 +105,19 @@ impl Shown {
             shown.into()
         })
     }
+}
+
+fn remember_channels(shown: &mut Vec<ChannelFrom>, pose: &ActorPose, glide: Glide) {
+    let mut count = 0;
+    for (index, channel) in channels(pose).enumerate() {
+        let next = ChannelFrom::new(shown.get(index), ChannelTime::of(channel), glide);
+        match shown.get_mut(index) {
+            Some(held) => *held = next,
+            None => shown.push(next),
+        }
+        count = index + 1;
+    }
+    shown.truncate(count);
 }
 
 #[cfg(test)]

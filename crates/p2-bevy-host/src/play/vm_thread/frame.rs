@@ -68,7 +68,7 @@ pub(in crate::play) struct LightFrame {
 pub(in crate::play) struct HudFrame {
     pub(in crate::play) items: Arc<[CanvasItem]>,
     pub(in crate::play) view: Option<p2_unreal::PlayerView>,
-    pub(in crate::play) canvas_models: Vec<(ObjectId, CanvasModel)>,
+    pub(in crate::play) draws: Arc<CanvasDraws>,
     pub(in crate::play) pointer: Pointer,
 }
 
@@ -215,8 +215,8 @@ impl LightFrame {
 
 impl HudFrame {
     fn recycle(&mut self) {
-        let Self { items, view, canvas_models, pointer } = self;
-        canvas_models.clear();
+        let Self { items, view, draws, pointer } = self;
+        *draws = Arc::default();
         (*items, *view, *pointer) = (Arc::default(), None, Pointer::Captured);
     }
 }

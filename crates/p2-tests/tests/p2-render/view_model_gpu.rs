@@ -25,7 +25,7 @@ use p2_assets::Model;
 use p2_collision::MeshSet;
 use p2_host::settings::{MODERN_GRAPHICS, Settings};
 use p2_render::world::level_collision::StaticCollision;
-use p2_render::world::view::{OVERLAY_LAYERS, SUN_VIEW_LAYER, SceneView, ShownScene};
+use p2_render::world::view::{FIRST_OVERLAY_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
 use p2_render::world::world_pass::{WorldCamera, WorldPassPlugin};
 use p2_render::lighting::actor_light::{ActorLightPlugin, ActorLitMaterial, HardwareLighting, LightEnvironment, SkinnedLighting, view_model_lighting};
 use p2_render::lighting::lamps::LampsPlugin;
@@ -104,7 +104,7 @@ fn world_and_weapon(sun_blocked: bool, overlay_field: u32) -> (u8, u8) {
     let ambient = AmbientLight { color: Color::LinearRgba(LinearRgba::new(ZONE, ZONE, ZONE, 0.0)), brightness: 1.0, affects_lightmapped_meshes: false };
     let pool_view = (WorldCamera, SceneView::default(), DepthPrepass, NormalPrepass);
     world.spawn((camera.clone(), RenderTarget::Image(world_image.into()), RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]), ambient, pool_view));
-    let overlay = RenderLayers::layer(OVERLAY_LAYERS[0]);
+    let overlay = RenderLayers::layer(FIRST_OVERLAY_LAYER);
     world.spawn((camera, RenderTarget::Image(overlay_image.into()), overlay.clone()));
 
     let quad = world.resource_mut::<Assets<Mesh>>().add(common::quad(30.0, 0.0, [1.0; 4]));

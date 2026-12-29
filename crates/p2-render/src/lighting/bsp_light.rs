@@ -8,7 +8,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::transform::components::Transform;
 use p2_render_cpu::MeshLight;
 
-use crate::world::components::{OVERLAY_LAYERS, SKY_LAYER};
+use crate::world::components::{OVERLAY_LIGHT_LAYER, SKY_LAYER};
 use crate::lighting::glow_lights::GlowLights;
 use crate::lighting::lamps::place;
 use crate::world::view::ShownScene;
@@ -133,7 +133,7 @@ pub(crate) struct LightsByKind {
 }
 
 fn spawn(commands: &mut Commands, gpu: BevyLight, place: Transform) {
-    let layers = RenderLayers::from_layers(&[0, SKY_LAYER]).union(&RenderLayers::from_layers(&OVERLAY_LAYERS));
+    let layers = RenderLayers::from_layers(&[0, SKY_LAYER, OVERLAY_LIGHT_LAYER]);
     match gpu {
         BevyLight::Point(point) => commands.spawn((DynamicLight, point, place, layers)),
         BevyLight::Spot(spot) => commands.spawn((DynamicLight, spot, place, layers)),

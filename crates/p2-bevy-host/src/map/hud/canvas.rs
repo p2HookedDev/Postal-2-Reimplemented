@@ -54,7 +54,6 @@ fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts:
     t.play.set_canvas_size([rect.width(), rect.height()]);
     t.play.set_window_pixels(t.view.viewport.map_or([0, 0], |(_, size)| size.to_array()));
     t.play.set_hud_inset(if t.view.modern.safe_area { p2_render::world::modern_view::hud_area(rect).min.x - rect.min.x } else { 0.0 });
-    t.view.hide_canvas_layers();
     let progress = t.play.world().filter(|world| !world.presented()).map(PlayWorld::load_progress);
     let items = t.play.world().map(PlayWorld::hud_items).unwrap_or_default();
     let canvas = if progress.is_some() {
@@ -95,7 +94,6 @@ fn paint_cover(ctx: &egui::Context, rect: egui::Rect, order: egui::Order, opacit
 
 fn loading_frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, progress: f32, contexts: &mut EguiContexts, t: &mut CanvasTargets) {
     t.play.set_canvas_size([rect.width(), rect.height()]);
-    t.view.hide_canvas_layers();
     if session.map().is_none() {
         t.hud.boot_cover.get_or_insert_default();
     }

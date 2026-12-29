@@ -2,7 +2,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::ecs::world::World;
 
 use super::*;
-use crate::world::view::SKY_LAYER;
+use crate::world::view::{FIRST_OVERLAY_LAYER, SKY_LAYER};
 use p2_render_cpu::LightEffect;
 use p2_host::settings::{MODERN_GRAPHICS, MODERN_REFLECTION_STRENGTH, MODERN_REFLECTIONS, MODERN_SHADOW_QUALITY};
 use crate::lighting::actor_light::LightEnvironment;
@@ -105,20 +105,21 @@ fn casters_carry_the_caster_layers_only_in_the_world() {
     assert!(caster_layers(&world, true, true) == moving);
     assert!(caster_layers(&moving, true, false) == still);
     assert!(caster_layers(&still, false, false) == world);
-    let overlay = RenderLayers::layer(OVERLAY_LAYERS[0]);
+    let overlay = RenderLayers::none().with(FIRST_OVERLAY_LAYER + 77);
     assert!(caster_layers(&overlay, true, true) == overlay);
     assert!(caster_layers(&RenderLayers::from_layers(&[MIRRORED_LAYER, CASTER_LAYER, MOVER_LAYER]), true, true) == RenderLayers::layer(MIRRORED_LAYER));
     let sky = RenderLayers::layer(SKY_LAYER);
     assert!(caster_layers(&sky, true, false) == sky);
     let view = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
     assert!(!view.intersects(&RenderLayers::from_layers(&[CASTER_LAYER, MOVER_LAYER, STATIC_CASTER_LAYER])));
-    assert!(!RenderLayers::from_layers(&OVERLAY_LAYERS).intersects(&RenderLayers::from_layers(&[SUN_VIEW_LAYER, CASTER_LAYER, MOVER_LAYER, STATIC_CASTER_LAYER])));
+    assert!(!overlay.intersects(&RenderLayers::from_layers(&[SUN_VIEW_LAYER, CASTER_LAYER, MOVER_LAYER, STATIC_CASTER_LAYER])));
+    assert_eq!(caster_layers(&overlay.clone().with(CASTER_LAYER), true, false), overlay);
 }
 
 #[test]
 fn no_caster_lands_on_the_sun_view_layer() {
     let sun_view = RenderLayers::layer(SUN_VIEW_LAYER);
-    for layers in [RenderLayers::layer(0), RenderLayers::layer(OVERLAY_LAYERS[0]), RenderLayers::from_layers(&[0, CASTER_LAYER, MOVER_LAYER])] {
+    for layers in [RenderLayers::layer(0), RenderLayers::layer(FIRST_OVERLAY_LAYER), RenderLayers::from_layers(&[0, CASTER_LAYER, MOVER_LAYER])] {
         for (casts, mover) in [(false, false), (true, false), (true, true)] {
             assert!(!caster_layers(&layers, casts, mover).intersects(&sun_view));
         }
@@ -130,8 +131,8 @@ fn overlays_see_the_sun_only_under_modern() {
     let settings = |on: &'static str| Settings::read(move |query| if query == MODERN_GRAPHICS { on.to_owned() } else { String::new() });
     let mut world = World::new();
     world.spawn(SceneView::default());
-    let own = RenderLayers::layer(OVERLAY_LAYERS[0]);
-    let overlay = world.spawn((OverlayCamera(0), own.clone())).id();
+    let own = RenderLayers::layer(FIRST_OVERLAY_LAYER);
+    let overlay = world.spawn((OverlayCamera::Slot(0), own.clone())).id();
     world.spawn(DirectionalLight::default());
     let layers = |world: &World| world.get::<RenderLayers>(overlay).cloned();
     world.insert_resource(settings("True"));
@@ -147,7 +148,7 @@ fn weapon_and_mirror_cameras_take_the_eyes_ambient_and_hdr() {
     let mut world = World::new();
     let ambient = AmbientLight { color: Color::LinearRgba(LinearRgba::new(0.1, 0.2, 0.3, 4.0)), brightness: 1.0, affects_lightmapped_meshes: false };
     let eye = world.spawn((SceneView::default(), ambient.clone(), Hdr, Msaa::Off)).id();
-    let overlay = world.spawn((OverlayCamera(0), AmbientLight::default(), Msaa::Sample4)).id();
+    let overlay = world.spawn((OverlayCamera::Slot(0), AmbientLight::default(), Msaa::Sample4)).id();
     let mirror = world.spawn((ChildCamera(bevy::asset::Handle::default()), AmbientLight::default(), Msaa::Sample4)).id();
     world.run_system_once(follow_view_light).expect("runs");
     for camera in [overlay, mirror] {
@@ -184,7 +185,7 @@ fn every_solid_world_mesh_casts_and_movers_stand_apart() {
     let prop = world.spawn((Mesh3d::default(), follow)).id();
     let settled = world.spawn((Mesh3d::default(), follow, StillProp(true))).id();
     let backdrop = world.spawn((Mesh3d::default(), NoSunCast)).id();
-    let weapon = world.spawn((Mesh3d::default(), follow, RenderLayers::layer(OVERLAY_LAYERS[0]))).id();
+    let weapon = world.spawn((Mesh3d::default(), follow, RenderLayers::layer(FIRST_OVERLAY_LAYER))).id();
     let hud = world.spawn((Mesh3d::default(), follow, CanvasDrawn(0))).id();
     let system = world.register_system(sun_casters);
     world.run_system(system).unwrap();

@@ -20,7 +20,7 @@ const MODEL_TAKE_IN_BUDGET: std::time::Duration = std::time::Duration::from_mill
 #[expect(clippy::large_enum_variant, reason = "one per mesh in the spawn cache, never moved in bulk")]
 pub(super) enum SpawnModel {
     Static { mesh: Arc<StaticMesh>, sections: Vec<SectionView> },
-    Skeletal { mesh: Arc<SkeletalMesh>, sections: Vec<SectionView>, animated: Option<AnimatedMesh> },
+    Skeletal { mesh: Arc<SkeletalMesh>, sections: Vec<SectionView>, animated: AnimatedMesh },
     Vertex(Arc<VertexModel>),
 }
 
@@ -44,11 +44,8 @@ pub struct SpawnedActors {
 }
 
 impl SpawnedActors {
-    fn retire_models(&mut self, restyled: &FxHashSet<ObjectId>, shown: &mut [CanvasActor]) {
+    fn retire_models(&mut self, restyled: &FxHashSet<ObjectId>) {
         self.spawn_waiting.retain(|waiting| !restyled.contains(&waiting.actor));
-        for call in shown {
-            call.restyled |= restyled.contains(&call.actor);
-        }
     }
 
     pub fn building(&self) -> bool {
@@ -150,7 +147,10 @@ pub(super) fn build_skeletal_model<S: SceneAssets>(
         return vertex_model(game, t, materials, path, skins).map(|model| SpawnModel::Vertex(Arc::new(model)));
     };
     let mesh = Arc::new(mesh);
-    let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION]).map(|(item, _)| item);
+    let animated = vm_animations
+        .animate(animations, game, mesh_id, handles.clone(), &mesh, &[IDLE_ANIMATION])
+        .map(|(item, _)| item)
+        .unwrap_or_else(|| scene::still_mesh(game.data(mesh_id).0, handles, &mesh));
     Some(SpawnModel::Skeletal { mesh, sections, animated })
 }
 
@@ -245,9 +245,15 @@ impl ModelBuild {
     }
 }
 
-fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<StaticMesh>, sections: &[SectionView], a: &MeshActor) -> (Vec<SectionView>, Option<ActorLit>) {
-    let mirrored = crate::actors::mirrored_scale(a.scale);
-    if a.lighting.unlit && !mirrored {
+impl MeshActor {
+    fn follow(&self) -> FollowActor {
+        FollowActor { actor: self.object, scale: self.scale, pre_pivot: self.pre_pivot, skeletal: None }
+    }
+}
+
+pub(super) fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<StaticMesh>, sections: &[SectionView], follow: FollowActor, unlit: bool) -> (Vec<SectionView>, Option<ActorLit>) {
+    let mirrored = crate::actors::mirrored_scale(follow.scale);
+    if unlit && !mirrored {
         return (sections.to_vec(), None);
     }
     let copies = relit_sections(meshes, sections);
@@ -258,7 +264,7 @@ fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<StaticMesh>, sect
             }
         }
     }
-    let lit = (!a.lighting.unlit).then(|| ActorLit::static_mesh(a.object, Arc::clone(mesh), a.scale, a.pre_pivot));
+    let lit = (!unlit).then(|| ActorLit::static_mesh(follow.actor, Arc::clone(mesh), follow.scale, follow.pre_pivot));
     (copies, lit)
 }
 
@@ -267,18 +273,16 @@ fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) 
     let SpawnedActor { actor, draw, lod, .. } = spawned;
     let (sections, follow, lit) = match (model, draw) {
         (SpawnModel::Static { mesh, sections }, SpawnedDraw::Static(a)) => {
-            let (mut sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, &a);
+            let (mut sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, a.follow(), a.lighting.unlit);
             for section in sections.iter_mut().filter(|_| lit.is_some()) {
                 section.no_scene_lights = true;
             }
-            (sections, FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: None }, lit)
+            (sections, a.follow(), lit)
         }
         (SpawnModel::Skeletal { mesh, sections, animated }, SpawnedDraw::Skeletal(a)) => {
-            if let Some(item) = animated {
-                let mut item = item.clone();
-                item.actor = Some(actor);
-                t.animated.0.push(item);
-            }
+            let mut item = animated.clone();
+            item.actor = Some(actor);
+            t.animated.0.push(item);
             let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), a.scale, &a.lighting);
             (sections.clone(), FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)) }, lit)
         }
@@ -339,7 +343,7 @@ impl Session {
                     t.commands.entity(entity).despawn();
                 }
             }
-            t.spawned.retire_models(&restyled, &mut t.hud.canvas_actors);
+            t.spawned.retire_models(&restyled);
             t.animated.0.retain(|item| item.actor.is_none_or(|actor| !restyled.contains(&actor)));
             t.vertex_meshes.0.retain(|item| !restyled.contains(&item.actor));
             t.particles.waiting_sprites.retain(|sprite| !restyled.contains(&sprite.object));
@@ -446,7 +450,6 @@ pub(super) struct SpawnTargets<'a, 'w, 's> {
     pub(super) assets: &'a mut AssetStores<'w>,
     pub(super) spawned: &'a mut SpawnedActors,
     pub(super) particles: &'a mut Particles,
-    pub(super) hud: &'a mut Hud,
     pub(super) animated: &'a mut Animated,
     pub(super) vertex_meshes: &'a mut VertexMeshes,
     pub(super) play: &'a mut Play,
@@ -461,7 +464,6 @@ pub(super) struct SpawnParams<'w, 's> {
     assets: AssetStores<'w>,
     spawned: ResMut<'w, SpawnedActors>,
     particles: ResMut<'w, Particles>,
-    hud: ResMut<'w, Hud>,
     animated: ResMut<'w, Animated>,
     vertex_meshes: ResMut<'w, VertexMeshes>,
     play: ResMut<'w, Play>,
@@ -477,7 +479,6 @@ pub(super) fn present_spawned(mut session: ResMut<Session>, mut t: SpawnParams) 
         assets: &mut t.assets,
         spawned: &mut t.spawned,
         particles: &mut t.particles,
-        hud: &mut t.hud,
         animated: &mut t.animated,
         vertex_meshes: &mut t.vertex_meshes,
         play: &mut t.play,
@@ -663,7 +664,7 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
 }
 
 impl Session {
-    pub(super) fn queue_canvas_model(&mut self, key: ModelKey, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
+    pub(super) fn queue_canvas_model(&mut self, key: ModelKey, t: &mut HudParams) -> std::task::Poll<Option<CanvasActor>> {
         let builds = &mut t.spawned.spawn_builds;
         if let Some(at) = builds.get_index_of(&key) {
             builds.swap_indices(0, at);
@@ -674,23 +675,6 @@ impl Session {
             return std::task::Poll::Ready(None);
         }
         std::task::Poll::Pending
-    }
-
-    pub(super) fn spawn_canvas_static(&mut self, a: &MeshActor, origin: Vec3, call: usize, slot: usize, placed: impl Fn(FollowActor) -> Transform, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
-        let key = static_model_key(&a.static_mesh, &a.skins);
-        let Some(model) = t.spawned.spawn_models.get(&key) else {
-            return self.queue_canvas_model(key, t);
-        };
-        let Some(SpawnModel::Static { mesh, sections }) = model else {
-            bevy::log::warn_once!("HUD actor {:?}: static mesh {} not built", a.object, a.static_mesh);
-            return std::task::Poll::Ready(None);
-        };
-        let (sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, a);
-        bevy::log::debug!("HUD actor {:?}: {}, skins {:?}, {} sections, overlay slot {slot}", a.object, a.static_mesh, a.skins, sections.len());
-        let follow = FollowActor { actor: a.object, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: None };
-        let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
-        spawn_actor_sections(&mut t.commands, parent, sections, placed(follow), (a.object, follow), (&mut t.assets.actor_materials, ActorLook::Spawned), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call)));
-        std::task::Poll::Ready(Some(parent))
     }
 }
 

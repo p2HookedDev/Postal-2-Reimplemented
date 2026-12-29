@@ -38,7 +38,7 @@ use p2_handoff::NEAR_CLIPPING_PLANE;
 use rustc_hash::FxHashMap;
 
 use crate::FrameSteps;
-use crate::hud::overlay_route::{HudSlotPlan, slot_of_layers};
+use crate::hud::overlay_route::{CarriedSlot, HudSlotPlan, slot_of_layers};
 use crate::world::view::HudCamera;
 
 const SLOT_SUBVIEWS: u32 = 64;
@@ -215,6 +215,14 @@ impl<const I: usize> RenderCommand<OverlayItem> for SetSlotViewBindGroup<I> {
 
 type DrawOverlay = (SetItemPipeline, SetSlotViewBindGroup<0>, SetMeshViewBindingArrayBindGroup<1>, SetMeshBindGroup<2>, SetMaterialBindGroup<MATERIAL_BIND_GROUP_INDEX>, DrawMesh);
 
+fn depth_groups(slots: &[CarriedSlot]) -> impl Iterator<Item = (usize, &CarriedSlot)> {
+    let mut group = 0;
+    slots.iter().enumerate().map(move |(index, slot)| {
+        group += usize::from(index > 0 && slot.clear_z);
+        (group, slot)
+    })
+}
+
 fn extract_carried_views(
     mut commands: Commands,
     plan: Extract<Option<Res<HudSlotPlan>>>,
@@ -229,9 +237,7 @@ fn extract_carried_views(
     let mut views = Vec::new();
     if let Some(rect) = camera.physical_viewport_rect().filter(|rect| camera.is_active && !rect.is_empty()) {
         let size = rect.size().as_vec2();
-        let mut group = 0;
-        for (call, slot) in carried.iter().enumerate() {
-            group += usize::from(call > 0 && slot.clear_z);
+        for (group, slot) in depth_groups(carried) {
             let view = ExtractedView {
                 retained_view_entity: RetainedViewEntity::new(main.into(), None, SLOT_SUBVIEWS + slot.slot as u32),
                 clip_from_view: PerspectiveProjection { fov: slot.fov, aspect_ratio: size.x / size.y, near: NEAR_CLIPPING_PLANE, ..Default::default() }.get_clip_from_view(),
@@ -317,12 +323,12 @@ fn queue_overlay(
         else {
             continue;
         };
+        let Some(first) = carried.0.first() else { continue };
         let rangefinder = view.rangefinder3d();
         for (_, &main_entity) in visible.iter_visible() {
             let Some(mesh_instance) = mesh_instances.render_mesh_queue_data(main_entity) else { continue };
-            let Some(call) = mesh_instance.render_layers.as_ref().and_then(slot_of_layers).and_then(|slot| carried.0.iter().position(|view| view.slot == slot)) else {
-                continue;
-            };
+            let Some(slot) = mesh_instance.render_layers.as_ref().and_then(slot_of_layers) else { continue };
+            let Some(call) = slot.checked_sub(first.slot).filter(|&call| call < carried.0.len()) else { continue };
             let (Some(&pipeline), Some(material_instance)) = (view_pipelines.get(&main_entity), material_instances.instances.get(&main_entity)) else { continue };
             let (Some(material), Some(mesh), Some(slabs)) =
                 (materials.get(material_instance.asset_id), meshes.get(mesh_instance.mesh_asset_id()), allocator.mesh_slabs(&mesh_instance.mesh_asset_id()))
@@ -396,11 +402,14 @@ fn draw_carried_slots(
             .filter(|item| item.order.1 == OPAQUE_PASS)
             .filter_map(|item| depth_only.by_color.get(&item.pipeline).map(|&pipeline| item.with_pipeline(pipeline)))
             .collect();
+        let mut depth_attachment = depth.get_attachment(StoreOp::Store);
+        // A later clear still applies when every draw before it was culled.
+        if start < end && group_of(start) != Some(0)
+            && let Some(ops) = depth_attachment.depth_ops.as_mut()
+        {
+            ops.load = LoadOp::Clear(0.0);
+        }
         if !early.is_empty() {
-            let mut depth_attachment = depth.get_attachment(StoreOp::Store);
-            if let Some(ops) = depth_attachment.depth_ops.as_mut() {
-                ops.load = LoadOp::Clear(0.0);
-            }
             let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
                 label: Some(DEPTH_LABEL),
                 color_attachments: &[],
@@ -415,10 +424,7 @@ fn draw_carried_slots(
             }
             draw_depth_only(world, &mut pass, view_entity, &early);
             span.end(&mut pass);
-        }
-        let mut depth_attachment = depth.get_attachment(StoreOp::Store);
-        if let Some(ops) = depth_attachment.depth_ops.as_mut() {
-            ops.load = if early.is_empty() { LoadOp::Clear(0.0) } else { LoadOp::Load };
+            depth_attachment = depth.get_attachment(StoreOp::Store);
         }
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some(LABEL),

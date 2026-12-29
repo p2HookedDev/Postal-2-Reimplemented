@@ -1,10 +1,15 @@
 use crate::map::*;
-use crate::map::spawned::{ModelKey, SpawnModel};
+use crate::map::spawned::{ModelKey, SpawnModel, static_actor_sections, static_model_key};
+use crate::animation::CanvasPose;
+use crate::play::CanvasDraw;
+use bevy::ecs::change_detection::DetectChangesMut;
+use std::task::Poll;
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::prelude::Component;
 use bevy::mesh::Mesh3d;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::pbr::wireframe::Wireframe;
+use p2_bevy_assets::AXIS_SWAP;
 use p2_render::hud::world_lines::{WorldLine, WorldLines};
 use p2_render::world::frame_facts::HudView;
 use p2_render::world::view::{PortalView, PortalViews};
@@ -22,7 +27,24 @@ enum Fill {
     Show,
 }
 
-fn show_wire_copies(calls: &[(ObjectId, usize, usize, &CanvasItem)], t: &mut HudParams) {
+type Draw<'a> = (ObjectId, usize, usize, &'a CanvasItem);
+
+fn canvas_draws<'a>(items: &'a [CanvasItem], plans: &mut Vec<p2_unreal::SlotPlan>) -> Vec<Draw<'a>> {
+    let mut draws = Vec::new();
+    let mut counts = FxHashMap::default();
+    plans.clear();
+    for call in p2_unreal::actor_calls(items) {
+        if let Some(plan) = call.start {
+            plans.push(plan);
+        }
+        let occurrence = counts.entry(call.actor).or_insert(0);
+        draws.push((call.actor, *occurrence, call.slot, call.item));
+        *occurrence += 1;
+    }
+    draws
+}
+
+fn show_wire_copies(calls: &[Draw<'_>], t: &mut HudParams) {
     for (entity, follow, drawn, mesh, skin, layers, copy) in &t.wired {
         let Some(&(_, _, slot, &CanvasItem::Actor { wireframe, .. })) = calls.iter().find(|&&(a, n, ..)| a == follow.actor && n == drawn.0) else { continue };
         let shown = OverlaySlot(Some(slot));
@@ -69,7 +91,6 @@ pub(in crate::map) struct HudParams<'w, 's> {
     pub(in crate::map) assets: AssetStores<'w>,
     pub(in crate::map) spawned: ResMut<'w, SpawnedActors>,
     pub(in crate::map) hud: ResMut<'w, Hud>,
-    animated: ResMut<'w, Animated>,
     play: ResMut<'w, Play>,
     settings: Option<Res<'w, p2_host::settings::Settings>>,
     hud_view: ResMut<'w, HudView>,
@@ -106,6 +127,14 @@ fn seen_from_call(view: Option<Mat4>, placed: Transform) -> Transform {
     view.map_or(placed, |view| Transform::from_matrix(view * placed.to_matrix()))
 }
 
+fn attachment_move(tick: Mat4, drawn: Mat4, view: Option<Mat4>) -> Option<Mat4> {
+    if tick.determinant() == 0.0 || drawn.determinant() == 0.0 {
+        return None;
+    }
+    let drawn = view.map_or(drawn, |view| AXIS_SWAP * view * AXIS_SWAP * drawn);
+    Some(drawn * tick.inverse())
+}
+
 pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t: HudParams) {
     let items = t.play.world().filter(|world| world.has_first_frame()).map(PlayWorld::hud_items).unwrap_or_default();
     let started = std::time::Instant::now();
@@ -138,18 +167,22 @@ pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t:
     t.times.add("canvas actors", started);
 }
 
+impl CanvasActor {
+    fn matches(&self, draw: &CanvasDraw, scale: p2_math::Vector) -> bool {
+        draw.model.as_ref().is_some_and(|model| Arc::ptr_eq(model, &self.model) || model == &self.model)
+            && self.pre_pivot == draw.pre_pivot
+            && (!self.model.static_mesh || self.mirrored == crate::actors::mirrored_scale(scale))
+    }
+}
+
 impl Session {
     pub(in crate::map) fn show_hud_actors(&mut self, items: &[CanvasItem], t: &mut HudParams) {
-        let calls = items.iter().filter(|item| matches!(item, CanvasItem::Actor { .. }));
-        let drawn: Vec<(&CanvasItem, usize)> = calls.zip(p2_unreal::call_slots(items)).filter(|&(_, slot)| slot < OVERLAY_LAYERS.len()).collect();
-        let mut plans = p2_unreal::slot_plans(items);
-        plans.truncate(OVERLAY_LAYERS.len());
-        t.hud_view.overlays = plans;
+        let drawn = canvas_draws(items, &mut t.hud_view.overlays);
         let world = t.play.world().filter(|world| world.hud_view().is_some_and(|view| !view.behind && !view.cutscene));
         let level = t.settings.as_deref().map_or(0, |settings| settings.modern_level(p2_host::settings::ModernLevel::HitReactions));
         let dt = world.map_or(0.0, |world| world.game_seconds(t.play.canvas().frame_seconds));
         t.hud.motion.step(dt, level, world.and_then(PlayWorld::weapon_shot), |weapon| {
-            world.is_some() && drawn.iter().any(|(item, _)| matches!(item, CanvasItem::Actor { actor, .. } if *actor == weapon))
+            world.is_some() && drawn.iter().any(|&(actor, ..)| actor == weapon)
         });
         if let Some((actor, shake)) = world.and_then(PlayWorld::weapon_shot) {
             let pull = t.hud.motion.offset(actor).map_or(0.0, |offset| offset.w_axis.z);
@@ -161,35 +194,35 @@ impl Session {
         self.show_canvas_actors(&drawn, t);
     }
 
-    pub(in crate::map) fn show_canvas_actors(&mut self, drawn: &[(&CanvasItem, usize)], t: &mut HudParams) {
+    fn show_canvas_actors(&mut self, calls: &[Draw<'_>], t: &mut HudParams) {
         let Some(world) = t.play.world() else { return };
         t.hud.canvas_actors.retain(|shown| {
-            let keep = !world.is_gone(shown.actor);
+            let keep = !world.is_gone(shown.actor) || world.canvas_draw((shown.actor, shown.call)).is_some();
             if !keep {
-                t.animated.0.retain(|item| item.actor != Some(shown.actor));
                 t.commands.entity(shown.entity).despawn();
             }
             keep
         });
-        let calls: Vec<(ObjectId, usize, usize, &CanvasItem)> = drawn
-            .iter()
-            .enumerate()
-            .filter_map(|(at, &(item, slot))| match *item {
-                CanvasItem::Actor { actor, .. } => {
-                    let before = drawn[..at].iter().filter(|(other, _)| matches!(other, CanvasItem::Actor { actor: a, .. } if *a == actor)).count();
-                    Some((actor, before, slot, item))
-                }
-                _ => None,
-            })
-            .collect();
         let call_of = |actor: ObjectId, call: usize| calls.iter().find(|&&(a, n, ..)| a == actor && n == call);
-        for &(actor, call, slot, item) in &calls {
+        for &(actor, call, slot, item) in calls {
+            let CanvasItem::Actor { scale, .. } = *item else { continue };
             let existing = t.hud.canvas_actors.iter().position(|shown| shown.actor == actor && shown.call == call);
-            if existing.is_some_and(|at| !t.hud.canvas_actors[at].restyled) {
+            if let Some(at) = existing
+                && let Some(world) = t.play.world()
+                && let Some(draw) = world.canvas_draw((actor, call))
+                && t.hud.canvas_actors[at].matches(draw, scale)
+            {
+                let shown = &mut t.hud.canvas_actors[at];
+                if let Some(pose) = &mut shown.pose {
+                    pose.sample(&world.shown, (actor, call), draw);
+                }
+                if let Some(vertex) = &mut shown.vertex {
+                    vertex.show(&mut t.assets.meshes, Some(draw.pose.as_deref()));
+                }
                 continue;
             }
-            let result = self.spawn_canvas_actor(actor, call, slot, item, t);
-            if let Some(old) = replace_canvas_call(&mut t.hud.canvas_actors, existing, actor, call, slot, result) {
+            let result = self.spawn_canvas_actor((actor, call, slot, item), t);
+            if let Some(old) = replace_canvas_call(&mut t.hud.canvas_actors, existing, result) {
                 t.commands.entity(old).despawn();
             }
         }
@@ -213,23 +246,38 @@ impl Session {
             }
             *slot = now;
         }
-        for (follow, drawn, mut transform) in &mut t.canvas.canvas_models {
+        for (follow, drawn, mut transform, skin, lighting) in &mut t.canvas.canvas_models {
             let Some(&(_, _, _, item @ &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, drawn.0) else { continue };
             let placed = seen_from_call(seen_from_view(t.play.world(), item, &t.hud.motion), FollowActor { scale, ..*follow }.transform(location, rotation));
-            if *transform != placed {
-                *transform = placed;
+            transform.set_if_neq(placed);
+            if let Some((mut lit, mut cache)) = lighting
+                && let p2_render::lighting::actor_light::Shading::Vertices { scale: previous, .. } = &lit.shading
+                && *previous != scale
+            {
+                lit.resize_static_mesh(&mut cache, scale, follow.pre_pivot);
+            }
+            if let Some(skin) = skin
+                && let Some(pose) = t.hud.canvas_actors.iter().find(|shown| shown.actor == follow.actor && shown.call == drawn.0).and_then(|shown| shown.pose.as_deref())
+                && pose.changed()
+            {
+                for (&joint, at) in skin.joints.iter().zip(pose.joints()) {
+                    if let Ok(mut transform) = t.canvas.joints.get_mut(joint) {
+                        transform.set_if_neq(at);
+                    }
+                }
             }
         }
-        show_wire_copies(&calls, t);
+        show_wire_copies(calls, t);
         let Some(world) = t.play.world() else { return };
         let moves: FxHashMap<ObjectId, Mat4> = t.canvas.canvas_models.iter()
-            .filter(|(_, drawn, _)| drawn.0 == 0)
-            .filter_map(|(follow, _, _)| {
+            .filter(|(_, drawn, ..)| drawn.0 == 0)
+            .filter_map(|(follow, ..)| {
                 let Some(&(_, _, _, item @ &CanvasItem::Actor { location, rotation, scale, .. })) = call_of(follow.actor, 0) else { return None };
                 let (stands, turned) = world.tick_place(follow.actor)?;
                 let left = follow.mesh_matrix(stands, turned)?;
                 let drawn = FollowActor { scale, ..*follow }.mesh_matrix(location, rotation)?;
-                Some((follow.actor, seen_from_view(Some(world), item, &t.hud.motion).map_or(drawn, |view| view * drawn) * left.inverse()))
+                let view = seen_from_view(Some(world), item, &t.hud.motion);
+                Some((follow.actor, attachment_move(left, drawn, view)?))
             })
             .collect();
         for (entity, follow, mut transform, mut shown, at) in &mut t.canvas.attached {
@@ -263,56 +311,70 @@ impl Session {
         }
     }
 
-    pub(in crate::map) fn spawn_canvas_actor(&mut self, actor: ObjectId, call: usize, slot: usize, item: &CanvasItem, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
-        let view = seen_from_view(t.play.world(), item, &t.hud.motion);
-        let placed = |follow: FollowActor| match *item {
-            CanvasItem::Actor { location, rotation, scale, .. } => seen_from_call(view, FollowActor { scale, ..follow }.transform(location, rotation)),
-            _ => Transform::default(),
+    fn spawn_canvas_actor(&mut self, (actor, call, slot, item): Draw<'_>, t: &mut HudParams) -> Poll<Option<CanvasActor>> {
+        let CanvasItem::Actor { location, rotation, scale, .. } = *item else { return Poll::Ready(None) };
+        let Some(world) = t.play.world() else { return Poll::Ready(None) };
+        let Some(draw) = world.canvas_draw((actor, call)) else { return Poll::Ready(None) };
+        let Some(model) = draw.model.as_ref() else { return Poll::Ready(None) };
+        let key = if model.static_mesh {
+            static_model_key(&model.path, &model.skins)
+        } else {
+            ModelKey::Skeletal { path: model.path.clone(), skins: model.skins.clone() }
         };
-        if let Some((a, origin)) = t.play.world().and_then(|world| world.canvas_static(actor).map(|a| (a.clone(), world.origin()))) {
-            return self.spawn_canvas_static(&a, origin, call, slot, placed, t);
-        }
-        let Some((path, skins, follow, origin)) =
-            t.play.world().and_then(|world| world.canvas_mesh(actor).map(|mesh| (mesh.path.clone(), mesh.skins.clone(), mesh.follow, world.origin())))
-        else {
-            bevy::log::warn_once!("HUD actor {actor:?}: no mesh read for it");
-            return std::task::Poll::Ready(None);
-        };
-        let key = ModelKey::Skeletal { path: path.clone(), skins };
-        let Some(model) = t.spawned.spawn_models.get(&key) else {
+        let Some(built) = t.spawned.spawn_models.get(&key) else {
             return self.queue_canvas_model(key, t);
         };
-        let Some(SpawnModel::Skeletal { mesh, sections, animated }) = model else {
-            bevy::log::warn_once!("HUD actor {actor:?}: skeletal mesh {path} not built");
-            return std::task::Poll::Ready(None);
-        };
-        let (mesh, mut sections) = (Arc::clone(mesh), sections.clone());
-        bevy::log::info!("HUD actor {actor:?}: {path}, {} sections, overlay slot {slot}", sections.len());
-        let follow = FollowActor { skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)), ..follow };
-        if let Some(mut item) = animated.clone() {
-            item.actor = Some(actor);
-            if let Some(joints) = t.play.world().and_then(|world| crate::animation::first_joints(&mut item, world)) {
+        let mut follow = FollowActor { actor, scale, pre_pivot: draw.pre_pivot, skeletal: None };
+        let lighting = ActorLighting { unlit: model.unlit, glow: 0, max_lights: DEFAULT_MAX_LIGHTS };
+        let mut pose = None;
+        let mut vertex = None;
+        let (sections, lit, look) = match built {
+            Some(SpawnModel::Static { mesh, sections }) => {
+                let (sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, follow, model.unlit);
+                (sections, lit, ActorLook::Spawned)
+            }
+            Some(SpawnModel::Skeletal { mesh, sections, animated }) => {
+                let frame = (mesh.scale, mesh.origin, mesh.rot_origin);
+                follow.skeletal = Some(frame);
+                let mut sections = sections.clone();
+                let mut sample = Box::new(CanvasPose::new(animated));
+                sample.sample(&world.shown, (actor, call), draw);
+                let joints: Arc<[Transform]> = sample.joints().collect();
                 for skin in sections.iter_mut().filter_map(|section| section.skin.as_mut()).filter(|skin| skin.bind.len() == joints.len()) {
                     skin.bind = Arc::clone(&joints);
                 }
+                pose = Some(sample);
+                (sections, ActorLit::mesh_points(actor, &mesh.positions, frame, scale, &lighting), ActorLook::Canvas)
             }
-            t.animated.0.push(item);
-        }
-        let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
-        let lighting = ActorLighting { unlit: false, glow: 0, max_lights: DEFAULT_MAX_LIGHTS };
-        let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), follow.scale, &lighting);
-        spawn_actor_sections(&mut t.commands, parent, sections, placed(follow), (follow.actor, follow), (&mut t.assets.actor_materials, ActorLook::Canvas), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call)));
-        std::task::Poll::Ready(Some(parent))
+            Some(SpawnModel::Vertex(mesh)) => {
+                let (sections, handles) = mesh.instance(|mesh| t.assets.meshes.add(mesh));
+                let mut sample = Box::new(VertexMeshItem::new(actor, Arc::clone(mesh), handles));
+                sample.show(&mut t.assets.meshes, Some(draw.pose.as_deref()));
+                vertex = Some(sample);
+                let frame = mesh.mesh_frame();
+                follow.skeletal = Some(frame);
+                (sections, ActorLit::mesh_points(actor, &mesh.mesh.positions, frame, scale, &lighting), ActorLook::Canvas)
+            }
+            None => {
+                bevy::log::warn_once!("HUD actor {actor:?}: mesh {} not built", model.path);
+                return Poll::Ready(None);
+            }
+        };
+        let placed = seen_from_call(seen_from_view(Some(world), item, &t.hud.motion), follow.transform(location, rotation));
+        let entity = t.commands.spawn((MapScoped, Transform::from_translation(world.origin()), Visibility::default())).id();
+        let light = p2_render::lighting::actor_light::ActorFrame { place: Some(draw.place), base: None };
+        spawn_actor_sections(&mut t.commands, entity, sections, placed, (actor, follow), (&mut t.assets.actor_materials, look), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call), light));
+        Poll::Ready(Some(CanvasActor {
+            actor, call, entity, slot: Some(slot), model: Arc::clone(model), pose, vertex, pre_pivot: follow.pre_pivot, mirrored: crate::actors::mirrored_scale(scale),
+        }))
     }
 }
 
-fn replace_canvas_call(
-    shown: &mut Vec<CanvasActor>, existing: Option<usize>, actor: ObjectId, call: usize, slot: usize, result: std::task::Poll<Option<Entity>>,
-) -> Option<Entity> {
-    let std::task::Poll::Ready(entity) = result else { return None };
+fn replace_canvas_call(shown: &mut Vec<CanvasActor>, existing: Option<usize>, result: Poll<Option<CanvasActor>>) -> Option<Entity> {
+    let Poll::Ready(next) = result else { return None };
     let old = existing.map(|at| shown.swap_remove(at).entity);
-    if let Some(entity) = entity {
-        shown.push(CanvasActor { actor, call, entity, slot: Some(slot), restyled: false });
+    if let Some(next) = next {
+        shown.push(next);
     }
     old
 }

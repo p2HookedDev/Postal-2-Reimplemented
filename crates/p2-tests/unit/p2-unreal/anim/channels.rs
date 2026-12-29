@@ -146,6 +146,27 @@ fn channel_call(vm: &mut Vm<Arc<Loader>>, actor: ObjectId, name: &str, args: imp
 }
 
 #[test]
+fn draw_actor_keeps_the_sequence_and_frame_at_each_call() {
+    let (mut vm, actor, mesh, animation) = channel_fixture("canvas-pose");
+    let canvas = vm.stub("Fixture.Display", "Canvas");
+    let [idle, step] = [IDLE, STEP].map(|name| vm.intern(name));
+    for (name, fraction) in [(idle, 0.125), (idle, 0.625), (step, 0.25)] {
+        channel_call(&mut vm, actor, AT, [Name(name), Float(1.0), Float(0.0), Int(0), Float(fraction)]);
+        vm.call_native("DrawActor", Some(canvas), &mut [Object(Some(actor))]).unwrap();
+    }
+    channel_call(&mut vm, actor, STOP, []);
+    let samples = vm.take_canvas_actors();
+    assert_eq!(samples.len(), 3);
+    for (draw, (name, fraction)) in samples.iter().zip([(idle, 0.125), (idle, 0.625), (step, 0.25)]) {
+        assert_eq!(draw.actor, actor);
+        assert_eq!(draw.model.as_ref().unwrap().mesh, mesh);
+        let channel = draw.pose.as_ref().unwrap().base.as_ref().unwrap();
+        assert_eq!((channel.animation, channel.sequence, channel.frame), (animation, name, fraction));
+    }
+    assert!(vm.take_canvas_actors().is_empty());
+}
+
+#[test]
 fn has_anim_without_a_mesh_warns_and_leaves_the_native_result_unwritten() {
     let (mut vm, actor, mesh, animation) = channel_fixture("channel-no-mesh");
     let idle = vm.intern(IDLE);

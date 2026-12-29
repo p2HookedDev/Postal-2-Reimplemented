@@ -21,7 +21,7 @@ use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use bevy::window::{PrimaryWindow, Window, WindowResolution};
 use p2_host::settings::{GAMMA, MODERN_GRAPHICS, Settings};
-use p2_render::world::view::{OVERLAY_LAYERS, SceneView, SunShadow};
+use p2_render::world::view::{FIRST_OVERLAY_LAYER, SceneView, SunShadow};
 use p2_render::post::gamma::GammaPlugin;
 
 const SIZE: u32 = 64;
@@ -98,7 +98,7 @@ fn shown_after(modern: &'static str, bloom_level: u8, modern_on_at: Option<u32>,
     if sun == Sun::Ahead {
         world.spawn((SunShadow, DirectionalLight { shadow_maps_enabled: false, ..DirectionalLight::default() }, Transform::IDENTITY.looking_to(Vec3::Z, Vec3::Y)));
     }
-    let overlay = RenderLayers::layer(OVERLAY_LAYERS[0]);
+    let overlay = RenderLayers::layer(FIRST_OVERLAY_LAYER);
     let mut canvas = world.spawn((
         Camera3d::default(),
         Camera { order: 1, clear_color: ClearColorConfig::None, ..Camera::default() },

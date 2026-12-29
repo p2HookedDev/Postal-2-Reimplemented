@@ -88,17 +88,17 @@ impl<L: LoaderRef> Vm<L> {
         started
     }
 
-    pub(crate) fn tick_entry(&mut self, real: f32) -> Vec<(String, Error)> {
-        let mut errors = Vec::new();
-        if self.entry.level.is_none() {
-            return errors;
+    pub(crate) fn tick_entry(&mut self, real: f32, errors: &mut Vec<(String, Error)>) {
+        if self.entry.level.is_none() || self.entry.level == self.level {
+            return;
         }
         self.swap_entry();
         let (delta, paused) = self.advance_level_time(real);
         let actors = self.tick_list(paused);
-        self.tick_actor_list(actors, delta, &mut errors);
+        self.tick_actor_list(actors, delta, errors);
         self.swap_entry();
-        errors
+        // The viewport still belongs to the player's world when Entry drives its interactions.
+        self.tick_interactions(delta, errors);
     }
 }
 

@@ -1,4 +1,5 @@
-use super::{CombineOps, CombinedSkin, EDrawType, Kind, LiquidRole, SkinMaterial, TintedSkin, Value, Vm, actor_look, classes, corona_actor, liquid_role, look_key, skin_material, sprite_actor, vertex_draw_gate_open};
+use p2_assets::CombineOps;
+use super::{CombinedSkin, EDrawType, Kind, LiquidRole, SkinMaterial, TintedSkin, Value, Vm, actor_look, classes, corona_actor, liquid_role, look_key, skin_material, sprite_actor, vertex_draw_gate_open};
 use p2_test_package::{PackageBuilder, PropertyType};
 
 #[test]
@@ -21,8 +22,11 @@ fn a_combiner_a_script_made_crosses_by_its_parts_and_a_package_skin_by_its_path(
 
     let ops = CombineOps::of_script(2, 0, false, [false; 2]);
     let parts = CombinedSkin { material1: "Skins.Hands".into(), material2: "Skins.Blood".into(), mask: None, ops };
-    assert_eq!(skin_material(&vm, made), SkinMaterial::Combined(parts));
-    assert_eq!(skin_material(&vm, hands), SkinMaterial::Path("Skins.Hands".into()));
+    let captured = vm.draw_skin(made);
+    vm.store.set(made, classes::Combiner::Material2, Value::Object(Some(hands)));
+    assert_eq!(skin_material(&vm, captured), SkinMaterial::Combined(parts.clone()));
+    assert_ne!(skin_material(&vm, vm.draw_skin(made)), SkinMaterial::Combined(parts));
+    assert_eq!(skin_material(&vm, vm.draw_skin(hands)), SkinMaterial::Path("Skins.Hands".into()));
 }
 
 #[test]
@@ -48,7 +52,10 @@ fn a_color_modifier_a_script_made_crosses_with_its_color_and_material() {
     vm.store.set(made, classes::ColorModifier::AlphaBlend, Value::Bool(true));
 
     let tinted = TintedSkin { material: "Skins.Gary".into(), color: [0; 4], two_sided: false, alpha_blend: true };
-    assert_eq!(skin_material(&vm, made), SkinMaterial::Tinted(tinted));
+    let captured = vm.draw_skin(made);
+    vm.store.set(made, classes::ColorModifier::AlphaBlend, Value::Bool(false));
+    assert_eq!(skin_material(&vm, captured), SkinMaterial::Tinted(tinted.clone()));
+    assert_ne!(skin_material(&vm, vm.draw_skin(made)), SkinMaterial::Tinted(tinted));
 }
 
 #[test]

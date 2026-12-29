@@ -7,6 +7,45 @@ mod callbacks;
 const ACTOR: &str = "Actor";
 
 #[test]
+fn a_redirect_during_a_latent_poll_counts_towards_the_five_state_changes() {
+    use crate::ai_move::LatentMove;
+    let (mut p, controller, history) = transition_package(CONTROLLER);
+    p.property(controller, Actor::LatentFloat.declared().name, PropertyType::Float, 0);
+    let begin = p.name(BEGIN);
+    let chain = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"];
+    let jump = |code: Script, target: i32| code.native(113).token(Token::NameConst).object(target).token(Token::EndFunctionParms);
+    for (index, name) in chain.iter().enumerate() {
+        let state = p.state(controller, name);
+        let mut code = record(Script::new(), history, index as i32 + 1);
+        if let Some(next) = chain.get(index + 1) {
+            code = jump(code, p.name(next) as i32);
+        }
+        p.script(state, code.token(Token::Stop).label_table(&[(begin, 0)]));
+    }
+    let waiting = p.state(controller, OPEN);
+    p.script(waiting, Script::new().token(Token::Stop).label_table(&[(begin, 0)]));
+    let fall = p.function(controller, "LongFall", p2_script::flags::FUNC_EVENT);
+    let first = p.name(chain[0]) as i32;
+    p.script(fall, jump(Script::new(), first).return_void());
+    let mut vm = load(&p, "poll-change-budget");
+    let class = vm.find_class(PACKAGE, CONTROLLER).unwrap();
+    for (start, expected, next) in [(chain[0], 12345, chain[5]), (OPEN, 1234, chain[4])] {
+        let id = vm.new_object(class, None);
+        vm.init_execution(id);
+        let state = vm.intern(start);
+        vm.goto_state(id, state, NameId::NONE).unwrap();
+        if start == OPEN {
+            vm.script.states.set_latent(id, Latent::Move(LatentMove::WaitForLanding));
+        }
+        vm.tick(id, 0.125).unwrap();
+        assert_eq!(vm.store.get(id, TRACE), Some(Int(expected)), "{start}");
+        assert_eq!(vm.state_name(id), vm.intern(next));
+        vm.tick(id, 0.125).unwrap();
+        assert_eq!(vm.store.get(id, TRACE), Some(Int(123456)));
+    }
+}
+
+#[test]
 fn stop_waiting_changes_the_sleep_time_until_poll_unless_the_state_overrides_it() {
     const STOP: &str = "StopWaiting";
     const INTERRUPT: &str = "Interrupt";

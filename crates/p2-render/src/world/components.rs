@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub const SKY_LAYER: usize = 2;
 
-pub const OVERLAY_LAYERS: [usize; 4] = [1, 4, 5, 6];
+pub(crate) const OVERLAY_LIGHT_LAYER: usize = 1;
 
 pub const SUN_VIEW_LAYER: usize = 7;
 
@@ -30,6 +30,9 @@ pub(crate) const CHILD_SCENE_LAYER: usize = 13;
 pub(crate) const MIRRORED_LAYER: usize = 14;
 
 pub(crate) const PORTAL_FILL_LAYER: usize = 15;
+
+// Keep fixed scene and lighting layers below the range owned by Canvas.
+pub const FIRST_OVERLAY_LAYER: usize = PORTAL_FILL_LAYER + 1;
 
 #[derive(Component)]
 pub struct Mirrored;
@@ -93,7 +96,7 @@ pub struct OverlaySlot(pub Option<usize>);
 fn follow_overlay_slot(mut world: DeferredWorld, context: HookContext) {
     let Some(&OverlaySlot(slot)) = world.get::<OverlaySlot>(context.entity) else { return };
     if let Some(mut layers) = world.get_mut::<RenderLayers>(context.entity) {
-        *layers = slot.and_then(|slot| OVERLAY_LAYERS.get(slot)).map_or_else(RenderLayers::default, |&layer| RenderLayers::layer(layer));
+        *layers = slot.map_or_else(RenderLayers::default, |slot| RenderLayers::none().with(FIRST_OVERLAY_LAYER + slot));
     }
 }
 

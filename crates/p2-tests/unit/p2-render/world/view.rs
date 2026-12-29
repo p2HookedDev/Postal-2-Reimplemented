@@ -356,7 +356,7 @@ fn a_shown_scene_is_spawned_and_a_clear_removes_it() {
     assert_eq!(counts(&mut app), (0, 0));
 }
 
-fn view_app() -> App {
+pub(crate) fn view_app() -> App {
     use bevy::app::PluginGroup;
     use bevy::asset::AssetApp;
     let mut app = App::new();
@@ -381,7 +381,7 @@ fn the_main_view_and_an_overlay_camera_take_their_fov_in_the_frame_it_is_written
             _ => 0.0,
         };
         let main = world.query_filtered::<&Projection, With<crate::world::world_pass::WorldCamera>>().iter(world).next().map(fov);
-        let overlay = world.query::<(&Projection, &OverlayCamera)>().iter(world).find(|(_, camera)| camera.0 == 0).map(|(projection, _)| fov(projection));
+        let overlay = world.query::<(&Projection, &OverlayCamera)>().iter(world).find(|(_, camera)| **camera == OverlayCamera::Slot(0)).map(|(projection, _)| fov(projection));
         (main, overlay)
     };
     let vertical = |degrees: f32| Some(crate::world::modern_view::vertical_fov(degrees, 800.0 / 600.0));
@@ -443,12 +443,17 @@ fn spawned_sections_of_one_look_share_a_material_until_the_map_is_left() {
 fn a_draws_layers_follow_its_overlay_slot() {
     let mut world = bevy::ecs::world::World::new();
     let draw = world.spawn(OverlaySlot(Some(2))).id();
-    assert_eq!(world.get::<RenderLayers>(draw), Some(&RenderLayers::layer(OVERLAY_LAYERS[2])));
+    for slot in [2, 4, 47, 48, 80, 175, 3] {
+        world.entity_mut(draw).insert(OverlaySlot(Some(slot)));
+        let layers = world.get::<RenderLayers>(draw).unwrap();
+        assert_eq!(layers.iter().collect::<Vec<_>>(), [FIRST_OVERLAY_LAYER + slot]);
+        assert_eq!(crate::hud::overlay_route::slot_of_layers(layers), Some(slot));
+    }
     world.entity_mut(draw).insert(OverlaySlot(None));
     assert_eq!(world.get::<RenderLayers>(draw), Some(&RenderLayers::default()));
     let attached = world.spawn(RenderLayers::layer(CASTER_LAYER)).id();
     world.entity_mut(attached).insert(OverlaySlot(Some(0)));
-    assert_eq!(world.get::<RenderLayers>(attached), Some(&RenderLayers::layer(OVERLAY_LAYERS[0])));
+    assert_eq!(world.get::<RenderLayers>(attached), Some(&RenderLayers::layer(FIRST_OVERLAY_LAYER)));
 }
 
 #[test]

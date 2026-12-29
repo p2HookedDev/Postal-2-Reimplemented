@@ -25,7 +25,7 @@ use bevy::transform::components::Transform;
 use p2_math::Vector;
 use p2_render_cpu::MeshLight;
 
-use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, OVERLAY_LAYERS, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, StaticActor, SunCasts, SunShadow, UNSEEN_LAYER};
+use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, FollowBone, MIRRORED_LAYER, MOVER_LAYER, RESTING_PROP_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SceneView, StaticActor, SunCasts, SunShadow, UNSEEN_LAYER};
 use p2_host::settings::{MODERN_RELIEF, MODERN_SPECULAR, ModernLevel, Settings};
 use crate::world::level_collision::LevelCollision;
 use crate::world::frame_facts::FrameFacts;
@@ -517,7 +517,8 @@ fn is_see_through(entity: &EntityWorldMut) -> bool {
 
 fn caster_layers(layers: &RenderLayers, casts: bool, mover: bool) -> RenderLayers {
     let world = layers.intersects(&RenderLayers::from_layers(&[0, CASTER_LAYER, UNSEEN_LAYER]))
-        && !layers.intersects(&RenderLayers::from_layers(&OVERLAY_LAYERS).with(MIRRORED_LAYER));
+        && !layers.intersects(&RenderLayers::layer(MIRRORED_LAYER))
+        && crate::hud::overlay_route::slot_of_layers(layers).is_none();
     let casts = casts && world;
     let on_layer = |layers: RenderLayers, layer: usize, wanted: bool| if wanted { layers.with(layer) } else { layers.without(layer) };
     let tagged = on_layer(on_layer(layers.clone(), CASTER_LAYER, casts), MOVER_LAYER, casts && mover);

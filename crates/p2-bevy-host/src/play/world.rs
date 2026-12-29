@@ -85,7 +85,6 @@ pub struct PlayWorld {
     pub(super) changed: FxHashSet<ObjectId>,
     pub(crate) shown: Shown,
     pub(super) attached: FxHashSet<ObjectId>,
-    pub(super) canvas_models: FxHashMap<ObjectId, CanvasModel>,
     pub(super) origin: Vec3,
     pub(super) followed: FxHashSet<ObjectId>,
     pub(super) visible: FxHashSet<ObjectId>,
@@ -161,7 +160,6 @@ impl PlayWorld {
             changed: FxHashSet::default(),
             shown: Shown::default(),
             attached: FxHashSet::default(),
-            canvas_models: FxHashMap::default(),
             origin: -center,
             followed: FxHashSet::default(),
             beam_tags: Arc::new([]),
@@ -258,7 +256,6 @@ impl PlayWorld {
             self.changed.insert(actor);
             self.natives.insert(actor, words);
         }
-        self.canvas_models.extend(frame.hud.canvas_models.drain(..));
         self.spare = Some(old);
         self.frame = frame;
         self.presented = true;
@@ -322,18 +319,8 @@ impl PlayWorld {
         Some(self.shown.ragdoll(actor, self.frame.ragdolls.get(&actor)?))
     }
 
-    pub fn canvas_mesh(&self, actor: ObjectId) -> Option<&CanvasMesh> {
-        match self.canvas_models.get(&actor) {
-            Some(CanvasModel::Skeletal(mesh)) => Some(mesh),
-            _ => None,
-        }
-    }
-
-    pub fn canvas_static(&self, actor: ObjectId) -> Option<&MeshActor> {
-        match self.canvas_models.get(&actor) {
-            Some(CanvasModel::Static(model)) => Some(model),
-            _ => None,
-        }
+    pub(crate) fn canvas_draw(&self, key: DrawKey) -> Option<&CanvasDraw> {
+        self.frame.hud.draws.get(&key)
     }
 
     pub fn fov(&self) -> Option<f32> {

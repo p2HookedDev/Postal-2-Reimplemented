@@ -68,6 +68,104 @@ fn the_hud_carries_only_where_the_overlay_would_draw_the_same_pixels() {
 }
 
 #[test]
+fn a_long_hud_run_switches_to_individual_views_for_an_inset_and_back() {
+    use bevy::camera::RenderTargetInfo;
+    use p2_handoff::SlotPlan;
+
+    let size = UVec2::new(1280, 960);
+    let inset = UVec2::new(60, 10);
+    let draws: Vec<_> = (0..80).map(|i| SlotPlan { fov: 50.0 + (i % 40) as f32, clear_z: i % 3 == 1 }).collect();
+    let mut app = super::super::tests::view_app();
+    let hud = app.world_mut().spawn(hud_camera()).id();
+    app.world_mut().get_mut::<Camera>(hud).unwrap().computed.target_info = Some(RenderTargetInfo { physical_size: size, ..Default::default() });
+    app.world_mut().resource_mut::<HudView>().overlays.clone_from(&draws);
+    app.world_mut().resource_mut::<MainView>().viewport = Some((UVec2::ZERO, size));
+    app.update();
+    let world = app.world_mut();
+    let plan = world.resource::<HudSlotPlan>();
+    let vertical = |fov| crate::world::modern_view::vertical_fov(fov, 4.0 / 3.0);
+    assert_eq!(plan.carried.len(), draws.len());
+    for (slot, (call, draw)) in plan.carried.iter().zip(&draws).enumerate() {
+        assert_eq!(*call, CarriedSlot { slot, fov: vertical(draw.fov), clear_z: draw.clear_z });
+    }
+    let fov = |lens: &Projection| match lens {
+        Projection::Perspective(lens) => lens.fov,
+        _ => panic!("expected a perspective camera"),
+    };
+    assert_eq!(fov(world.get::<Projection>(hud).unwrap()), vertical(89.0));
+    assert_eq!(world.query::<&OverlayCamera>().iter(world).count(), 1);
+    let hud_layers = world.get::<RenderLayers>(hud).unwrap();
+    assert!((0..draws.len()).all(|i| hud_layers.intersects(&RenderLayers::none().with(FIRST_OVERLAY_LAYER + i))));
+    let eye = world.query_filtered::<Entity, With<SceneView>>().single(world).unwrap();
+    let lights = world.get::<RenderLayers>(eye).unwrap().clone().with(SUN_VIEW_LAYER);
+    world.entity_mut(eye).insert((Hdr, Msaa::Sample4, lights, AmbientLight { brightness: 43.0, ..Default::default() }));
+    world.resource_mut::<MainView>().viewport = Some((inset, size));
+    app.update();
+    let world = app.world_mut();
+    assert!(world.resource::<HudSlotPlan>().carried.is_empty());
+    let mut slots = Vec::new();
+    let mut lenses = world.query::<(&OverlayCamera, &Camera, &Projection, &RenderLayers, &Msaa, Has<Hdr>, &AmbientLight, &Camera3d)>();
+    for (role, camera, projection, layers, msaa, hdr, ambient, depth) in lenses.iter(world) {
+        let OverlayCamera::Slot(slot) = *role else { continue };
+        assert!(camera.is_active && hdr);
+        assert_eq!(*msaa, Msaa::Sample4);
+        assert_eq!(ambient.brightness, 43.0);
+        assert_eq!(camera.viewport.as_ref().unwrap().physical_position, inset);
+        assert_eq!(fov(projection), vertical(draws[slot].fov));
+        assert_eq!(matches!(depth.depth_load_op, Camera3dDepthLoadOp::Clear(0.0)), draws[slot].clear_z);
+        assert_eq!(layers, &RenderLayers::from_layers(&[FIRST_OVERLAY_LAYER + slot, OVERLAY_LIGHT_LAYER, SUN_VIEW_LAYER]));
+        slots.push((camera.order, slot));
+    }
+    slots.sort_unstable();
+    assert_eq!(slots.len(), draws.len());
+    assert!(slots.iter().enumerate().all(|(i, &(order, slot))| i == slot && order == 2 * slot as isize + 2 && order < HUD_ORDER - 1));
+    world.resource_mut::<MainView>().viewport = Some((UVec2::ZERO, size));
+    world.resource_mut::<HudView>().overlays.truncate(1);
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(world.resource::<HudSlotPlan>().carried.len(), 1);
+    assert_eq!(world.query_filtered::<&Camera, With<OverlayCamera>>().iter(world).filter(|camera| camera.is_active).count(), 1);
+    assert_eq!(world.get::<RenderLayers>(hud).unwrap(), &RenderLayers::from_layers(&[FIRST_OVERLAY_LAYER, OVERLAY_LIGHT_LAYER]));
+}
+
+#[test]
+fn the_first_hud_draw_keeps_only_compatible_world_depth_and_honours_clear_z() {
+    use bevy::camera::RenderTargetInfo;
+    use crate::world::components::OverlayLook;
+    use p2_handoff::SlotPlan;
+
+    let mut app = App::new();
+    let size = UVec2::new(1024, 768);
+    app.insert_resource(MainView { viewport: Some((UVec2::ZERO, size)), ..Default::default() })
+        .insert_resource(HudView { overlays: vec![SlotPlan { fov: 80.0, clear_z: false }] })
+        .init_resource::<FrameFacts>()
+        .init_resource::<OverlayLook>()
+        .init_resource::<HudSlotPlan>()
+        .add_systems(PostUpdate, (prepare_overlay_cameras, place_overlay_cameras).chain());
+    let scene = app.world_mut().spawn((Camera3d::default(), SceneView::default(), RenderLayers::default(), Msaa::Off, AmbientLight::default())).id();
+    let hud = app.world_mut().spawn(hud_camera()).id();
+    app.world_mut().get_mut::<Camera>(hud).unwrap().computed.target_info = Some(RenderTargetInfo { physical_size: size, ..Default::default() });
+    let clears = |app: &mut App| {
+        app.update();
+        assert_eq!(app.world().resource::<HudSlotPlan>().carried.len(), 1);
+        matches!(app.world().get::<Camera3d>(hud).unwrap().depth_load_op, Camera3dDepthLoadOp::Clear(0.0))
+    };
+    assert!(!clears(&mut app));
+    app.world_mut().resource_mut::<HudView>().overlays[0].clear_z = true;
+    assert!(clears(&mut app));
+    app.world_mut().resource_mut::<HudView>().overlays[0].clear_z = false;
+    app.world_mut().entity_mut(scene).insert(RenderTarget::None { size: size / 2 });
+    assert!(clears(&mut app));
+    app.world_mut().entity_mut(scene).insert((RenderTarget::default(), Msaa::Sample4));
+    assert!(clears(&mut app));
+    app.world_mut().entity_mut(scene).insert(Msaa::Off);
+    app.world_mut().get_mut::<Camera>(scene).unwrap().is_active = false;
+    assert!(clears(&mut app));
+    app.world_mut().get_mut::<Camera>(scene).unwrap().is_active = true;
+    assert!(!clears(&mut app));
+}
+
+#[test]
 fn the_hud_draws_on_the_frame_only_while_it_loads() {
     let mut world = World::new();
     let (clear_color, output_mode) = hud_alone();

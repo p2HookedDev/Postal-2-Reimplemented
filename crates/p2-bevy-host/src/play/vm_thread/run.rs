@@ -114,11 +114,10 @@ impl Simulation {
         let started = Instant::now();
         if job.playing {
             match self.vm.player_view() {
-                Ok(Some(view)) => {
-                    self.view = Some(view);
-                    frame.view = Some(view);
+                Ok(view) => {
+                    self.view = view;
+                    frame.view = view;
                 }
-                Ok(None) => {}
                 Err(error) => bevy::log::warn!("view: {error}"),
             }
         }
@@ -176,8 +175,8 @@ impl Simulation {
         }
     }
 
-    fn read_pose(&mut self, actor: ObjectId, frame: &mut VmFrame) {
-        let pose = self.actor_pose(actor);
+    pub(super) fn read_pose(&mut self, actor: ObjectId, frame: &mut VmFrame) {
+        let pose = self.vm.pose_sample(actor).map(|sample| self.actor_pose(sample));
         frame.poses.insert(actor, pose);
         if let Some(bones) = self.vm.ragdoll_pose(actor) {
             frame.ragdolls.insert(actor, bones);

@@ -296,13 +296,17 @@ impl<L: LoaderRef> Vm<L> {
         if !paused && let Err(e) = self.injuries_tick(delta) {
             errors.push(("injuries".to_owned(), e));
         }
+        self.tick_interactions(delta, &mut errors);
+        self.tick_entry(real, &mut errors);
+        errors
+    }
+
+    pub(crate) fn tick_interactions(&mut self, delta: f32, errors: &mut Vec<(String, Error)>) {
         let phase = self.profile_start();
         if let Err(e) = self.process_interactions("Process_Tick", Value::Float(delta), InteractionOrder::GlobalFirst) {
             errors.push((INTERACTIONS.to_owned(), e));
         }
         self.profile_phase(INTERACTIONS, phase);
-        errors.extend(self.tick_entry(real));
-        errors
     }
 
     pub(crate) fn render_age(&self, actor: ObjectId) -> f64 {

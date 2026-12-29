@@ -31,7 +31,7 @@ use p2_host::settings::{BRIGHTNESS, CONTRAST, GAMMA, Settings};
 use crate::FrameSteps;
 use crate::world::components::CanvasLayer;
 use crate::post::tone::TonePlugin;
-use crate::world::view::HudCamera;
+use crate::world::view::{HUD_ORDER, HudCamera};
 use crate::gpu::screen_pass::{
     PassPipelineId, PassUniformOffset, PassUniforms, ScreenStep, ViewBindGroups, follow_view_pass, screen_pipeline,
 };
@@ -182,7 +182,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut material
     let layers = RenderLayers::layer(GAMMA_LAYER);
     commands.spawn((Mesh2d(meshes.add(Rectangle::new(2.0, 2.0))), MeshMaterial2d(material.clone()), layers.clone(), NoFrustumCulling));
     let camera = commands
-        .spawn((Camera2d, layers, bevy::render::view::Msaa::Off, Camera { is_active: false, order: 9, clear_color: ClearColorConfig::Custom(Color::BLACK), ..Default::default() }))
+        .spawn((Camera2d, layers, bevy::render::view::Msaa::Off, Camera { is_active: false, order: HUD_ORDER - 1, clear_color: ClearColorConfig::Custom(Color::BLACK), ..Default::default() }))
         .id();
     commands.insert_resource(Gamma { image, material, camera, ramp: None });
 }

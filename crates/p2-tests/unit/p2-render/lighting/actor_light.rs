@@ -324,12 +324,13 @@ fn the_weapon_takes_its_glow_as_the_retail_path_does() {
 
 #[test]
 fn the_mark_follows_the_canvas_below_its_slot() {
-    let slot = RenderLayers::layer(OVERLAY_LAYERS[1]);
-    let mut below = [false; OVERLAY_LAYERS.len()];
-    assert_eq!(overlay_mark(Some(&slot), below), OverlayMark::WorldLit);
-    below[1] = true;
+    use crate::world::components::{FIRST_OVERLAY_LAYER, OVERLAY_LIGHT_LAYER};
+    let slot = RenderLayers::none().with(FIRST_OVERLAY_LAYER + 71);
+    let below = &[1, 4, 71];
+    assert_eq!(overlay_mark(Some(&slot), &[]), OverlayMark::WorldLit);
     assert_eq!(overlay_mark(Some(&slot), below), OverlayMark::Flat);
-    assert_eq!(overlay_mark(Some(&RenderLayers::layer(OVERLAY_LAYERS[0])), below), OverlayMark::WorldLit);
+    assert_eq!(overlay_mark(Some(&RenderLayers::layer(FIRST_OVERLAY_LAYER)), below), OverlayMark::WorldLit);
+    assert_eq!(overlay_mark(Some(&RenderLayers::layer(OVERLAY_LIGHT_LAYER)), below), OverlayMark::Scene);
     assert_eq!(overlay_mark(Some(&RenderLayers::layer(0)), below), OverlayMark::Scene);
     assert_eq!(overlay_mark(None, below), OverlayMark::Scene);
 }
@@ -410,6 +411,26 @@ fn rust_structs_match_the_shader_structs() {
     shader_layout!(ActorLightRecord as "ActorLightRecord" in crate::gpu::shaders::LAYER_TYPES_FILE, { lighting, overlay, reach, free, glow });
     shader_layout!(SkinnedLighting as "Lighting" in crate::gpu::shaders::LAYER_TYPES_FILE, { ambient, count, lights });
     shader_layout!(HardwareLightUniform as "HardwareLight" in crate::gpu::shaders::LAYER_TYPES_FILE, { position, direction, kind, color, attenuation });
+}
+
+#[test]
+fn repeated_draws_separate_vertex_light_while_sections_share_it() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = light_world(vec![[0.25; 3]; 3]);
+    let source = Arc::new(StaticMesh { positions: vec![[0.0; 3]; 3], normals: vec![[0.0, 0.0, 1.0]; 3], ..Default::default() });
+    let targets = [(0, 0), (1, 255), (0, 0), (1, 255)].map(|(call, glow)| {
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, source.positions.clone());
+        let target = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let lit = ActorLit::static_mesh(ObjectId::from_index(1), Arc::clone(&source), [1.0; 3].into(), Vector::ZERO);
+        let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: Rotator::ZERO, glow };
+        world.spawn((lit, ActorFrame { place: Some(place), base: None }, Mesh3d(target.clone()), CanvasDrawn(call)));
+        target
+    });
+    world.run_system_once(light_actors).unwrap();
+    let meshes = world.resource::<Assets<Mesh>>();
+    assert_eq!(targets.map(|target| meshes.get(&target).unwrap().contains_attribute(ATTRIBUTE_ZONE_TINT)), [false, true, false, true]);
 }
 
 #[test]

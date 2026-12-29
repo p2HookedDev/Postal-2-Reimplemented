@@ -44,16 +44,23 @@ pub(super) struct ViewKey {
     pub(super) hidden_pawn: Option<ObjectId>,
 }
 
-pub(super) enum CanvasModel {
-    Static(MeshActor),
-    Skeletal(CanvasMesh),
-    Nothing,
+pub(crate) type DrawKey = (ObjectId, usize);
+pub(crate) type CanvasDraws = FxHashMap<DrawKey, CanvasDraw>;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct CanvasMesh {
+    pub(crate) path: String,
+    pub(crate) skins: Vec<Option<p2_render::world::level::SkinMaterial>>,
+    pub(crate) static_mesh: bool,
+    pub(crate) unlit: bool,
 }
 
-pub struct CanvasMesh {
-    pub path: String,
-    pub skins: Vec<Option<p2_render::world::level::SkinMaterial>>,
-    pub follow: FollowActor,
+pub(crate) struct CanvasDraw {
+    pub(crate) place: p2_render::lighting::actor_light::ActorPlace,
+    pub(crate) model: Option<Arc<CanvasMesh>>,
+    pub(crate) pre_pivot: Vector,
+    pub(crate) pose: Option<Box<ActorPose>>,
+    pub(crate) ragdoll: Option<Vec<p2_assets::pose::Frame>>,
 }
 
 pub(crate) struct MovieStatus {
@@ -173,7 +180,8 @@ pub(super) struct HudReads {
     drawn: Vec<ObjectId>,
     kept: Arc<[CanvasItem]>,
     view: Option<p2_unreal::PlayerView>,
-    looks: FxHashMap<ObjectId, u64>,
+    draws: Arc<CanvasDraws>,
+    models: FxHashMap<p2_unreal::CanvasModel, Arc<CanvasMesh>>,
     unmeshed: FxHashSet<ObjectId>,
 }
 

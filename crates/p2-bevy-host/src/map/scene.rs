@@ -14,7 +14,7 @@ mod mesh_sections;
 mod projectors;
 mod pawns;
 mod map_actors;
-use mesh_sections::still_mesh;
+pub(super) use mesh_sections::still_mesh;
 pub use mesh_sections::animate_mesh_with;
 pub(crate) use mesh_sections::VmAnimations;
 pub(super) use mesh_sections::{AnimationPackages, AnimationReads};

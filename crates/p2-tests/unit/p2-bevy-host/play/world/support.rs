@@ -31,6 +31,12 @@ impl PlayWorld {
         world
     }
 
+    pub(crate) fn show_canvas(&mut self, items: Vec<CanvasItem>, draws: CanvasDraws) {
+        self.frame.hud.items = items.into();
+        self.frame.hud.draws = Arc::new(draws);
+        self.presented = true;
+    }
+
     pub(crate) fn present_step(&mut self, step: f32) {
         (self.frame.step, self.frame_time) = (step, step);
     }

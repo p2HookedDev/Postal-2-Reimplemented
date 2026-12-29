@@ -1,9 +1,10 @@
 use super::*;
 use bevy::math::Mat4;
 use bevy::camera::visibility::RenderLayers;
-use crate::world::components::{OVERLAY_LAYERS, SUN_VIEW_LAYER};
-use crate::hud::overlay_route::{CarriedSlot, HUD_SLOT, HudSlotPlan, overlay_routes};
-use bevy::camera::{CameraOutputMode, Hdr, RenderTarget};
+use crate::world::components::{OVERLAY_LIGHT_LAYER, SUN_VIEW_LAYER};
+use crate::hud::overlay_route::{CarriedSlot, HudSlotPlan, first_carried_slot};
+use bevy_egui::{EguiOutput, EguiRenderOutput};
+use bevy::camera::{Camera3dDepthLoadOp, CameraOutputMode, Hdr, RenderTarget};
 use crate::post::resolution::{ScaledScene, WorldResolution};
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::ecs::message::MessageReader;
@@ -54,10 +55,16 @@ impl Plugin for ViewCameraPlugin {
             .add_message::<SkyPlace>()
             .add_systems(Update, place_camera.in_set(SceneViewSystems::Place))
             .add_systems(Update, move_sky.before(place_camera))
-            .add_systems(PostUpdate, show_canvas_layers.after(EguiPostUpdateSet::EndPass))
+            .add_systems(PostUpdate, reset_canvas.before(EguiPostUpdateSet::EndPass).before(SceneViewSystems::Overlays))
             .add_systems(
                 PostUpdate,
-                place_overlay_cameras.in_set(SceneViewSystems::Overlays).after(EguiPostUpdateSet::EndPass).before(CameraUpdateSystems).before(bevy::transform::TransformSystems::Propagate),
+                (prepare_overlay_cameras, (place_overlay_cameras, show_canvas_layers))
+                    .chain()
+                    .in_set(SceneViewSystems::Overlays)
+                    .after(EguiPostUpdateSet::EndPass)
+                    .before(EguiPostUpdateSet::PostProcessOutput)
+                    .before(CameraUpdateSystems)
+                    .before(bevy::transform::TransformSystems::Propagate),
             );
     }
 }
@@ -75,35 +82,108 @@ fn set_hud_output(camera: &mut Mut<Camera>, loads: bool) {
     camera.output_mode = output_mode;
 }
 
+fn reset_canvas(mut view: ResMut<MainView>) {
+    view.canvas_below.clear();
+}
+
+#[derive(SystemParam)]
+struct OverlayPool<'w, 's> {
+    hud: Query<'w, 's, &'static Camera, With<HudCamera>>,
+    actors: Query<'w, 's, (), (With<OverlayCamera>, Without<HudCamera>)>,
+    layers: Query<'w, 's, (), With<CanvasLayer>>,
+    scene: Query<'w, 's, (&'static RenderTarget, &'static Msaa, Has<Hdr>, &'static AmbientLight, &'static RenderLayers, Has<ScaledScene>), With<SceneView>>,
+}
+
+fn prepare_overlay_cameras(
+    mut commands: Commands,
+    view: Res<MainView>,
+    hud: Res<HudView>,
+    facts: Res<FrameFacts>,
+    mut plan: ResMut<HudSlotPlan>,
+    pool: OverlayPool,
+) {
+    let viewport = view.bevy_viewport();
+    let hud_size = pool.hud.single().ok().filter(|camera| camera.is_active).and_then(Camera::physical_target_size);
+    let first = first_carried_slot(hud.overlays.len(), &view.canvas_below, hud_may_carry(viewport.as_ref(), hud_size));
+    let carried = hud.overlays.iter().enumerate().skip(first).map(|(slot, start)| {
+        let degrees = if start.fov > 0.0 { start.fov } else { view.view_fov(&facts) };
+        CarriedSlot { slot, fov: view.vertical_fov(degrees), clear_z: start.clear_z }
+    });
+    plan.set_if_neq(HudSlotPlan { carried: carried.collect() });
+
+    let Ok((target, msaa, hdr, ambient, layers, scaled)) = pool.scene.single() else { return };
+    let spawn = |commands: &mut Commands, order, layers: RenderLayers| {
+        let camera = Camera { order, clear_color: ClearColorConfig::None, ..Default::default() };
+        let target = if scaled { RenderTarget::default() } else { target.clone() };
+        // A 2D segment must leave the preceding actor's depth intact.
+        let depth = Camera3d { depth_load_op: Camera3dDepthLoadOp::Load, ..Default::default() };
+        let mut entity = commands.spawn((depth, plain_output(), camera, target, layers));
+        entity.insert(*msaa);
+        if hdr {
+            entity.insert(Hdr);
+        }
+        entity.id()
+    };
+    for index in pool.layers.iter().len()..view.canvas_below.len() {
+        let entity = spawn(&mut commands, 0, RenderLayers::none());
+        commands.entity(entity).insert((CanvasLayer(index), ClusterConfig::None, EguiOutput::default(), EguiRenderOutput::default()));
+    }
+    if viewport.is_none() {
+        return;
+    }
+    let sun = layers.intersection(&RenderLayers::layer(SUN_VIEW_LAYER));
+    for slot in pool.actors.iter().len()..first {
+        let entity = spawn(&mut commands, 2 * slot as isize + 2, sun.clone());
+        commands.entity(entity).insert((
+            Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: 10_000.0, ..Default::default() }),
+            ClusterConfig::Single,
+            OverlayCamera::Slot(slot),
+            ShadowFilteringMethod::default(),
+            ambient.clone(),
+        ));
+    }
+}
+
 fn place_overlay_cameras(
     view: Res<MainView>,
     hud: Res<HudView>,
     facts: Res<FrameFacts>,
     look: Res<crate::world::components::OverlayLook>,
-    mut plan: ResMut<HudSlotPlan>,
-    cameras: Query<(&Transform, &Camera), (With<SceneView>, Without<OverlayCamera>)>,
-    mut overlays: Query<(&mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &OverlayCamera, Has<HudCamera>), Without<SceneView>>,
+    plan: Res<HudSlotPlan>,
+    cameras: Query<(&Transform, &Camera, &RenderTarget, &Msaa), (With<SceneView>, Without<OverlayCamera>)>,
+    mut overlays: Query<(&mut Camera, &mut Transform, &mut Projection, &mut RenderLayers, &OverlayCamera, &mut Camera3d, &RenderTarget, &Msaa), Without<SceneView>>,
 ) {
     let viewport = view.bevy_viewport();
     let view_fov = view.view_fov(&facts);
-    let view_transform = look.0.or_else(|| cameras.iter().next().map(|(transform, _)| *transform));
-    let world_drawn = cameras.iter().any(|(_, camera)| camera.is_active);
+    let view_transform = look.0.or_else(|| cameras.iter().next().map(|(transform, ..)| *transform));
+    let world_depth = cameras.iter().find(|(_, camera, ..)| camera.is_active).map(|(_, _, target, msaa)| (target.normalize(None), *msaa));
     let fov_of = |slot: usize| hud.overlays.get(slot).map(|start| start.fov).filter(|&fov| fov > 0.0).unwrap_or(view_fov);
-    let shown = hud.overlays.len().min(OVERLAY_LAYERS.len());
-    let hud_size = overlays.iter().find(|&(.., is_hud)| is_hud).and_then(|(camera, ..)| camera.physical_target_size());
-    let routes = overlay_routes(shown, view.canvas_below, hud_may_carry(viewport.as_ref(), hud_size));
-    let carried = hud.overlays.iter().enumerate().take(shown).filter(|&(slot, _)| routes[slot] == HUD_SLOT);
-    plan.set_if_neq(HudSlotPlan { carried: carried.map(|(slot, start)| CarriedSlot { slot, fov: view.vertical_fov(fov_of(slot)), clear_z: start.clear_z }).collect() });
-    for (mut camera, mut transform, mut projection, mut layers, OverlayCamera(slot), is_hud) in &mut overlays {
-        let routed: Vec<usize> = (0..shown).filter(|&other| routes[other] == *slot).collect();
-        view.set_fov(&mut projection, routed.iter().map(|&other| fov_of(other)).reduce(f32::max).unwrap_or(view_fov));
-        if is_hud {
-            set_hud_output(&mut camera, world_drawn);
-        } else {
-            set_camera(&mut camera, viewport.is_some() && !routed.is_empty(), viewport.as_ref());
+    let first = hud.overlays.len() - plan.carried.len();
+    for (mut camera, mut transform, mut projection, mut layers, &role, mut depth, target, msaa) in &mut overlays {
+        let slots = match role {
+            OverlayCamera::Hud => {
+                set_hud_output(&mut camera, world_depth.is_some());
+                first..hud.overlays.len()
+            }
+            OverlayCamera::Slot(slot) => {
+                let active = viewport.is_some() && slot < first;
+                set_camera(&mut camera, active, viewport.as_ref());
+                if !active {
+                    continue;
+                }
+                slot..slot + 1
+            }
+        };
+        // Bevy shares depth between 3D views with the same target and sample count.
+        let clear = hud.overlays.get(slots.start).is_some_and(|start| {
+            start.clear_z || (slots.start == 0 && world_depth != Some((target.normalize(None), *msaa)))
+        });
+        if matches!(depth.depth_load_op, Camera3dDepthLoadOp::Clear(_)) != clear {
+            depth.depth_load_op = if clear { Camera3dDepthLoadOp::Clear(0.0) } else { Camera3dDepthLoadOp::Load };
         }
-        let own = OVERLAY_LAYERS.get(*slot).map_or_else(RenderLayers::none, |&layer| RenderLayers::layer(layer));
-        let mut seen = routed.iter().filter_map(|&other| OVERLAY_LAYERS.get(other)).fold(own, |seen, &layer| seen.with(layer));
+        view.set_fov(&mut projection, slots.clone().map(fov_of).reduce(f32::max).unwrap_or(view_fov));
+        let lights = if slots.is_empty() { RenderLayers::none() } else { RenderLayers::layer(OVERLAY_LIGHT_LAYER) };
+        let mut seen = slots.fold(lights, |seen, slot| seen.with(FIRST_OVERLAY_LAYER + slot));
         if layers.intersects(&RenderLayers::layer(SUN_VIEW_LAYER)) {
             seen = seen.with(SUN_VIEW_LAYER);
         }
@@ -124,12 +204,20 @@ fn move_sky(mut places: MessageReader<SkyPlace>, mut shown: ResMut<ShownScene>) 
     }
 }
 
-fn show_canvas_layers(view: Res<MainView>, mut layers: Query<(&mut Camera, &CanvasLayer)>) {
-    for (mut camera, CanvasLayer(slot)) in &mut layers {
-        let shown = view.canvas_below.get(*slot).copied().unwrap_or(false);
-        if camera.is_active != shown {
-            camera.is_active = shown;
+fn show_canvas_layers(view: Res<MainView>, mut layers: Query<(&mut Camera, &CanvasLayer, &mut EguiOutput, &mut EguiRenderOutput)>) {
+    for (mut camera, &CanvasLayer(index), mut output, mut render) in &mut layers {
+        let slot = view.canvas_below.get(index);
+        set_camera(&mut camera, slot.is_some(), None);
+        let Some(&slot) = slot else { continue };
+        let order = 2 * slot as isize + 1;
+        if camera.order != order {
+            camera.order = order;
         }
+        let ctx = &view.canvas_layers[index];
+        let frame = ctx.end_pass();
+        output.pixels_per_point = frame.pixels_per_point;
+        render.paint_jobs = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+        render.textures_delta = frame.textures_delta;
     }
 }
 

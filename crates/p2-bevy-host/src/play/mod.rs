@@ -35,8 +35,8 @@ use p2_unreal::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::actors::{
-    BoneAttachment, EmitterActor, MeshActor, ProjectorActor, SkeletalActor, actor_look, actor_scale, bone_attachment, emitter_actor,
-    emitter_properties, emitters_disabled, location_rotation, mesh_actor, object_path, projector_actor, skeletal_actor, skin_materials,
+    BoneAttachment, EmitterActor, MeshActor, ProjectorActor, SkeletalActor, actor_look, bone_attachment, emitter_actor,
+    emitter_properties, emitters_disabled, location_rotation, mesh_actor, projector_actor, skeletal_actor,
 };
 use p2_render::lighting::actor_light::{ActorLightCache, ActorLit};
 use p2_render::world::components::FollowBone;
@@ -614,7 +614,7 @@ fn follow_actors(
     mut commands: Commands,
     play: Res<Play>,
     mut times: ResMut<FrameTimes>,
-    mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Has<CanvasDrawn>, Option<&StaticMeshLod>, Has<Mirrored>, Has<StaticActor>), Without<SceneView>>,
+    mut models: Query<(Entity, &mut FollowActor, &mut Transform, &mut Visibility, Option<&StaticMeshLod>, Has<Mirrored>, Has<StaticActor>), (Without<SceneView>, Without<CanvasDrawn>)>,
     mut sections: StaticSections,
     roots: Query<(Entity, &ActorModel)>,
     mut last_view: Local<Option<(bool, Option<p2_math::Vector>)>>,
@@ -634,15 +634,15 @@ fn follow_actors(
             commands.entity(entity).despawn();
         }
     }
-    for (entity, mut follow, mut transform, mut shown, canvas_drawn, lod, was_mirrored, fixed) in &mut models {
+    for (entity, mut follow, mut transform, mut shown, lod, was_mirrored, fixed) in &mut models {
         let resync = flipped || follow.is_added() || world.changed(follow.actor) || world.shown.places.glides(follow.actor);
         if (lod.is_none() || (viewer_still && !world.attached(follow.actor))) && !resync {
             continue;
         }
         let Some(actor) = world.actor(follow.actor) else { continue };
         let distance = || viewer.map(|viewer| (actor.location - viewer).size());
-        let mirrored = !canvas_drawn && actor.seen == Seen::InChildScenes;
-        let hidden = actor.gone || actor.vertex_mesh_gated || (!canvas_drawn && (actor.seen == Seen::Nowhere || !(actors_shown || actor.brush))) || lod.is_some_and(|lod| !lod.drawn_at(distance()));
+        let mirrored = actor.seen == Seen::InChildScenes;
+        let hidden = actor.gone || actor.vertex_mesh_gated || actor.seen == Seen::Nowhere || !(actors_shown || actor.brush) || lod.is_some_and(|lod| !lod.drawn_at(distance()));
         shown.set_if_neq(if hidden { Visibility::Hidden } else { Visibility::Inherited });
         if mirrored != was_mirrored {
             if mirrored {
@@ -664,7 +664,7 @@ fn follow_actors(
                 sections.resize(entity, previous, &follow);
             }
         }
-        if let Some((location, rotation)) = if canvas_drawn { world.tick_place(follow.actor) } else { world.place(follow.actor) } {
+        if let Some((location, rotation)) = world.place(follow.actor) {
             transform.set_if_neq(follow.transform(location, rotation));
         }
     }
@@ -674,12 +674,17 @@ fn follow_actors(
 fn publish_actor_frames(
     play: Res<Play>,
     mut generation: Local<Option<u64>>,
-    mut lit: Query<(bevy::ecs::change_detection::Ref<ActorLit>, &mut p2_render::lighting::actor_light::ActorFrame), Without<PipelineProxy>>,
+    mut lit: Query<(bevy::ecs::change_detection::Ref<ActorLit>, &mut p2_render::lighting::actor_light::ActorFrame, Option<&CanvasDrawn>), Without<PipelineProxy>>,
 ) {
     use p2_render::lighting::actor_light::{ActorFrame, ActorPlace};
     let world = play.world();
     let reset = generation.replace(play.generation()) != Some(play.generation());
-    for (lit, mut frame) in &mut lit {
+    for (lit, mut frame, canvas) in &mut lit {
+        if let Some(draw) = canvas {
+            let place = world.and_then(|world| world.canvas_draw((lit.actor, draw.0))).map(|draw| draw.place);
+            frame.set_if_neq(ActorFrame { place, base: None });
+            continue;
+        }
         if !reset && !lit.is_changed() && !frame.is_added() && frame.base.is_none() && !world.is_some_and(|world| world.changed(lit.actor)) {
             continue;
         }

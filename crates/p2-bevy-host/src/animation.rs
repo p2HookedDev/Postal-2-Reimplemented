@@ -31,7 +31,7 @@ use p2_render::world::world_pass::WorldCamera;
 use p2_render::world::scene::{SkinJoint, ZoneCulled};
 use p2_host::frame_times::FrameTimes;
 use p2_host::settings::{ModernLevel, Settings};
-use crate::play::{ActorPose, ChannelPose, Play, PlayWorld};
+use crate::play::{ActorPose, CanvasDraw, ChannelPose, DrawKey, Play, PlayWorld, Shown};
 use attachments::{follow_bones, place_attached};
 pub(crate) use attachments::{attached_transform, follow_transform};
 pub use attachments::attachment_frame;
@@ -430,8 +430,7 @@ fn pose_mesh(item: &mut AnimatedMesh, work: &PoseWork, shown_times: &[f32], elap
             local.clear();
             local.extend(item.mesh.bones.iter().map(|bone| (bone.orientation, bone.position)));
             let mut pose = std::mem::take(&mut item.spare_pose);
-            let factors = &item.bone_scales;
-            scaled_bone_matrices_into(&item.parents, &local, |bone| factors.get(bone).copied().unwrap_or(1.0), &[], &mut item.frame_scratch, &mut pose);
+            scaled_bone_matrices_into(&item.parents, &local, |_| 1.0, &[], &mut item.frame_scratch, &mut pose);
             item.local_scratch = local;
             Some(pose)
         }
@@ -467,12 +466,42 @@ fn pose_work<'a>(item: &AnimatedMesh, world: &'a PlayWorld, shown_times: &mut Ve
     }
 }
 
-pub(crate) fn first_joints(item: &mut AnimatedMesh, world: &PlayWorld) -> Option<Arc<[Transform]>> {
-    let mut shown_times = Vec::new();
-    let work = pose_work(item, world, &mut shown_times);
-    let bones = pose_mesh(item, &work, &shown_times, 0.0)?;
-    item.last_pose = None;
-    Some(bones.into_iter().map(joint_transform).collect())
+pub(crate) struct CanvasPose {
+    item: AnimatedMesh,
+    pub(crate) bones: Vec<Mat4>,
+    times: Vec<f32>,
+    changed: bool,
+}
+
+impl CanvasPose {
+    pub(crate) fn new(item: &AnimatedMesh) -> Self {
+        Self { item: item.clone(), bones: Vec::new(), times: Vec::new(), changed: false }
+    }
+
+    pub(crate) fn sample(&mut self, shown: &Shown, key: DrawKey, draw: &CanvasDraw) {
+        self.times.clear();
+        let work = if let Some(bones) = draw.ragdoll.as_deref() {
+            PoseWork::Ragdoll(bones.into())
+        } else if let Some(pose) = draw.pose.as_deref() {
+            self.times.extend(pose_channels(pose).enumerate().map(|(index, (channel, ..))| shown.canvas_time(key, index, channel)));
+            PoseWork::Channels(pose, 0)
+        } else {
+            PoseWork::Reference
+        };
+        let next = pose_mesh(&mut self.item, &work, &self.times, 0.0);
+        self.changed = next.is_some();
+        if let Some(next) = next {
+            self.item.spare_pose = std::mem::replace(&mut self.bones, next);
+        }
+    }
+
+    pub(crate) fn joints(&self) -> impl Iterator<Item = Transform> + '_ {
+        self.bones.iter().copied().map(joint_transform)
+    }
+
+    pub(crate) fn changed(&self) -> bool {
+        self.changed
+    }
 }
 
 fn animate(
@@ -563,7 +592,7 @@ fn animate(
 fn pose_joints(
     mut poses: ResMut<Poses>,
     mut times: ResMut<FrameTimes>,
-    new_joints: Query<(Entity, &SkinJoint), Added<SkinJoint>>,
+    new_joints: Query<(Entity, &SkinJoint, Option<&ChildOf>), Added<SkinJoint>>,
     mut transforms: Query<&mut Transform, With<SkinJoint>>,
     (models, on_hud): (Query<(&ActorModel, &Visibility), With<ZoneCulled>>, Query<&FollowActor, With<CanvasDrawn>>),
     mover_casts: Option<Res<MoverCasts>>,
@@ -574,7 +603,11 @@ fn pose_joints(
     let started = std::time::Instant::now();
     let poses = &mut *poses;
     poses.moved.clear();
-    for (entity, joint) in &new_joints {
+    for (entity, joint, parent) in &new_joints {
+        // Canvas poses belong to a draw, so they must never enter the world actor's joint list.
+        if parent.is_some_and(|parent| on_hud.contains(parent.parent())) {
+            continue;
+        }
         poses.joints.entry(joint.actor).or_default().push((joint.bone, entity));
         if let Some(&bone) = poses.bones.get(&joint.actor).and_then(|pose| pose.get(joint.bone))
             && let Ok(mut transform) = transforms.get_mut(entity)
@@ -620,13 +653,13 @@ fn skinned_bounds(
     poses: Res<Poses>,
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     meshes: Res<Assets<Mesh>>,
-    mut sections: Query<(&mut Aabb, &Mesh3d, &SkinnedMesh, &GlobalTransform, &FollowActor)>,
+    mut sections: Query<(&mut Aabb, &Mesh3d, &SkinnedMesh, &GlobalTransform, &FollowActor, Has<CanvasDrawn>)>,
     joints: Query<&GlobalTransform>,
     mut times: ResMut<FrameTimes>,
 ) {
     let started = std::time::Instant::now();
-    for (mut aabb, mesh, skinned, global, follow) in &mut sections {
-        if !(aabb.is_added() || poses.moved.contains(&follow.actor)) {
+    for (mut aabb, mesh, skinned, global, follow, canvas) in &mut sections {
+        if !(canvas || aabb.is_added() || poses.moved.contains(&follow.actor)) {
             continue;
         }
         let (Some(bindposes), Some(mesh)) = (inverse_bindposes.get(&skinned.inverse_bindposes), meshes.get(mesh)) else { continue };

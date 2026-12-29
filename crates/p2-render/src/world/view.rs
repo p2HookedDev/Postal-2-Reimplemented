@@ -1,4 +1,4 @@
-pub use crate::world::components::{CASTER_LAYER, CanvasDrawn, FollowActor, MOVER_LAYER, OVERLAY_LAYERS, OverlaySlot, RESTING_PROP_LAYER, SKY_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SunShadow, UNSEEN_LAYER};
+pub use crate::world::components::{CASTER_LAYER, CanvasDrawn, FIRST_OVERLAY_LAYER, FollowActor, MOVER_LAYER, OverlaySlot, RESTING_PROP_LAYER, SKY_LAYER, STATIC_CASTER_LAYER, SUN_VIEW_LAYER, SunShadow, UNSEEN_LAYER};
 pub use shown::ShownScene;
 use crate::world::frame_facts::{FrameFacts, HudView};
 use crate::world::level_collision::LevelCollision;
@@ -18,7 +18,7 @@ use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::camera::{
     Camera, Camera3d, CameraUpdateSystems, ClearColorConfig, Exposure, PerspectiveProjection, Projection, ShadowLodOrigin, Viewport,
 };
-use bevy_egui::{EguiContext, EguiContextSettings, EguiPostUpdateSet};
+use bevy_egui::{EguiPostUpdateSet, egui};
 use bevy::math::Rect;
 use crate::world::translucent_order::{SortedBspNode, TranslucentDraw};
 use crate::world::world_pass::{WorldPlacement, WorldSeenZones, WorldTargets};
@@ -131,7 +131,7 @@ impl Plugin for MainViewPlugin {
             .init_resource::<crate::hud::canvas::CanvasPainter>()
             .configure_sets(Update, (MainViewSystems::Apply, MainViewSystems::Camera).chain())
             .add_systems(Startup, (setup, steady_decal_order))
-            .add_systems(PostUpdate, rest_idle_clusters.before(SimulationLightSystems::AssignLightsToClusters))
+            .add_systems(PostUpdate, rest_idle_clusters.after(SceneViewSystems::Overlays).before(SimulationLightSystems::AssignLightsToClusters))
             .add_systems(Update, (apply_change, follow_msaa).chain().in_set(MainViewSystems::Apply))
             .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
             .add_systems(PostUpdate, sections::mirrored_winding.after(bevy::transform::TransformSystems::Propagate))
@@ -171,8 +171,8 @@ impl Plugin for MainViewPlugin {
 pub struct MainView {
     pub viewport: Option<(UVec2, UVec2)>,
     pub occlusion_culling: bool,
-    pub(crate) canvas_layers: Vec<Entity>,
-    pub(crate) canvas_below: [bool; OVERLAY_LAYERS.len()],
+    pub(crate) canvas_layers: Vec<egui::Context>,
+    pub(crate) canvas_below: Vec<usize>,
     pub modern: crate::world::modern_view::ModernView,
 }
 
@@ -225,10 +225,6 @@ impl ShownScene {
 }
 
 impl MainView {
-    pub fn hide_canvas_layers(&mut self) {
-        self.canvas_below = [false; OVERLAY_LAYERS.len()];
-    }
-
     fn view_fov(&self, facts: &FrameFacts) -> f32 {
         match self.modern.photo_fov {
             Some(degrees) => f32::from(degrees),
@@ -272,9 +268,14 @@ struct SkyRoot;
 #[derive(Component)]
 pub struct MapModel;
 
-#[derive(Component, Clone, ExtractComponent)]
+#[derive(Component, Clone, Copy, PartialEq, Eq, ExtractComponent)]
 #[extract_app(RenderApp)]
-pub(crate) struct OverlayCamera(pub(crate) usize);
+pub(crate) enum OverlayCamera {
+    Slot(usize),
+    Hud,
+}
+
+pub(crate) const HUD_ORDER: isize = isize::MAX;
 
 #[derive(Component)]
 pub struct HudCamera;
@@ -284,12 +285,12 @@ pub fn hud_camera() -> impl Bundle {
     (
         Camera3d::default(),
         plain_output(),
-        Camera { order: 10, output_mode, clear_color, ..Default::default() },
+        Camera { order: HUD_ORDER, output_mode, clear_color, ..Default::default() },
         Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: 10_000.0, ..Default::default() }),
         Transform::default(),
         RenderLayers::none(),
         ClusterConfig::Single,
-        OverlayCamera(crate::hud::overlay_route::HUD_SLOT),
+        OverlayCamera::Hud,
         HudCamera,
         ShadowFilteringMethod::default(),
         AmbientLight { affects_lightmapped_meshes: false, ..Default::default() },
@@ -311,7 +312,7 @@ fn world_clusters() -> ClusterConfig {
 #[derive(Resource)]
 struct MissingTextureMaterial(Handle<StandardMaterial>);
 
-fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>, formats: Option<Res<CompressedImageFormatSupport>>, mut view: ResMut<MainView>) {
+fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>, formats: Option<Res<CompressedImageFormatSupport>>) {
     if let Some(formats) = formats {
         p2_bevy_assets::set_block_compression(formats.0.contains(CompressedImageFormats::BC));
     }
@@ -332,35 +333,6 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>
         DistanceFog { color: Color::NONE, ..Default::default() },
         AmbientLight { affects_lightmapped_meshes: false, ..Default::default() },
     ));
-    for (slot, layer) in OVERLAY_LAYERS.into_iter().enumerate() {
-        let order = 2 * slot as isize;
-        let canvas = commands
-            .spawn((
-                // A `Camera2d` makes a single-sampled depth texture, which wgpu refuses on a multisampled target.
-                Camera3d::default(),
-                plain_output(),
-                RenderLayers::none(),
-                Camera { is_active: false, order: order + 1, clear_color: ClearColorConfig::None, ..Default::default() },
-                EguiContext::default(),
-                EguiContextSettings { enable_cursor_icon_updates: false, enable_ime: false, ..Default::default() },
-                CanvasLayer(slot),
-                ClusterConfig::None,
-            ))
-            .id();
-        view.canvas_layers.push(canvas);
-        commands.spawn((
-            Camera3d::default(),
-            plain_output(),
-            Camera { is_active: false, order: order + 2, clear_color: ClearColorConfig::None, ..Default::default() },
-            Projection::Perspective(PerspectiveProjection { near: NEAR_CLIPPING_PLANE, far: 10_000.0, ..Default::default() }),
-            Transform::default(),
-            RenderLayers::layer(layer),
-            ClusterConfig::Single,
-            OverlayCamera(slot),
-            ShadowFilteringMethod::default(),
-            AmbientLight { affects_lightmapped_meshes: false, ..Default::default() },
-        ));
-    }
 }
 
 #[derive(SystemParam)]

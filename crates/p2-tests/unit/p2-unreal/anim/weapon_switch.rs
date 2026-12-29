@@ -21,6 +21,9 @@ const LISTENING: &str = "Listening";
 const CHANGED: &str = "ChangedWeapon";
 const OWNER_EVENT: &str = "OwnerEvent";
 const PUT_DOWN: &str = "PutDown";
+const LOCKED: &str = "Locked";
+const REQUEST: &str = "RequestWeapon";
+const SELECTED: &str = "SelectedItem";
 const HISTORY: &str = "History";
 const QUEUED: &str = "Queued";
 const PREVIOUS: &str = "Previous";
@@ -34,7 +37,7 @@ fn branch(code: Script, block: impl Fn(Script, u16) -> Script) -> Script {
     block(code, end as u16)
 }
 
-fn weapon_fixture() -> Vm<Arc<Loader>> {
+fn weapon_fixture(tag: &str) -> Vm<Arc<Loader>> {
     let mut p = PackageBuilder::new(PACKAGE);
     let actor = p.class("Actor", None);
     let owner = p.property(actor, "Owner", Ty::Object, 0);
@@ -72,6 +75,13 @@ fn weapon_fixture() -> Vm<Arc<Loader>> {
         .token(Token::IntConstByte).byte(digit).token(Token::EndFunctionParms);
     let [changed, notify, put_down] = [CHANGED, OWNER_EVENT, PUT_DOWN].map(|name| p.name(name) as i32);
     let [lowered, idle] = [DOWN, IDLE].map(|name| p.name(name) as i32);
+    p.property(pawn, SELECTED, Ty::Object, 0);
+    let request = p.function(pawn, REQUEST, 0);
+    let candidate = p.property(request, "Candidate", Ty::Object, CPF_PARM);
+    let code = Script::new().token(Token::Let).token(Token::InstanceVariable).object(pending).token(Token::LocalVariable).object(candidate);
+    let code = branch(code, |s, next| s.word(next).token(Token::Context).token(Token::InstanceVariable).object(weapon).word(6).byte(4)
+        .token(Token::VirtualFunction).object(put_down).token(Token::EndFunctionParms).return_void());
+    p.script(request, code.token(Token::Let).token(Token::InstanceVariable).object(pending).token(Token::NoObject).return_void());
     let switch = p.function(pawn, CHANGED, 0);
     let old = p.property(switch, "OldWeapon", Ty::Object, 0);
     let code = record(Script::new(), 1).token(Token::Let).token(Token::LocalVariable).object(old)
@@ -122,6 +132,10 @@ fn weapon_fixture() -> Vm<Arc<Loader>> {
     p.state(base, IDLE);
     let down = p.state(base, DOWN);
     let modified = p.class(MOD, Some(base));
+    let locked = p.state(modified, LOCKED);
+    let reject = p.function(locked, PUT_DOWN, 0);
+    p.property(reject, "ReturnValue", Ty::Bool, CPF_PARM | CPF_RETURN_PARM);
+    p.script(reject, Script::new().token(Token::Return).token(Token::False));
     let derived = p.derived_state(modified, DOWN, down);
     let active = p.state(modified, ACTIVE);
     for state in [down, derived] {
@@ -142,10 +156,32 @@ fn weapon_fixture() -> Vm<Arc<Loader>> {
         }
         p.script(put, code.token(Token::Return).token(Token::True));
     }
-    let dir = p.write_to_temp("weapon-switch").unwrap();
+    let dir = p.write_to_temp(tag).unwrap();
     let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
     loader.load_scripts().unwrap();
     Vm::new(Arc::new(loader))
+}
+
+#[test]
+fn rejected_put_down_clears_only_the_queue_and_a_later_request_can_succeed() {
+    let mut vm = weapon_fixture("rejected-put-down");
+    let [owner, weapon, queued, selected] = [PAWN, MOD, WEAPON, INVENTORY].map(|name| {
+        let class = vm.find_class(PACKAGE, name).unwrap();
+        vm.new_object(class, None)
+    });
+    let object = |id| Value::Object(Some(id));
+    assert!(vm.store.set(owner, Pawn::Weapon, object(weapon)));
+    assert!(vm.store.set(owner, SELECTED, object(selected)));
+    for (state, accepted) in [(LOCKED, false), (IDLE, true), (LOCKED, false)] {
+        let state = vm.intern(state);
+        vm.goto_state(weapon, state, NameId::NONE).unwrap();
+        vm.event(owner, REQUEST, [object(queued)]).unwrap();
+        assert_eq!(vm.store.get(owner, Pawn::PendingWeapon), Some(Value::Object(accepted.then_some(queued))));
+        assert_eq!(vm.store.get(owner, Pawn::Weapon), Some(object(weapon)));
+        assert_eq!(vm.store.get(owner, SELECTED), Some(object(selected)));
+        assert_eq!(vm.store.get(owner, HISTORY), Some(Value::Int(0)));
+        assert_eq!(vm.state_name(weapon), state);
+    }
 }
 
 #[test]
@@ -153,7 +189,7 @@ fn weapon_switch_reenters_through_put_down_after_inventory_observes_the_change()
     enum Request { Another, Same, Cleared }
     use Request::{Another, Cleared, Same};
 
-    let mut vm = weapon_fixture();
+    let mut vm = weapon_fixture("weapon-switch");
     let [pawn, item, base, modified] = [PAWN, INVENTORY, WEAPON, MOD].map(|class| vm.find_class(PACKAGE, class).unwrap());
     let [down, active, idle, listening, changed, sequence] = [DOWN, ACTIVE, IDLE, LISTENING, CHANGED, "Lower"].map(|s| vm.intern(s));
     let mesh = vm.stub("Fixture.Hand", p2_assets::SKELETAL_MESH_CLASS);

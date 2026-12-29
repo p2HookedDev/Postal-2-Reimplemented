@@ -11,6 +11,28 @@ const ENABLE: &str = "Unmute";
 const DISABLE: &str = "Mute";
 
 #[test]
+fn indexed_native_is_callable_but_cannot_be_entered_as_an_engine_event() {
+    let (mut p, class, _) = package();
+    p.state(class, OPEN);
+    let open = p.name(OPEN) as i32;
+    let jump = p.function(class, JUMP, 0);
+    p.script(jump, Script::new().native(113).token(Token::NameConst).object(open).token(Token::EndFunctionParms).return_void());
+    let mut vm = load(&p, "indexed-event");
+    let class = vm.find_class(PACKAGE, DOOR).unwrap();
+    let door = vm.new_object(class, None);
+    vm.init_execution(door);
+    let open = vm.intern(OPEN);
+    let goto = "GotoState";
+    let function = vm.find_function(class, goto).unwrap().unwrap();
+    assert_eq!(function.native, 113);
+    vm.event(door, goto, [Name(open)]).unwrap();
+    assert_eq!(vm.state_name(door), NameId::NONE);
+    assert!(vm.event_outs(door, goto, vec![Name(open)]).unwrap().is_none());
+    vm.event(door, JUMP, []).unwrap();
+    assert_eq!(vm.state_name(door), open);
+}
+
+#[test]
 fn failed_goto_reports_the_caller_receiver_and_both_names() {
     let (mut p, class, _) = package();
     p.state(class, OPEN);

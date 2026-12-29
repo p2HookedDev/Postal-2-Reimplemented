@@ -93,6 +93,13 @@ impl<L: LoaderRef> Vm<L> {
         self.host.client.viewport
     }
 
+    pub(crate) fn viewport_actor(&self, fallback: Option<ObjectId>) -> Option<ObjectId> {
+        match self.viewport() {
+            Some(viewport) => self.store.read_or(viewport, classes::Player::Actor, None),
+            None => fallback,
+        }
+    }
+
     pub(crate) fn engine(&mut self) -> Result<ObjectId, Error> {
         if let Some(engine) = self.host.client.engine {
             return Ok(engine);
@@ -168,11 +175,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn interactions_key_event(&mut self, key: &str, action: EInputAction, delta: f32) -> Result<bool, Error> {
         let (Some(master), Some(key)) = (self.host.client.master, self.input_key(key)) else { return Ok(false) };
-        let Some(function) = self.find_object_function(master, "Process_KeyEvent")? else { return Ok(false) };
-        let Some(class) = self.store.object(master).class else { return Ok(false) };
-        for list in self.interaction_lists(master).into_iter().flatten() {
-            let args = vec![list, Value::Byte(key), Value::Byte(action as u8), Value::Float(delta)];
-            if self.call(&function, Some(master), class, args)?.as_ref().is_some_and(crate::interp::truthy) {
+        for source in InteractionOrder::GlobalFirst.lists() {
+            let Some(list) = self.interaction_list(master, source) else { continue };
+            let args = [list, Value::Byte(key), Value::Byte(action as u8), Value::Float(delta)];
+            if self.event_value(master, "Process_KeyEvent", args)?.as_ref().is_some_and(crate::interp::truthy) {
                 return Ok(true);
             }
         }
@@ -181,13 +187,12 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn typed(&mut self, text: &str) -> Result<(), Error> {
         let Some(master) = self.host.client.master else { return Ok(()) };
-        let Some(function) = self.find_object_function(master, "Process_KeyType")? else { return Ok(()) };
-        let Some(class) = self.store.object(master).class else { return Ok(()) };
         for c in text.chars().filter(|c| !c.is_control()) {
             let key = u8::try_from(u32::from(c)).unwrap_or(0);
-            for list in self.interaction_lists(master).into_iter().flatten() {
-                let args = vec![list, Value::Byte(key), Value::Str(c.to_string().into())];
-                if self.call(&function, Some(master), class, args)?.as_ref().is_some_and(crate::interp::truthy) {
+            for source in InteractionOrder::GlobalFirst.lists() {
+                let Some(list) = self.interaction_list(master, source) else { continue };
+                let args = [list, Value::Byte(key), Value::Str(c.to_string().into())];
+                if self.event_value(master, "Process_KeyType", args)?.as_ref().is_some_and(crate::interp::truthy) {
                     break;
                 }
             }
@@ -287,15 +292,17 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn interaction_lists(&self, master: ObjectId) -> [Option<Value>; 2] {
-        let global = self.store.get(master, classes::InteractionMaster::GlobalInteractions);
-        let local = self.host.client.viewport.and_then(|viewport| self.store.get(viewport, classes::Player::LocalInteractions));
-        [global, local]
+    fn interaction_list(&self, master: ObjectId, source: InteractionList) -> Option<Value> {
+        match source {
+            InteractionList::Global => self.store.get(master, classes::InteractionMaster::GlobalInteractions),
+            InteractionList::Local => self.store.get(self.viewport()?, classes::Player::LocalInteractions),
+        }
     }
 
     pub(crate) fn process_message(&mut self, text: &str, life: f32) -> Result<(), Error> {
         let Some(master) = self.host.client.master else { return Ok(()) };
-        for list in self.interaction_lists(master).into_iter().flatten() {
+        for source in InteractionOrder::GlobalFirst.lists() {
+            let Some(list) = self.interaction_list(master, source) else { continue };
             self.event(master, PROCESS_MESSAGE, [Value::Str(text.into()), Value::Float(life), list])?;
         }
         Ok(())
@@ -303,12 +310,8 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn process_interactions(&mut self, event: &str, argument: Value, order: InteractionOrder) -> Result<(), Error> {
         let Some(master) = self.host.client.master else { return Ok(()) };
-        let [global, local] = self.interaction_lists(master);
-        let lists = match order {
-            InteractionOrder::LocalFirst => [local, global],
-            InteractionOrder::GlobalFirst => [global, local],
-        };
-        for list in lists.into_iter().flatten() {
+        for source in order.lists() {
+            let Some(list) = self.interaction_list(master, source) else { continue };
             self.event(master, event, [list, argument.clone()])?;
         }
         Ok(())
@@ -319,6 +322,21 @@ impl<L: LoaderRef> Vm<L> {
 pub enum InteractionOrder {
     GlobalFirst,
     LocalFirst,
+}
+
+enum InteractionList {
+    Global,
+    Local,
+}
+
+impl InteractionOrder {
+    fn lists(self) -> [InteractionList; 2] {
+        use InteractionList::{Global, Local};
+        match self {
+            Self::GlobalFirst => [Global, Local],
+            Self::LocalFirst => [Local, Global],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

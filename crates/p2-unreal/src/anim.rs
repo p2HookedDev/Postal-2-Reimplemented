@@ -17,6 +17,8 @@ mod playback;
 mod notify;
 mod sequences;
 mod root;
+mod pose;
+pub use pose::{PoseChannel, PoseSample};
 #[cfg(test)]
 #[path = "../../p2-tests/unit/p2-unreal/anim/completion.rs"]
 mod completion;

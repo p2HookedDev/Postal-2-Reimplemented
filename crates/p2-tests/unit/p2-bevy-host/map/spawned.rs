@@ -103,7 +103,7 @@ fn mesh_flags_lods_and_sparse_skins_follow_only_the_edited_actor() {
                 assert_eq!(model.key, static_model_key(path, &skins));
                 let SpawnedDraw::Static(a) = &model.draw else { panic!() };
                 assert_eq!(a.scale, [-1.0, 1.0, 1.0].into());
-                let (drawn, _) = static_actor_sections(&mut meshes, &source, &sections, a);
+                let (drawn, _) = static_actor_sections(&mut meshes, &source, &sections, a.follow(), a.lighting.unlit);
                 assert_eq!(drawn.len(), 2);
                 assert!(drawn.iter().all(|section| indices(&meshes, &section.mesh) == [0, 2, 1]));
             }
@@ -142,12 +142,9 @@ fn mesh_flags_multiple_draw_type_changes_only_queue_the_final_model() {
         model.object = id;
         pending.spawn_waiting.extend(SpawnedActor::new(id, Some(model), None));
     }
-    let mut world = bevy::ecs::world::World::new();
-    let mut overlays = [actor, actor, peer].map(|id| CanvasActor { actor: id, call: 0, entity: world.spawn_empty().id(), slot: None, restyled: false });
-    overlays[1].call = 1;
     let restyled = latest_actor_looks(&mut reports);
-    pending.retire_models(&restyled, &mut overlays);
-    assert_eq!(overlays.map(|overlay| overlay.restyled), [true, true, false]);
+    pending.retire_models(&restyled);
+    assert_eq!(restyled, FxHashSet::from_iter([actor]));
     assert_eq!(pending.spawn_waiting.len(), 1);
     assert_eq!(pending.spawn_waiting[0].actor, peer);
     let models: Vec<_> = reports.into_iter().flat_map(|report| SpawnedActor::new(actor, report.mesh, report.skeletal)).collect();
@@ -173,7 +170,7 @@ fn live_mesh_scale_updates_existing_lit_and_unlit_sections_without_touching_shar
         assert!(vm.store.set(actor, Actor::bUnlit, Value::Bool(unlit)));
         assert!(vm.store.set(actor, Actor::DrawScale3D, Value::Vector([1.0; 3].into())));
         let a = mesh_actor(&vm, actor).unwrap();
-        let (drawn, lit) = static_actor_sections(&mut world.resource_mut::<Assets<Mesh>>(), &source, &sections, &a);
+        let (drawn, lit) = static_actor_sections(&mut world.resource_mut::<Assets<Mesh>>(), &source, &sections, a.follow(), a.lighting.unlit);
         assert_eq!(lit.is_none(), unlit);
         let mut section = world.spawn(Mesh3d(drawn[0].mesh.clone()));
         if let Some(lit) = lit {
@@ -235,7 +232,7 @@ fn stationary_mesh_swap_keeps_skin_slots_and_mirrors_only_the_actor_copy() {
         }).collect();
         for unlit in [true, false] {
             a.lighting.unlit = unlit;
-            let (drawn, lit) = static_actor_sections(&mut meshes, &source, &sections, &a);
+            let (drawn, lit) = static_actor_sections(&mut meshes, &source, &sections, a.follow(), a.lighting.unlit);
             assert_eq!(lit.is_none(), unlit);
             assert_eq!(drawn.len(), count);
             for (i, section) in drawn.iter().enumerate() {
@@ -244,7 +241,7 @@ fn stationary_mesh_swap_keeps_skin_slots_and_mirrors_only_the_actor_copy() {
             }
             assert_eq!(indices(&meshes, &original), [0, 1, 2]);
             a.scale.x = 1.0;
-            let (ordinary, _) = static_actor_sections(&mut meshes, &source, &sections, &a);
+            let (ordinary, _) = static_actor_sections(&mut meshes, &source, &sections, a.follow(), a.lighting.unlit);
             assert_eq!(indices(&meshes, &ordinary[0].mesh), [0, 1, 2]);
             a.scale.x = -1.0;
         }

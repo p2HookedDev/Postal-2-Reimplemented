@@ -49,6 +49,27 @@ pub(super) fn refit_swapped(meshes: Res<Assets<Mesh>>, mut swapped: Query<(&Mesh
 }
 
 impl VertexMeshItem {
+    pub(crate) fn show(&mut self, meshes: &mut Assets<Mesh>, pose: Option<Option<&ActorPose>>) {
+        let Some(shape) = wanted_shape(&self.model, pose).filter(|shape| self.shown.as_ref() != Some(shape)) else { return };
+        match &shape {
+            Shape::Tween(sequence, frame) if !self.kept.is_empty() => {
+                let first = frame_points(&self.model.mesh, self.model.frame_mix(sequence, 0.0));
+                let start = self.model.sequence(sequence).map_or(0.0, |s| -1.0 / s.frames as f32);
+                self.tween.step(&mut self.kept, &first, sequence, *frame, start);
+            }
+            Shape::Tween(sequence, _) => self.kept = frame_points(&self.model.mesh, self.model.frame_mix(sequence, 0.0)),
+            Shape::Frame(mix) => self.kept = frame_points(&self.model.mesh, *mix),
+        }
+        self.shown = Some(shape);
+        let normals = point_normals(&self.model.mesh, &self.kept);
+        for (part, handle) in self.model.parts.iter().zip(&self.handles) {
+            if let Some(mut mesh) = meshes.get_mut(handle) {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, part.pick(&self.kept));
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, part.pick(&normals));
+            }
+        }
+    }
+
     pub fn new(actor: ObjectId, model: Arc<VertexModel>, handles: Vec<Handle<Mesh>>) -> Self {
         Self { actor, model, handles, shown: None, kept: Vec::new(), tween: Tween::default() }
     }
@@ -107,24 +128,7 @@ pub(super) fn morph_vertex_meshes(play: Res<Play>, mut items: ResMut<VertexMeshe
         if !world.drawn(item.actor) {
             continue;
         }
-        let Some(shape) = wanted_shape(&item.model, world.pose(item.actor)).filter(|shape| item.shown.as_ref() != Some(shape)) else { continue };
-        match &shape {
-            Shape::Tween(sequence, frame) if !item.kept.is_empty() => {
-                let first = frame_points(&item.model.mesh, item.model.frame_mix(sequence, 0.0));
-                let start = item.model.sequence(sequence).map_or(0.0, |s| -1.0 / s.frames as f32);
-                item.tween.step(&mut item.kept, &first, sequence, *frame, start);
-            }
-            Shape::Tween(sequence, _) => item.kept = frame_points(&item.model.mesh, item.model.frame_mix(sequence, 0.0)),
-            Shape::Frame(mix) => item.kept = frame_points(&item.model.mesh, *mix),
-        }
-        item.shown = Some(shape);
-        let normals = point_normals(&item.model.mesh, &item.kept);
-        for (part, handle) in item.model.parts.iter().zip(&item.handles) {
-            if let Some(mut mesh) = meshes.get_mut(handle) {
-                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, part.pick(&item.kept));
-                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, part.pick(&normals));
-            }
-        }
+        item.show(&mut meshes, world.pose(item.actor));
     }
     times.add("vertex meshes", started);
 }

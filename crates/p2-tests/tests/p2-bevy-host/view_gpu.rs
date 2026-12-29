@@ -770,9 +770,9 @@ mod monday {
             (costs.get("hud_slot_pass").copied().unwrap_or(0.0), costs)
         };
         let world = app.world_mut();
-        let overlay = bevy::camera::visibility::RenderLayers::from_layers(&p2_render::world::components::OVERLAY_LAYERS);
+        let overlay = |layer| layer >= p2_render::world::components::FIRST_OVERLAY_LAYER;
         let mut items = world.query::<(&Mesh3d, &bevy::camera::visibility::RenderLayers, &bevy::camera::visibility::ViewVisibility)>();
-        let items: Vec<_> = items.iter(world).filter(|(_, layers, seen)| layers.intersects(&overlay) && seen.get()).map(|(mesh, ..)| mesh.0.clone()).collect();
+        let items: Vec<_> = items.iter(world).filter(|(_, layers, seen)| seen.get() && layers.iter().any(overlay)).map(|(mesh, ..)| mesh.0.clone()).collect();
         let meshes = world.resource::<Assets<Mesh>>();
         let triangles: usize = items.iter().filter_map(|mesh| meshes.get(mesh)?.indices().map(|indices| indices.len() / 3)).sum();
         let (armed, costs) = hud(&mut app, &[]);

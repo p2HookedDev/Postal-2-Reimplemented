@@ -14,43 +14,42 @@ pub enum CanvasItem {
     Portal { rect: [f32; 4], location: Vector, rotation: Rotator, fov: f32 },
 }
 
-pub fn call_slots(items: &[CanvasItem]) -> Vec<usize> {
-    let mut slots: Vec<usize> = Vec::new();
-    let mut previous = None;
-    for item in items {
-        if let CanvasItem::Actor { clear_z, fov, .. } = *item {
-            let slot = match slots.last() {
-                Some(&last) if previous == Some(fov) && !clear_z => last,
-                Some(&last) => last + 1,
-                None => 0,
-            };
-            slots.push(slot);
-            previous = Some(fov);
-        } else {
-            previous = None;
-        }
-    }
-    slots
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SlotPlan {
     pub fov: f32,
     pub clear_z: bool,
 }
 
-pub fn slot_plans(items: &[CanvasItem]) -> Vec<SlotPlan> {
-    let calls = items.iter().filter_map(|item| match *item {
-        CanvasItem::Actor { clear_z, fov, .. } => Some(SlotPlan { fov, clear_z }),
-        _ => None,
-    });
-    let mut plans = Vec::new();
-    for (plan, slot) in calls.zip(call_slots(items)) {
-        if slot == plans.len() {
-            plans.push(plan);
+pub struct ActorCall<'a> {
+    pub item: &'a CanvasItem,
+    pub actor: ObjectId,
+    pub slot: usize,
+    pub start: Option<SlotPlan>,
+}
+
+pub fn actor_calls(items: &[CanvasItem]) -> impl Iterator<Item = ActorCall<'_>> {
+    let mut count = 0;
+    let mut previous = None;
+    items.iter().filter_map(move |item| {
+        let CanvasItem::Actor { actor, clear_z, fov, .. } = *item else {
+            previous = None;
+            return None;
+        };
+        let start = (clear_z || previous != Some(fov)).then_some(SlotPlan { fov, clear_z });
+        if start.is_some() {
+            count += 1;
         }
-    }
-    plans
+        previous = Some(fov);
+        Some(ActorCall { item, actor, slot: count - 1, start })
+    })
+}
+
+pub fn call_slots(items: &[CanvasItem]) -> Vec<usize> {
+    actor_calls(items).map(|call| call.slot).collect()
+}
+
+pub fn slot_plans(items: &[CanvasItem]) -> Vec<SlotPlan> {
+    actor_calls(items).filter_map(|call| call.start).collect()
 }
 
 #[cfg(test)]

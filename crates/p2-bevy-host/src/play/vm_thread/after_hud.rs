@@ -1,6 +1,10 @@
 use super::*;
 use p2_unreal::classes;
 
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-bevy-host/play/vm_thread/after_hud.rs"]
+mod tests;
+
 impl Simulation {
     pub(in crate::play) fn read_after_hud(&mut self, frame: &mut VmFrame, watched: &[ObjectId], sounding: &[ObjectId], photo: photo::PhotoMode) {
         let mut started = Instant::now();
@@ -38,7 +42,6 @@ impl Simulation {
         }
         self.level_lines.read(&mut self.vm, &self.recent[0], watched, &mut frame.particles);
         part(frame, "after hud: actor forces and level lines");
-        frame.render.fov = self.vm.player_fov();
         frame.render.show_flags = self.vm.viewer_show_flags();
         frame.render.render_mode = self.vm.viewer_render_mode();
         frame.render.screen = self.vm.player().map(|player| self.vm.screen_effects(player));
@@ -64,46 +67,41 @@ impl Simulation {
 
     fn read_hud_actors(&mut self, frame: &mut VmFrame) {
         self.hud.drawn.clear();
-        self.hud.drawn.extend(frame.hud.items.iter().filter_map(|item| if let CanvasItem::Actor { actor, .. } = item { Some(*actor) } else { None }));
+        for item in frame.hud.items.iter() {
+            if let CanvasItem::Actor { actor, .. } = item && !self.hud.drawn.contains(actor) {
+                self.hud.drawn.push(*actor);
+            }
+        }
         self.actors.view_key.hud = std::hash::BuildHasher::hash_one(&rustc_hash::FxBuildHasher, &self.hud.drawn);
-        let drawn = &self.hud.drawn;
-        self.hud.looks.retain(|actor, _| drawn.contains(actor));
         for index in 0..self.hud.drawn.len() {
-            let actor = self.hud.drawn[index];
-            let look = actor_look(&self.vm, actor);
-            if self.hud.looks.insert(actor, look) != Some(look) {
-                let model = self.canvas_model(actor);
-                frame.hud.canvas_models.push((actor, model));
-            }
-            if let std::collections::hash_map::Entry::Vacant(entry) = frame.poses.entry(actor) {
-                entry.insert(self.actor_pose(actor));
-                self.poses.posed.insert(actor);
-            }
+            self.read_pose(self.hud.drawn[index], frame);
         }
     }
 
-    fn canvas_model(&mut self, actor: ObjectId) -> CanvasModel {
-        if let Some(model) = mesh_actor(&self.vm, actor) {
-            return CanvasModel::Static(model);
-        }
-        if let Some(mesh) = self.actor_mesh(actor) {
-            return CanvasModel::Skeletal(mesh);
-        }
-        if self.hud.unmeshed.insert(actor) {
-            let vm = &self.vm;
-            let path = |property: p2_unreal::native::Field<Option<ObjectId>>| match vm.store.get(actor, property) {
-                Some(p2_unreal::Value::Object(Some(object))) => vm.store.object(object).path.clone(),
-                _ => "None".to_owned(),
-            };
-            bevy::log::warn!(
-                "HUD actor {} ({actor:?}) draws neither a static nor a skeletal mesh: DrawType {:?}, Mesh {}, StaticMesh {}",
-                vm.store.object(actor).path,
-                vm.store.get(actor, classes::Actor::DrawType),
-                path(classes::Actor::Mesh),
-                path(classes::Actor::StaticMesh)
-            );
-        }
-        CanvasModel::Nothing
+    pub(super) fn canvas_draws(&mut self, samples: Vec<p2_unreal::CanvasActorSample>) -> CanvasDraws {
+        let mut counts = FxHashMap::default();
+        self.hud.models.retain(|_, model| Arc::strong_count(model) > 1);
+        samples.into_iter().map(|sample| {
+            let actor = sample.actor;
+            let count = counts.entry(actor).or_insert(0);
+            let key = (actor, *count);
+            *count += 1;
+            let model = sample.model.map(|look| {
+                let vm = &self.vm;
+                Arc::clone(self.hud.models.entry(look).or_insert_with_key(|look| Arc::new(CanvasMesh {
+                    path: vm.store.object(look.mesh).path.clone(),
+                    static_mesh: look.static_mesh,
+                    unlit: look.unlit,
+                    skins: look.skins.iter().map(|skin| skin.map(|skin| crate::actors::skin_material(vm, skin))).collect(),
+                })))
+            });
+            if model.is_none() && self.hud.unmeshed.insert(actor) {
+                bevy::log::warn!("HUD actor {} ({actor:?}) had no mesh at draw time", self.vm.store.object(actor).path);
+            }
+            let pose = sample.pose.map(|pose| Box::new(self.actor_pose(*pose)));
+            let place = p2_render::lighting::actor_light::ActorPlace { location: sample.location, rotation: sample.rotation, glow: sample.glow };
+            (key, CanvasDraw { place, model, pre_pivot: sample.pre_pivot, pose, ragdoll: sample.ragdoll })
+        }).collect()
     }
 
     fn read_spawned(&mut self, frame: &mut VmFrame, new: &[ObjectId]) {

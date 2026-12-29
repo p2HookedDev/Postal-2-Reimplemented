@@ -35,7 +35,7 @@ use p2_render::world::components::FollowBone;
 use p2_render::world::components::MapScoped;
 use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, Picture, export_reference};
 use hud::loading::read_progress_bar;
-use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, OVERLAY_LAYERS, spawn_actor_sections};
+use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, spawn_actor_sections};
 use p2_render::world::scene::{MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
 use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, SceneAssets, SectionChunks, MaterialCache, SkinMaterial, VertexModel, projector_image, sections_of_static_mesh, skeletal_sections, vertex_model};
 use p2_host::frame_times::FrameTimes;
@@ -169,7 +169,6 @@ impl<'w, 's> SceneTargets<'w, 's> {
             assets: &mut self.assets,
             spawned: &mut self.spawned,
             particles: &mut self.particles,
-            hud: &mut self.hud,
             animated: &mut self.animated,
             vertex_meshes: &mut self.vertex_meshes,
             play: &mut self.play,
@@ -238,7 +237,19 @@ fn frustum_test(
 
 #[derive(SystemParam)]
 pub(crate) struct CanvasModels<'w, 's> {
-    pub(crate) canvas_models: Query<'w, 's, (&'static FollowActor, &'static CanvasDrawn, &'static mut Transform), Without<SceneView>>,
+    pub(crate) canvas_models: Query<
+        'w,
+        's,
+        (
+            &'static FollowActor,
+            &'static CanvasDrawn,
+            &'static mut Transform,
+            Option<&'static bevy::mesh::skinning::SkinnedMesh>,
+            Option<(&'static mut ActorLit, &'static mut p2_render::lighting::actor_light::ActorLightCache)>,
+        ),
+        Without<SceneView>,
+    >,
+    pub(crate) joints: Query<'w, 's, &'static mut Transform, (With<p2_render::world::scene::SkinJoint>, Without<FollowActor>)>,
     pub(crate) canvas_sections: Query<'w, 's, (Entity, &'static ChildOf), With<CanvasDrawn>>,
     pub(crate) attached: Query<
         'w,
@@ -255,7 +266,11 @@ pub(crate) struct ActorModels<'w, 's> {
 }
 
 struct CanvasActor {
-    restyled: bool,
+    model: Arc<crate::play::CanvasMesh>,
+    pose: Option<Box<crate::animation::CanvasPose>>,
+    vertex: Option<Box<VertexMeshItem>>,
+    pre_pivot: p2_math::Vector,
+    mirrored: bool,
     actor: ObjectId,
     call: usize,
     entity: Entity,
