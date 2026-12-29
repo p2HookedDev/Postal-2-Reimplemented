@@ -131,6 +131,7 @@ pub struct ActorFx {
     following: FxHashMap<ObjectId, ObjectId>,
     movies: FxHashMap<ObjectId, MovieState>,
     movie_textures: FxHashMap<ObjectId, ObjectId>,
+    pub(crate) material_switches: std::collections::BTreeSet<ObjectId>,
     pub plings: Vec<FluidPling>,
     pub fluid_inits: Vec<ObjectId>,
     pub person_hits: Vec<PersonHit>,
@@ -148,6 +149,7 @@ impl ActorFx {
         self.following.retain(|projector, actor| !gone.contains(projector) && !gone.contains(actor));
         self.movies.retain(|id, _| !gone.contains(id));
         self.movie_textures.retain(|texture, movie| !gone.contains(texture) && !gone.contains(movie));
+        self.material_switches.retain(|object| !gone.contains(object));
         self.plings.clear();
         self.fluid_inits.retain(|surface| !gone.contains(surface));
     }
@@ -379,6 +381,10 @@ impl<L: LoaderRef> Vm<L> {
         if let Some(state) = self.actor_fx.movies.get_mut(&movie) {
             (state.width, state.height, state.playing) = (width, height, playing);
         }
+    }
+
+    pub fn material_switches(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.actor_fx.material_switches.iter().copied()
     }
 
     pub fn movie_textures(&self) -> impl Iterator<Item = (ObjectId, ObjectId)> + '_ {

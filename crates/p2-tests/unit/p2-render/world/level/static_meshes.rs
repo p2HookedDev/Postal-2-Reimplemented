@@ -1,0 +1,195 @@
+use bevy::asset::Assets;
+use p2_assets::CombineOps;
+use p2_bevy_assets::library::Library;
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
+
+use super::super::mesh_sections::tests::{combined, mesh_with, plain, stream, uvs};
+use super::super::{CombinedSkin, TintedSkin};
+use super::*;
+use crate::world::shader_layers::StageCoords::{Inherited, Stream};
+
+const TINT: [u8; 4] = [128, 64, 255, 255];
+const FLAT: SkinMaterial = SkinMaterial::Constant { color: TINT, two_sided: false, alpha_blend: false };
+
+struct Statics {
+    game: Game,
+    id: PackageId,
+    mesh: i32,
+    brick: i32,
+    dirt: i32,
+}
+
+impl Statics {
+    fn new(tag: &str) -> Self {
+        let mut package = PackageBuilder::new("Statics");
+        let [mesh, texture] = ["StaticMesh", "Texture"].map(|class| package.class(class, None));
+        package.property(texture, "Format", PropertyType::Byte, 0);
+        let mesh = package.object(mesh, "Crate");
+        let [brick, dirt] = [("Brick", 200), ("Dirt", 100)].map(|(name, byte)| {
+            let picture = package.texture(texture, name, vec![([1, 1], vec![byte; 4])]);
+            package.default_value(picture, "Format", DefaultValue::Byte(5));
+            picture
+        });
+        let system = package.write_to_temp(tag).unwrap();
+        std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+        let mut library = Library::new(None);
+        let (game, id) = library.open(system.parent().unwrap(), "System/Statics.u").unwrap();
+        Self { game: game.clone(), id, mesh, brick, dirt }
+    }
+}
+
+fn path(material: &str) -> SkinMaterial {
+    SkinMaterial::Path(material.into())
+}
+
+fn tint(material: &str, color: [u8; 4]) -> SkinMaterial {
+    SkinMaterial::Tinted(TintedSkin { material: material.into(), color, two_sided: true, alpha_blend: false })
+}
+
+fn blend(material2: &str) -> SkinMaterial {
+    let ops = CombineOps::of_script(2, 0, false, [false; 2]);
+    SkinMaterial::Combined(CombinedSkin { material1: "Statics.Brick".into(), material2: material2.into(), mask: None, ops })
+}
+
+fn placed() -> MeshPlacing<Option<String>> {
+    MeshPlacing { transform: Transform::IDENTITY, instance: None, placement: None, floor: None, follow: None, fixed: None, only_from: None, lod: None, shadow_cast: true }
+}
+
+#[test]
+fn placings_group_by_resolved_reference_and_keep_the_skins_a_script_made() {
+    let Statics { mut game, id, mesh, brick, .. } = Statics::new("render-statics-grouped/System");
+    let made = [FLAT, blend("Statics.Dirt"), tint("Statics.Dirt", TINT)];
+    let skins = [None, Some(path("Statics.Missing")), Some(path("Statics.Brick")), Some(path("Statics.BRICK"))].into_iter().chain(made.clone().map(Some));
+    let mut mesh_paths: BTreeMap<_, _> = skins.map(|skin| (("Statics.Crate".to_owned(), vec![skin]), vec![placed()])).collect();
+    mesh_paths.insert(("Statics.Absent".into(), vec![Some(FLAT)]), vec![placed()]);
+
+    let mut placements = BTreeMap::new();
+    assert_eq!(resolve_mesh_paths(&mut game, id, mesh_paths, &mut placements), 1);
+
+    let packaged = [0, brick].map(|reference| (PlacedSkin::Packaged((id, reference)), 2));
+    let expected: Vec<_> = packaged.into_iter().chain(made.map(|skin| (PlacedSkin::Made(skin), 1))).map(|(skin, count)| (((id, mesh), vec![skin]), count)).collect();
+    let grouped: Vec<_> = placements.into_iter().map(|(key, actors)| (key, actors.len())).collect();
+    assert_eq!(grouped, expected);
+}
+
+#[test]
+fn a_placed_section_draws_its_made_skin_and_its_own_material_when_that_does_not_resolve() {
+    let Statics { mut game, id, mesh, brick, dirt } = Statics::new("render-statics-drawn/System");
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let [own, other] = [brick, dirt].map(|material| cache.images(&mut game, &mut assets, id, material).unwrap().image);
+    let [white, blended] = [FLAT, blend("Statics.Dirt")].map(|skin| cache.skin_images(&mut game, &mut assets, &skin).unwrap().image);
+    for (i, image) in [&own, &other, &white, &blended].iter().enumerate() {
+        assert!([&own, &other, &white, &blended][..i].iter().all(|earlier| earlier != image));
+    }
+    let made = |skin| Some(PlacedSkin::Made(skin));
+    for (skin, image, color) in [
+        (None, &own, None),
+        (Some(PlacedSkin::Packaged((id, 0))), &own, None),
+        (Some(PlacedSkin::Packaged((id, dirt))), &other, None),
+        (Some(PlacedSkin::Packaged((id, mesh))), &own, None),
+        (made(tint("Statics.Dirt", TINT)), &other, Some(TINT)),
+        (made(FLAT), &white, Some(TINT)),
+        (made(blend("Statics.Dirt")), &blended, None),
+        (made(tint("Statics.Missing", TINT)), &own, None),
+        (made(blend("Statics.Missing")), &own, None),
+    ] {
+        let found = section_images(&mut game, &mut assets, &cache, skin.as_ref(), (id, Some(brick))).unwrap();
+        assert_eq!((&found.image, found.state.color), (image, color), "{skin:?}");
+    }
+    let undrawn = PlacedSkin::Packaged((id, mesh));
+    assert!(section_images(&mut game, &mut assets, &cache, Some(&undrawn), (id, None)).is_none());
+}
+
+#[test]
+fn placings_merge_by_tint_over_one_picture() {
+    let Statics { mut game, id, brick, .. } = Statics::new("render-statics-merged/System");
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let cache = MaterialCache::default();
+    let mut parts = StaticParts::default();
+    for color in [TINT, [255, 0, 0, 255], TINT] {
+        let skin = PlacedSkin::Made(tint("Statics.Dirt", color));
+        let found = section_images(&mut game, &mut assets, &cache, Some(&skin), (id, Some(brick))).unwrap();
+        place(&mut parts, 1, &found, &Transform::IDENTITY, None);
+    }
+    let mut corners: Vec<_> = merged(parts).iter().map(|(_, _, mesh)| mesh.count_vertices()).collect();
+    corners.sort_unstable();
+    assert_eq!(corners, [3, 6]);
+}
+
+fn place(parts: &mut StaticParts, streams: usize, found: &MaterialImages, transform: &Transform, colors: Option<&[[f32; 4]]>) {
+    let mesh = mesh_with(streams);
+    let mut section = static_mesh_to_meshes(&mesh).remove(0);
+    let view = static_section(&mut section, &mesh, Some(found.clone()));
+    parts.batch((&section, &view, &view.material_key()), transform, colors, None);
+}
+
+fn merged(parts: StaticParts) -> Vec<([bool; 2], bool, Mesh)> {
+    let mut batches: Vec<_> = parts.batches.into_iter().map(|(key, (_, batch, _))| (key.uv_sets, key.has_colors, batch.into_mesh())).collect();
+    batches.sort_by_key(|&(uv_sets, colored, _)| (uv_sets, colored));
+    batches
+}
+
+fn corners(index: usize, placings: usize) -> Vec<[f32; 2]> {
+    let uvs = stream(index);
+    [uvs[3], uvs[1], uvs[0]].repeat(placings)
+}
+
+#[test]
+fn placings_of_a_two_stream_combiner_merge_with_both_sets_in_step() {
+    let found = combined(Some(1), None, &[Stream(1), Inherited]);
+    let mut parts = StaticParts::default();
+    for transform in [Transform::from_xyz(5.0, 0.0, 0.0), Transform::from_scale(Vec3::new(-1.0, 1.0, 1.0))] {
+        place(&mut parts, 2, &found, &transform, Some(&[[0.5; 4]; 4]));
+    }
+    let batches = merged(parts);
+    let [(_, _, mesh)] = batches.as_slice() else { panic!("one batch") };
+    assert_eq!(mesh.count_vertices(), 6);
+    assert_eq!(uvs(mesh, Mesh::ATTRIBUTE_UV_0), Some(corners(1, 2)));
+    assert_eq!(uvs(mesh, Mesh::ATTRIBUTE_UV_1), Some(corners(0, 2)));
+    assert_eq!(mesh.indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2, 3, 5, 4]);
+}
+
+#[test]
+fn one_look_over_other_streams_merges_with_each_placings_own_coordinates() {
+    let mut parts = StaticParts::default();
+    for (first, second) in [(1, 2), (5, 7)] {
+        place(&mut parts, 8, &combined(Some(first), None, &[Stream(first), Stream(second)]), &Transform::IDENTITY, None);
+    }
+    let batches = merged(parts);
+    let [(_, _, mesh)] = batches.as_slice() else { panic!("one batch") };
+    assert_eq!(uvs(mesh, Mesh::ATTRIBUTE_UV_0), Some([corners(1, 1), corners(5, 1)].concat()));
+    assert_eq!(uvs(mesh, Mesh::ATTRIBUTE_UV_1), Some([corners(2, 1), corners(7, 1)].concat()));
+}
+
+#[test]
+fn one_material_over_meshes_with_other_attributes_stays_in_separate_batches() {
+    let found = combined(Some(1), None, &[Stream(1), Inherited]);
+    let mut parts = StaticParts::default();
+    for streams in [2, 1, 0, 1, 2] {
+        place(&mut parts, streams, &found, &Transform::IDENTITY, None);
+    }
+    place(&mut parts, 2, &found, &Transform::IDENTITY, Some(&[[0.5; 4]; 4]));
+    let batches = merged(parts);
+    let expected = [([None, None], false, 1), ([Some(0), None], false, 2), ([Some(1), Some(0)], false, 2), ([Some(1), Some(0)], true, 1)];
+    assert_eq!(batches.len(), expected.len());
+    for ((uv_sets, colored, mesh), (streams, expect_colored, placings)) in batches.iter().zip(expected) {
+        assert_eq!((*uv_sets, *colored), (streams.map(|stream| stream.is_some()), expect_colored));
+        assert_eq!(mesh.count_vertices(), 3 * placings);
+        let held = [Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_UV_1].map(|set| uvs(mesh, set));
+        assert_eq!(held, streams.map(|stream| stream.map(|index| corners(index, placings))));
+        assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).map(|colors| colors.len()), expect_colored.then_some(3 * placings));
+    }
+}
+
+#[test]
+fn a_plain_material_batches_its_stream_without_a_second_set() {
+    for (base, first) in [(None, 0), (Some(1), 1)] {
+        let mut parts = StaticParts::default();
+        place(&mut parts, 2, &plain(base), &Transform::IDENTITY, None);
+        let batches = merged(parts);
+        let [(uv_sets, _, mesh)] = batches.as_slice() else { panic!("one batch") };
+        assert_eq!(*uv_sets, [true, false]);
+        assert_eq!(uvs(mesh, Mesh::ATTRIBUTE_UV_0), Some(corners(first, 1)));
+    }
+}

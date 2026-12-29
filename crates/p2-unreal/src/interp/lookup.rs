@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use p2_assets::MaterialClass;
 use p2_package::PackageId;
 use p2_script::{Expr, ScriptObject, Source, class_name, decode_script_linked, read_export};
 use rustc_hash::FxHashMap;
@@ -160,6 +161,9 @@ impl<L: LoaderRef> Vm<L> {
             }
             if let Some(class) = loaded {
                 return self.class_is_a(class, class_name);
+            }
+            if let Some(material) = MaterialClass::from_name(current) {
+                return class_name.eq_ignore_ascii_case("Object") || MaterialClass::from_name(class_name).is_some_and(|base| material.is_a(base));
             }
             match INTRINSIC_SUPER.iter().find(|(class, _)| class.eq_ignore_ascii_case(current)) {
                 Some(&(_, parent)) => {

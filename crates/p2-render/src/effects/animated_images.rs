@@ -33,6 +33,14 @@ impl AnimatedImages {
         self.animations.push((image, animation));
     }
 
+    pub(crate) fn replace(&mut self, image: AssetId<Image>, animation: Option<ImageAnimation>) {
+        self.animations.retain(|(id, _)| *id != image);
+        self.stepped.retain(|&id| id != image);
+        if let Some(animation) = animation {
+            self.add(image, animation);
+        }
+    }
+
     pub fn add_picture(&mut self, images: &mut Assets<Image>, picture: Picture) -> Handle<Image> {
         let (image, animation) = picture.into_parts();
         let handle = images.add(image);
@@ -62,7 +70,9 @@ pub(crate) fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_fac
 
 fn write_stepped_images(animated: Extract<Res<AnimatedImages>>, images: Extract<Res<Assets<Image>>>, prepared: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>) {
     for id in &animated.stepped {
-        if let (Some(image), Some(gpu)) = (images.get(*id), prepared.get(*id)) {
+        if let (Some(image), Some(gpu)) = (images.get(*id), prepared.get(*id))
+            && gpu.texture_descriptor == image.texture_descriptor
+        {
             write_mips(&queue, &gpu.texture, image);
         }
     }

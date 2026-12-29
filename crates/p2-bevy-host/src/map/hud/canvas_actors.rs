@@ -1,5 +1,5 @@
 use crate::map::*;
-use crate::map::spawned::{ModelKey, SpawnModel, static_actor_sections, static_model_key};
+use crate::map::spawned::{ModelKey, SpawnModel, static_actor_sections};
 use crate::animation::CanvasPose;
 use crate::play::{BoneFrame, CanvasDraw, CanvasEffect, DrawKey};
 use bevy::ecs::change_detection::{DetectChanges, DetectChangesMut};
@@ -256,11 +256,26 @@ pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t:
 }
 
 impl CanvasActor {
-    fn matches(&self, draw: &CanvasDraw, scale: Vector) -> bool {
-        self.root == draw.root
-            && draw.model.as_ref().is_some_and(|model| Arc::ptr_eq(model, &self.model) || model == &self.model)
-            && self.pre_pivot == draw.pre_pivot
-            && (!self.model.static_mesh || self.mirrored == crate::actors::mirrored_scale(scale))
+    fn reuse(&mut self, draw: &CanvasDraw, scale: Vector, materials: &mut ActorMaterials) -> bool {
+        let Some(model) = &draw.model else { return false };
+        if self.root != draw.root || self.pre_pivot != draw.pre_pivot || (self.model.static_mesh && self.mirrored != crate::actors::mirrored_scale(scale)) {
+            return false;
+        }
+        if Arc::ptr_eq(model, &self.model) || model == &self.model {
+            return true;
+        }
+        if model.static_mesh != self.model.static_mesh || model.path != self.model.path || model.unlit != self.model.unlit {
+            return false;
+        }
+        let (mut current, mut next) = (self.model.skins.clone(), model.skins.clone());
+        spawned::take_skin_colors(&mut current);
+        let colors = spawned::take_skin_colors(&mut next);
+        if current != next {
+            return false;
+        }
+        materials.set_skin_colors(self.actor, Some(self.call), colors);
+        self.model = Arc::clone(model);
+        true
     }
 }
 
@@ -288,6 +303,7 @@ impl Session {
         t.hud.canvas_actors.retain(|shown| {
             let keep = !world.is_gone(shown.actor) || world.canvas_draw((shown.actor, shown.call)).is_some();
             if !keep {
+                t.assets.actor_materials.set_skin_colors(shown.actor, Some(shown.call), Vec::new());
                 t.commands.entity(shown.entity).despawn();
             }
             keep
@@ -365,7 +381,7 @@ impl Session {
         if let Some(at) = existing
             && let Some(world) = t.play.world()
             && let Some(draw) = world.canvas_draw(call.key)
-            && t.hud.canvas_actors[at].matches(draw, call.scale)
+            && t.hud.canvas_actors[at].reuse(draw, call.scale, &mut t.assets.actor_materials)
         {
             let shown = &mut t.hud.canvas_actors[at];
             if let Some(pose) = &mut shown.pose {
@@ -389,10 +405,12 @@ impl Session {
         let Some(world) = t.play.world() else { return Poll::Ready(None) };
         let Some(draw) = world.canvas_draw((actor, call)) else { return Poll::Ready(None) };
         let Some(model) = draw.model.as_ref() else { return Poll::Ready(None) };
+        let mut skins = model.skins.clone();
+        let colors = spawned::take_skin_colors(&mut skins);
         let key = if model.static_mesh {
-            static_model_key(&model.path, &model.skins)
+            ModelKey::Static { path: model.path.clone(), skins }
         } else {
-            ModelKey::Skeletal { path: model.path.clone(), skins: model.skins.clone() }
+            ModelKey::Skeletal { path: model.path.clone(), skins }
         };
         let Some(built) = t.spawned.spawn_models.get(&key) else {
             return self.queue_canvas_model(key, t);
@@ -401,7 +419,7 @@ impl Session {
         let lighting = ActorLighting { unlit: model.unlit, glow: 0, max_lights: DEFAULT_MAX_LIGHTS };
         let mut pose = None;
         let mut vertex = None;
-        let (sections, lit, look) = match built {
+        let (mut sections, lit, look) = match built {
             Some(SpawnModel::Static { mesh, sections }) => {
                 let (sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, follow, model.unlit);
                 (sections, lit, ActorLook::Spawned)
@@ -433,6 +451,12 @@ impl Session {
                 return Poll::Ready(None);
             }
         };
+        if !colors.is_empty() {
+            for section in &mut sections {
+                section.bind_skin_color(actor, Some(call));
+            }
+        }
+        t.assets.actor_materials.set_skin_colors(actor, Some(call), colors);
         let placed = placement.transform(&follow);
         let entity = t.commands.spawn((MapScoped, Transform::from_translation(world.origin()), Visibility::default())).id();
         let light = draw.light_frame();

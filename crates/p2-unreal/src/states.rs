@@ -54,7 +54,7 @@ macro_rules! events {
 events! {
     Tick, Timer, PlayerTick, Touch, UnTouch, Bump, HitWall, Landed, Falling, BeginState, EndState, BaseChange, Attach,
     Detach, AnimEnd, EndedRotation, EncroachingOn, EncroachedBy, UpdateEyeHeight, MayFall, NotifyBump, NotifyLanded,
-    NotifyHitWall, Destroyed, GainedChild, LostChild, HearNoise, EnemyNotVisible, BreathTimer, ChangeAnimation,
+    NotifyHitWall, Destroyed, GainedChild, LostChild, HearNoise, EnemyNotVisible, BreathTimer, ChangeAnimation, PlayWaiting,
     PostRender, KeyFrameReached, PhysicsChangedFor, TakeDamage, KImpact, Notify, Reset, DetachFromBone, GiveMomentum,
     SuggestMovePreparation, SetWalking, LongFall, HitPathGoal, InitInputSystem, TravelPreAccept, AcceptInventory,
     TravelPostAccept, InitGame, ComeOutOfStasis, SceneStarted, SceneEnded, TriggerEvent, AddCameraEffect,

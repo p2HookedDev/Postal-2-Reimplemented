@@ -87,12 +87,15 @@ pub fn texture_with_opacity(
 ) -> Option<Image> {
     let (width, height, mut texels) = p2_assets::mip_rgba(texture, 0, palette)?;
     let (mask_width, mask_height, mask) = p2_assets::mip_rgba(opacity, 0, opacity_palette)?;
-    let mask = TexelMap::from((mask_width, mask_height, mask.as_slice()));
-    let over = [width as usize, height as usize];
-    for (index, texel) in texels.iter_mut().enumerate() {
-        texel[3] = sample_nearest(mask, [index % over[0], index / over[0]], over)[3];
-    }
+    replace_alpha(&mut texels, [width as usize, height as usize], (mask_width, mask_height, &mask));
     Some(rgba_image(width, height, texels))
+}
+
+fn replace_alpha(texels: &mut [[u8; 4]], over: [usize; 2], opacity: (u32, u32, &[[u8; 4]])) {
+    let opacity = TexelMap::from(opacity);
+    for (index, texel) in texels.iter_mut().enumerate() {
+        texel[3] = sample_nearest(opacity, [index % over[0], index / over[0]], over)[3];
+    }
 }
 
 fn largest<const N: usize>(maps: [(u32, u32, &[[u8; 4]]); N]) -> (u32, u32) {
@@ -105,6 +108,28 @@ pub fn texture_combined(
     material2: (u32, u32, &[[u8; 4]]),
     mask: Option<(u32, u32, &[[u8; 4]])>,
 ) -> Image {
+    let (width, height, texels) = combined_texels(*ops, material1, material2, mask);
+    rgba_image(width, height, texels)
+}
+
+pub(crate) fn texture_combined_with_opacity(
+    ops: p2_assets::CombineOps,
+    material1: (u32, u32, &[[u8; 4]]),
+    material2: (u32, u32, &[[u8; 4]]),
+    mask: Option<(u32, u32, &[[u8; 4]])>,
+    opacity: (u32, u32, &[[u8; 4]]),
+) -> Image {
+    let (width, height, mut texels) = combined_texels(ops, material1, material2, mask);
+    replace_alpha(&mut texels, [width as usize, height as usize], opacity);
+    rgba_image(width, height, texels)
+}
+
+fn combined_texels(
+    ops: p2_assets::CombineOps,
+    material1: (u32, u32, &[[u8; 4]]),
+    material2: (u32, u32, &[[u8; 4]]),
+    mask: Option<(u32, u32, &[[u8; 4]])>,
+) -> (u32, u32, Vec<[u8; 4]>) {
     let (width, height) = largest([material1, material2]);
     let over = [width as usize, height as usize];
     let [material1, material2] = [material1, material2].map(TexelMap::from);
@@ -115,7 +140,7 @@ pub fn texture_combined(
             ops.texel(sample_nearest(material1, at, over), sample_nearest(material2, at, over), mask.map(|m| sample_nearest(m, at, over)))
         })
         .collect();
-    rgba_image(width, height, texels)
+    (width, height, texels)
 }
 
 pub fn texture_with_constant_alpha(texture: &Texture, palette: Option<&[[u8; 4]]>, alpha: u8) -> Option<Image> {

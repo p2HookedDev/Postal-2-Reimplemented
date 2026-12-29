@@ -84,7 +84,7 @@ pub use mover_sight::{MoverSightPlugin, MoversSeen};
 pub use sections::spawn_actor_sections;
 use materials::{SectionMaterials, scene_section_material};
 pub use materials::{ActorLook, ActorMaterialCache, ActorMaterials, SectionMaterial, vertex_lit};
-pub(crate) use materials::{alpha_key, cull_for};
+pub(crate) use materials::{SceneLights, alpha_key, cull_for, flat_material, section_standard};
 pub(crate) use materials::image_size;
 use camera::{SceneCameras, plain_output};
 pub use camera::view_rotation;
@@ -113,6 +113,7 @@ pub enum SceneViewSystems {
     Zones,
     Light,
     Overlays,
+    SkinColors,
 }
 
 impl Plugin for MainViewPlugin {
@@ -134,6 +135,7 @@ impl Plugin for MainViewPlugin {
             .add_systems(PostUpdate, rest_idle_clusters.after(SceneViewSystems::Overlays).before(SimulationLightSystems::AssignLightsToClusters))
             .add_systems(Update, (apply_change, follow_msaa).chain().in_set(MainViewSystems::Apply))
             .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
+            .add_systems(PostUpdate, animated_materials::apply_skin_colors.in_set(SceneViewSystems::SkinColors).before(bevy::asset::AssetEventSystems))
             .add_systems(PostUpdate, sections::mirrored_winding.after(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, render_mode::show_wire)
             .add_systems(PostUpdate, materials::warm_pickups.run_if(resource_exists::<crate::gpu::compiling::LoadHold>).before(bevy::asset::AssetEventSystems))
@@ -146,6 +148,7 @@ impl Plugin for MainViewPlugin {
                     (
                         sky_copies::follow_sky_material::<StandardMaterial>.run_if(resource_exists::<Assets<StandardMaterial>>),
                         sky_copies::follow_sky_material::<MeshLitMaterial>.run_if(resource_exists::<Assets<MeshLitMaterial>>),
+                        sky_copies::follow_sky_material::<BlendedMaterial>.run_if(resource_exists::<Assets<BlendedMaterial>>),
                         sky_copies::follow_sky_material::<crate::lighting::actor_light::ActorLitMaterial>.run_if(resource_exists::<Assets<crate::lighting::actor_light::ActorLitMaterial>>),
                         sky_copies::follow_sky_material::<crate::effects::particle_material::ParticleMaterial>.run_if(resource_exists::<Assets<crate::effects::particle_material::ParticleMaterial>>),
                     ),

@@ -32,13 +32,13 @@ macro_rules! kinds {
 
 kinds!(
     Actor, Pawn, Controller, PlayerController, Brush, Mover, Projectile, KConstraint, Volume, BlockingVolume,
-    SceneManager, FPSPawn, AnimalPawn, NavigationPoint, AIController, Decoration, LevelInfo, KarmaParamsSkel, KarmaParamsRBFull, PhysicsVolume,
+    SceneManager, FPSPawn, AnimalPawn, NavigationPoint, AIController, ScriptedController, Decoration, LevelInfo, KarmaParamsSkel, KarmaParamsRBFull, PhysicsVolume,
     FluidPuddle, FluidTrail, FluidFlowTrail, FluidDripTrail, FluidFeeder, FluidDripFeeder, FluidSplashEmitter, Emitter, Projector, Movie, CameraTitle, CameraOverlay, MotionBlur, FireEmitter, XMuzzleFlashEmitter, MuzzleFlashAttachment,
     ActionMoveCamera, SubActionOrientation, SubActionFade, SubActionFOV, SubActionSceneSpeed, SubActionGameSpeed, SubActionCameraShake, SubActionTrigger, SubActionCameraEffect, SubActionTitle, SubActionSceneProps, Door, Pickup,
     PersonController, BloodPuddle, Modifier, Shader, Combiner, MaterialSwitch, FluidSurfaceInfo,
     Light, HUD, StripEmitter, SuperSpriteEmitter, MeshEmitter, BeamEmitter, SparkEmitter, ParticleEmitter, ZoneInfo, WarpZoneInfo,
     TexRotator, TerrainInfo, Note, LineOfSightTrigger, KActor, Player, Ladder, Interaction, InventorySpot, WarpZoneMarker,
-    StaticMeshActor, FluidSurfaceOscillator, SkyZoneInfo, KarmaParams, Vehicle, SunCorona, ColorModifier, BulletHitPack,
+    StaticMeshActor, FluidSurfaceOscillator, SkyZoneInfo, KarmaParams, Vehicle, SunCorona, ColorModifier, ConstantColor, BulletHitPack,
     InternetLink, TcpLink, UdpLink, Viewport,
 );
 

@@ -9,6 +9,7 @@ use p2_package::PackageId;
 use super::vertex_mesh::{VertexModel, VertexSequence};
 use super::{MaterialCache, SceneAssets, SkinMaterial};
 use crate::world::scene::{MaterialImages, SectionView, Skin};
+use crate::world::shader_layers::StageCoords;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SectionChunks {
@@ -27,19 +28,49 @@ pub fn sections_of_static_mesh<S: SceneAssets>(mesh: &StaticMesh, t: &mut S, chu
         .into_iter()
         .enumerate()
         .map(|(i, mut section)| {
-            let found = texture(t, i);
-            use_uv_stream(&mut section, mesh, found.as_ref());
+            let view = static_section(&mut section, mesh, texture(t, i));
             let chunks = if chunks == SectionChunks::Chunked { crate::world::world_pass::chunks_of(&mut section) } else { None };
-            SectionView { chunks, ..SectionView::textured(t.add_mesh(section), found) }
+            SectionView { mesh: t.add_mesh(section), chunks, ..view }
         })
         .collect()
 }
 
-pub(super) fn use_uv_stream(section: &mut Mesh, mesh: &StaticMesh, found: Option<&MaterialImages>) {
-    let stream = found.and_then(|found| found.state.uv_stream).filter(|&stream| stream > 0);
-    if let Some(uvs) = stream.and_then(|stream| mesh.uvs.get(usize::from(stream))) {
-        section.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
+pub(super) fn static_section(section: &mut Mesh, mesh: &StaticMesh, found: Option<MaterialImages>) -> SectionView {
+    let Some(mut found) = found else { return SectionView::textured(Handle::default(), None) };
+    let held = |stream: u8| if mesh.uv_stream(stream).is_some() { stream } else { 0 };
+    let base = held(found.state.uv_stream.unwrap_or(0));
+    let above = StageCoords::above(&found.state);
+    let drawn = |coords: StageCoords| match coords.or(above) {
+        StageCoords::Inherited => Some(0),
+        StageCoords::Stream(stream) => Some(held(stream)),
+        StageCoords::CameraEnvMap | StageCoords::WorldEnvMap => None,
+    };
+    let mut streams = found.stages.iter().flat_map(|images| &images.program.stages).filter_map(|stage| drawn(stage.texture.as_ref()?.coords));
+    let first = streams.next().unwrap_or(base);
+    let second = streams.find(|&stream| stream != first);
+    let (first, second) = if streams.any(|stream| stream != first && Some(stream) != second) {
+        found.stages = None;
+        (base, None)
+    } else if second == Some(base) {
+        (base, Some(first))
+    } else {
+        (first, second)
+    };
+    let mut view = SectionView::textured(Handle::default(), Some(found));
+    if let Some(stages) = &view.layers.stages {
+        for (stage, data) in stages.images.program.stages.iter().zip(&mut view.layers.params.stages) {
+            if let Some(stream) = stage.texture.as_ref().and_then(|slot| drawn(slot.coords)) {
+                data.ops.w = u32::from(stream != first);
+            }
+        }
     }
+    if first != 0 && let Some(uvs) = mesh.uv_stream(first) {
+        section.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.to_vec());
+    }
+    if let Some(uvs) = second.and_then(|stream| mesh.uv_stream(stream)) {
+        section.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs.to_vec());
+    }
+    view
 }
 
 pub fn skeletal_sections<S: SceneAssets>(
@@ -85,8 +116,7 @@ pub fn skeletal_mesh_sections<S: SceneAssets>(
         .map(|(section, material)| {
             let handle = t.add_mesh(section);
             handles.push(handle.clone());
-            let skin = skins.get(usize::from(material)).and_then(Option::as_ref);
-            let found = skin.and_then(|skin| cache.skin_images(game, t, skin)).or_else(|| {
+            let found = cache.skin_at(game, t, skins, usize::from(material)).or_else(|| {
                 let material = mesh.materials.get(usize::from(material)).or(mesh.materials.first())?;
                 cache.images(game, t, mesh_id, *material)
             });
@@ -105,11 +135,13 @@ pub fn vertex_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &Material
         (mesh, sequences)
     };
     let materials = mesh.materials.clone();
-    let skin = |i: usize| skins.get(i).and_then(Option::as_ref);
     Some(VertexModel::new(mesh, sequences, |i| {
-        skin(i)
-            .and_then(|skin| cache.skin_images(game, t, skin))
+        cache.skin_at(game, t, skins, i)
             .or_else(|| materials.get(i).and_then(|&material| cache.images(game, t, mesh_id, material)))
-            .or_else(|| skin(0).and_then(|skin| cache.skin_images(game, t, skin)))
+            .or_else(|| cache.skin_at(game, t, skins, 0))
     }))
 }
+
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-render/world/level/mesh_sections.rs"]
+pub(super) mod tests;

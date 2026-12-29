@@ -1,5 +1,6 @@
 use super::*;
-use p2_assets::SurfaceClass;
+use crate::texture::texture_combined_with_opacity;
+use p2_assets::{OpacityOverride, SurfaceClass};
 use p2_package::NAME_CLASS;
 use p2_script::{Layouts, StoredValue, read_properties};
 
@@ -65,8 +66,23 @@ impl Game {
         Some(SectionTexture { picture, glow, detail: self.detail_image(source), specular: self.specular_layer(source), state })
     }
 
+    pub fn saved_switch_target(&mut self, id: PackageId, export: usize) -> Option<(PackageId, usize)> {
+        let reference = self.with_objects(id, |objects, source| objects.read(source, export).ok()?.object_in("Material", source.package))?;
+        self.export_of(id, reference)
+    }
+
     pub fn material_source(&mut self, id: PackageId, material: i32) -> Option<(TextureSource, RenderState)> {
-        let (walk, mut state) = self.drawn_walk(id, material)?;
+        let drawn = self.drawn_walk(id, material, None)?;
+        self.walked_source(id, material, drawn)
+    }
+
+    pub fn cleared_switch_source(&mut self, id: PackageId, switch: usize) -> Option<(TextureSource, RenderState)> {
+        let material = export_reference(switch);
+        let drawn = self.drawn_walk(id, material, Some((id, switch)))?;
+        self.walked_source(id, material, drawn)
+    }
+
+    fn walked_source(&mut self, id: PackageId, material: i32, (walk, mut state): (Walk, RenderState)) -> Option<(TextureSource, RenderState)> {
         let base_only = walk.switch.is_some() || walk.opacity.is_some() || state.alpha_ref.is_some();
         let stages = walk.combiner.filter(|&combiner| !base_only && self.combiner_program(combiner).is_some());
         if walk.cube.is_some() && stages.is_none() {
@@ -91,12 +107,13 @@ impl Game {
         (walk, state)
     }
 
-    fn drawn_walk(&mut self, id: PackageId, material: i32) -> Option<(Walk, RenderState)> {
+    /// `cleared` is a switch whose saved material no longer counts.
+    fn drawn_walk(&mut self, id: PackageId, material: i32, cleared: Option<(PackageId, usize)>) -> Option<(Walk, RenderState)> {
         if material == 0 {
-            return first_drawn(self.default_material(), |at| self.walk_or_fallback(at));
+            return first_drawn(self.default_material(), |at| self.walk_or_fallback(at, cleared));
         }
-        first_drawn(Some((id, material)), |at| self.walk_or_fallback(at))
-            .or_else(|| self.walked_class(id, material).then(|| first_drawn(self.default_material(), |at| self.walk_or_fallback(at))).flatten())
+        first_drawn(Some((id, material)), |at| self.walk_or_fallback(at, cleared))
+            .or_else(|| self.walked_class(id, material).then(|| first_drawn(self.default_material(), |at| self.walk_or_fallback(at, cleared))).flatten())
     }
 
     fn walked_class(&mut self, id: PackageId, material: i32) -> bool {
@@ -105,14 +122,14 @@ impl Game {
         package.exports.get(export).and_then(|export| package.object_name(export.class_index)).is_some_and(p2_assets::walked_material_class)
     }
 
-    fn walk_or_fallback(&mut self, (id, material): (PackageId, i32)) -> Result<(Walk, RenderState), Option<(PackageId, i32)>> {
+    fn walk_or_fallback(&mut self, (id, material): (PackageId, i32), cleared: Option<(PackageId, usize)>) -> Result<(Walk, RenderState), Option<(PackageId, i32)>> {
         match self.resolve(id, material) {
-            (Some(walk), state) => Ok((walk, state)),
-            (None, _) => Err(self.fallback_material(id, material)),
+            (Some(walk), state) if cleared.is_none() || walk.switch != cleared => Ok((walk, state)),
+            _ => Err(self.fallback_material(id, material)),
         }
     }
 
-    fn fallback_material(&mut self, id: PackageId, material: i32) -> Option<(PackageId, i32)> {
+    pub fn fallback_material(&mut self, id: PackageId, material: i32) -> Option<(PackageId, i32)> {
         let (id, export) = self.export_of(id, material)?;
         let fallback = self.with_objects(id, |objects, source| objects.read(source, export).ok()?.object_in(FALLBACK_MATERIAL, source.package))?;
         Some((id, fallback))
@@ -214,7 +231,7 @@ impl Game {
                 decoded.push(face);
             }
             cube_image(std::array::from_fn(|face| view(&decoded[face])))
-        } else if let Some(image) = specular.combine.and_then(|combine| self.combined_image(combine)) {
+        } else if let Some(image) = specular.combine.and_then(|combine| self.combined_image(combine, None)) {
             image
         } else {
             return self.bitmap_picture((id, export), TextureDecode::Keep);
@@ -311,13 +328,22 @@ impl Game {
         walk?.texture.filter(|_| state.uv.is_empty())
     }
 
-    fn combined_image(&mut self, combine: CombineSource) -> Option<Image> {
+    fn combined_image(&mut self, combine: CombineSource, opacity: Option<Opacity>) -> Option<Image> {
         let (material1, material2) = (self.rgba_at(combine.material1)?, self.rgba_at(combine.material2)?);
         let mask = match combine.mask {
             Some(mask) => Some(self.rgba_at(mask)?),
             None => None,
         };
-        Some(texture_combined(&combine.ops, view(&material1), view(&material2), mask.as_ref().map(view)))
+        let opacity = match opacity {
+            Some(Opacity::Texture(texture)) => self.rgba_at(texture),
+            Some(Opacity::Constant(alpha)) => Some((1, 1, vec![[alpha; 4]])),
+            None => None,
+        };
+        let (material1, material2, mask) = (view(&material1), view(&material2), mask.as_ref().map(view));
+        Some(match opacity {
+            Some(opacity) => texture_combined_with_opacity(combine.ops, material1, material2, mask, view(&opacity)),
+            None => texture_combined(&combine.ops, material1, material2, mask),
+        })
     }
 
     pub fn wet_source(&mut self, source: TextureSource) -> Option<WetSource> {
@@ -351,7 +377,7 @@ impl Game {
     fn unbaked_image(&mut self, source: TextureSource, decode: TextureDecode) -> Option<Picture> {
         let wet = if source.opacity.is_none() { self.wet_source(source) } else { None };
         if let Some(combine) = source.combine
-            && let Some(image) = self.combined_image(combine)
+            && let Some(image) = self.combined_image(combine, source.opacity)
         {
             return Some(Picture::new(image, wet));
         }
@@ -422,7 +448,7 @@ impl Game {
         state: &mut RenderState,
         mode: MaterialWalk,
     ) -> Option<Walk> {
-        let mut opacity = None;
+        let (mut opacity, mut opacity_owner) = (None, id);
         let mut wet = None;
         let mut combiner = None;
         let mut glow = None;
@@ -432,7 +458,18 @@ impl Game {
         for _ in 0..MAX_HOPS {
             let found = self.with_objects(id, |objects, source| base_texture(objects, source, material, &mut *state, mode)).ok()?;
             let export = |reference: Option<i32>| reference.and_then(export_index).map(|export| (id, export));
-            opacity = opacity.or(state.opacity.map(|reference| (id, reference)));
+            match state.opacity_override {
+                Some(OpacityOverride { material, outer: true, diffuse, .. }) => {
+                    if let Some(diffuse) = diffuse.filter(|_| opacity.is_none() && state.opacity.is_some())
+                        && let Some(diffuse) = self.export_of(id, diffuse)
+                        && self.export_of(opacity_owner, material) == Some(diffuse)
+                    {
+                        state.opacity = None;
+                    }
+                }
+                _ => opacity_owner = id,
+            }
+            opacity = opacity.or(state.opacity.map(|reference| (opacity_owner, reference)));
             wet = wet.or(export(state.wet));
             combiner = combiner.or(export(state.combiner));
             glow = glow.or(state.glow.map(|references| (id, references)));
@@ -448,6 +485,9 @@ impl Game {
                 BaseTexture::None if state.blending == Some(Blending::Invisible) => return walk(None, None, None),
                 BaseTexture::None => return None,
                 BaseTexture::Import(import) => {
+                    if let Some(held) = &mut state.opacity_override {
+                        held.outer = true;
+                    }
                     (id, material) = self.export_of(id, import).map(|(id, e)| (id, export_reference(e)))?;
                 }
             }

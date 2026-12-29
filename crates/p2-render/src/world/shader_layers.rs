@@ -40,6 +40,7 @@ pub struct ShaderLayers {
     pub(crate) stage_count: u32,
     pub(crate) moving_row: u32,
     pub(crate) static_light_1x: u32,
+    pub(crate) blend_cutoff: f32,
     pub(crate) factor: Vec4,
     pub(crate) base_u: Vec4,
     pub(crate) base_v: Vec4,
@@ -48,19 +49,42 @@ pub struct ShaderLayers {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum StageCoords {
-    Stream0 = 0,
-    Stream1 = 1,
-    CameraEnvMap = 2,
-    WorldEnvMap = 3,
+    Inherited,
+    /// The mesh's original stream before the section chooses its two UV sets.
+    Stream(u8),
+    CameraEnvMap,
+    WorldEnvMap,
 }
 
 impl StageCoords {
     pub(crate) fn of(input: &StageInput) -> Self {
-        match (input.env_map, input.uv_stream) {
+        Self::source(input.env_map, input.uv_stream)
+    }
+
+    pub(crate) fn above(state: &RenderState) -> Self {
+        Self::source(state.combiner_env_map, state.combiner_uv_stream)
+    }
+
+    pub(crate) fn or(self, inherited: Self) -> Self {
+        if self == Self::Inherited { inherited } else { self }
+    }
+
+    fn source(env_map: Option<u8>, stream: Option<u8>) -> Self {
+        match (env_map, stream) {
             (Some(0), _) => Self::WorldEnvMap,
             (Some(_), _) => Self::CameraEnvMap,
-            (None, Some(1..)) => Self::Stream1,
-            (None, _) => Self::Stream0,
+            (None, Some(stream)) => Self::Stream(stream),
+            (None, None) => Self::Inherited,
+        }
+    }
+
+    // Must match `stage_uv` in `layer_bindings.wesl`, which knows two UV sets.
+    pub(crate) fn code(self) -> u32 {
+        match self {
+            Self::Inherited | Self::Stream(0) => 0,
+            Self::Stream(_) => 1,
+            Self::CameraEnvMap => 2,
+            Self::WorldEnvMap => 3,
         }
     }
 }
@@ -84,6 +108,7 @@ pub struct StageImages {
 pub(crate) struct Staged {
     pub(crate) images: Arc<StageImages>,
     pub(crate) outer_uv: Vec<UvModifier>,
+    pub(crate) inherited: StageCoords,
     pub(crate) tint: [f32; 4],
 }
 
@@ -107,8 +132,9 @@ fn arg_code(arg: Arg) -> u32 {
 
 impl Staged {
     pub(crate) fn rows(&self, slot: &StageSlot, seconds: f64) -> (Vec4, Vec4) {
-        let modifiers: Vec<UvModifier> = self.outer_uv.iter().chain(&slot.uv).copied().collect();
-        if matches!(slot.coords, StageCoords::CameraEnvMap | StageCoords::WorldEnvMap) {
+        let outer = UvModifier::inherited(&self.outer_uv, slot.coords != StageCoords::Inherited);
+        let modifiers: Vec<UvModifier> = outer.chain(&slot.uv).copied().collect();
+        if matches!(slot.coords.or(self.inherited), StageCoords::CameraEnvMap | StageCoords::WorldEnvMap) {
             return uv_rows(&modifiers, seconds, slot.size);
         }
         projected_uv_rows(&modifiers, seconds, slot.size)
@@ -119,7 +145,7 @@ impl Staged {
         let mut stages = [StageData::default(); MAX_STAGES];
         for (data, stage) in stages.iter_mut().zip(&program.stages) {
             let (u, v) = stage.texture.as_ref().map_or((Vec4::X, Vec4::Y), |slot| self.rows(slot, 0.0));
-            let (slot, coords) = stage.texture.as_ref().map_or((0, 0), |slot| (slot.slot, slot.coords as u32));
+            let (slot, coords) = stage.texture.as_ref().map_or((0, 0), |slot| (slot.slot, slot.coords.or(self.inherited).code()));
             *data = StageData {
                 ops: UVec4::new(stage.color.op as u32, stage.alpha.op as u32, slot, coords),
                 args: UVec4::new(arg_code(stage.color.arg1), arg_code(stage.color.arg2), arg_code(stage.alpha.arg1), arg_code(stage.alpha.arg2)),
@@ -149,6 +175,13 @@ impl PassState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SkinColor {
+    pub slot: usize,
+    pub inner: [u8; 4],
+    pub actor: Option<(p2_handoff::ObjectId, Option<usize>)>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layers {
     pub(crate) detail: Option<Handle<Image>>,
@@ -160,7 +193,9 @@ pub struct Layers {
     pub(crate) stages: Option<Staged>,
     pub(crate) pass: PassState,
     pub(crate) fade: Option<FadeLayer>,
+    pub(crate) skin_color: Option<SkinColor>,
     pub(crate) static_light_1x: bool,
+    pub(crate) switchable: bool,
 }
 
 fn specular_vec4(params: SpecularParams) -> Vec4 {
@@ -189,7 +224,7 @@ impl Layers {
             ..ShaderLayers::default()
         };
         let specular_uv = if flat_specular.is_some() { specular_uv } else { Vec::new() };
-        Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None, pass: PassState::default(), fade: None, static_light_1x: false }
+        Self { detail, specular, flat_specular, params, premultiplied, specular_uv, stages: None, pass: PassState::default(), fade: None, skin_color: None, static_light_1x: false, switchable: false }
     }
 
     pub(crate) fn with_stages(mut self, staged: Staged) -> Self {
@@ -202,7 +237,7 @@ impl Layers {
     pub(crate) fn for_state(detail: Option<Handle<Image>>, specular: Option<(Handle<Image>, SpecularParams)>, state: &RenderState) -> Self {
         let premultiplied = state.opacity.is_some() && (state.glow.is_some() || state.specular.is_some());
         let layers = Self::new(detail, state.detail.as_ref().map_or(0.0, |detail| detail.scale), specular, state.specular_uv.clone(), premultiplied);
-        Self { pass: PassState::of(state), fade: state.fade, static_light_1x: state.static_light_1x == Some(true), ..layers }
+        Self { pass: PassState::of(state), fade: state.fade, static_light_1x: state.static_light_1x == Some(true), switchable: state.switch.is_some(), ..layers }
     }
 
     pub(crate) fn vertex_colors<'a>(&self, colors: &'a [[f32; 4]], mesh: &StaticMesh) -> Cow<'a, [[f32; 4]]> {
@@ -245,7 +280,8 @@ impl Layers {
         let layers = layers.iter().map(id).collect::<Vec<_>>();
         let stage_textures = stage_textures.iter().map(id).collect::<Vec<_>>();
         let tint = self.stages.as_ref().map(|staged| staged.tint);
-        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?}", self.params, self.premultiplied, self.specular_uv, id(&stage_cube), self.pass, self.fade)
+        let skin = self.skin_color.filter(|skin| skin.actor.is_some());
+        format!("{layers:?} {:?} {} {:?} {stage_textures:?} {:?} {tint:?} {:?} {:?} {skin:?} {}", self.params, self.premultiplied, self.specular_uv, id(&stage_cube), self.pass, self.fade, self.switchable)
     }
 }
 
@@ -328,6 +364,7 @@ macro_rules! layered_extension {
     ($(#[$doc:meta])* $name:ident) => {
         crate::world::shader_layers::layered_material!(
             $(#[$doc])*
+            #[cfg_attr(test, derive(PartialEq))]
             #[data(100, ShaderLayers, binding_array(107))]
             $name {
                 pub layers: crate::world::shader_layers::ShaderLayers,

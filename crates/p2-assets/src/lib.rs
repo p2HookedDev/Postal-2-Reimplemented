@@ -10,6 +10,7 @@ mod karma;
 mod karma_asset;
 mod level;
 mod material;
+mod material_class;
 mod mesh_animation;
 mod procedural;
 mod model;
@@ -32,8 +33,8 @@ pub use ice::{IceParams, PanningType, TimingType, read_ice_params};
 pub use karma::{AggGeom, BoxElem, ConvexElem, CylinderElem, ElemTm, KMeshProps, SphereElem, read_kmesh_props};
 pub use karma_asset::{KaConeType, KaGeometry, KaJoint, KaJointKind, KaMatrix, KaModel, KaPart, KaPrimitive, KaShape, KaTwistType, KarmaAsset, read_karma_assets};
 pub use level::{Level, Url, read_level};
-use material::MAX_MATERIAL_DEPTH;
-pub use material::{BaseTexture, Depth, Fade, FadeKind, FadeLayer, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, OscillationType, SpecularLayer, Combiner, FinalBlend, RenderState, UvMatrix, UvModifier, base_texture, read_combiner, read_cubemap_faces, uv_matrix, walked_material_class};
+pub use material::{BaseTexture, MAX_MATERIAL_DEPTH, Depth, Fade, FadeKind, FadeLayer, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, OpacityOverride, OscillationType, SpecularLayer, Combiner, FinalBlend, RenderState, UvMatrix, UvModifier, base_texture, read_combiner, read_cubemap_faces, uv_matrix};
+pub use material_class::{MaterialClass, walked_material_class};
 pub use model::{
     RUNTIME_LIGHT_MAP_SIZE,
     Aabb, BspNode, BspSection, BspSurface, BspVertex, Leaf, LightBitmap, LightMap, LightMapTexture, Model, ModelPolygon, Poly, Vert,

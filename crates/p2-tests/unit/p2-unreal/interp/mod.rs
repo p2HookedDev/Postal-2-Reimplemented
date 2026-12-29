@@ -762,3 +762,17 @@ fn member_link_holds_its_class_only() {
     assert_eq!(member_of_link(member_link(head, None), head), Some(None));
     assert_eq!(member_of_link(member_link(head, Some(0)), head), Some(Some(0)));
 }
+
+#[test]
+fn material_stubs_follow_the_supplied_tree_without_loading_packages() {
+    let mut vm = Vm::new(Arc::new(Loader::new(&std::env::temp_dir(), &[]).unwrap()));
+    let water = vm.stub("Art.Water", "wEtTeXtUrE");
+    let switch = vm.stub("Art.Pick", "MaterialSwitch");
+    let unknown = vm.stub("Art.Unknown", "CustomTexture");
+    assert!(vm.stub_is_a(water, "Texture"));
+    assert!(vm.stub_is_a(water, "material"));
+    assert!(vm.stub_is_a(switch, "Modifier"));
+    assert!(!vm.stub_is_a(switch, "Texture"));
+    assert!(!vm.stub_is_a(unknown, "Texture"));
+    assert!(vm.store.object(water).class.is_none());
+}

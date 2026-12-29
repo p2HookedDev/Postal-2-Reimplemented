@@ -22,6 +22,7 @@ use p2_handoff::ObjectId;
 use crate::lighting::lamps::LampClock;
 use crate::lighting::map_lights::MapLights;
 use crate::world::frame_facts::FrameFacts;
+use crate::world::blended::BlendedMaterial;
 use crate::world::mesh_light::MeshLitMaterial;
 use crate::world::view::{AnimatedMaterials, MaterialId};
 use crate::world::components::{CanvasDrawn, OverlayLook, SceneView};
@@ -221,6 +222,7 @@ impl LightEnvironment {
 pub type ActorLitMaterial = ExtendedMaterial<StandardMaterial, HardwareLighting>;
 
 crate::world::shader_layers::layered_material!(
+    #[cfg_attr(test, derive(PartialEq))]
     #[data(100, ShaderLayers, binding_array(107))]
     HardwareLighting {
         pub layers: ShaderLayers,
@@ -613,6 +615,7 @@ pub(crate) struct ActorLightAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     materials: Res<'w, Assets<StandardMaterial>>,
     mesh_lit: Res<'w, Assets<MeshLitMaterial>>,
+    blended: Res<'w, Assets<BlendedMaterial>>,
     lit_materials: ResMut<'w, Assets<ActorLitMaterial>>,
     animated: ResMut<'w, AnimatedMaterials>,
     looks: ResMut<'w, ActorLitLooks>,
@@ -634,11 +637,14 @@ struct RelightWorld<'a> {
 struct StartingMaterial<'a> {
     standard: Option<&'a MeshMaterial3d<StandardMaterial>>,
     vertex_lit: Option<&'a MeshMaterial3d<MeshLitMaterial>>,
+    blended: Option<&'a MeshMaterial3d<BlendedMaterial>>,
 }
 
 impl StartingMaterial<'_> {
     fn id(&self) -> Option<MaterialId> {
-        self.standard.map(|s| MaterialId::Standard(s.0.id())).or_else(|| self.vertex_lit.map(|m| MaterialId::MeshLit(m.0.id())))
+        (self.standard.map(|s| MaterialId::Standard(s.0.id())))
+            .or_else(|| self.vertex_lit.map(|m| MaterialId::MeshLit(m.0.id())))
+            .or_else(|| self.blended.map(|m| MaterialId::Blended(m.0.id())))
     }
 }
 
@@ -654,8 +660,7 @@ pub(crate) fn light_actors(
         &mut ActorLightFade,
         &ActorFrame,
         &Mesh3d,
-        Option<&MeshMaterial3d<StandardMaterial>>,
-        Option<&MeshMaterial3d<MeshLitMaterial>>,
+        (Option<&MeshMaterial3d<StandardMaterial>>, Option<&MeshMaterial3d<MeshLitMaterial>>, Option<&MeshMaterial3d<BlendedMaterial>>),
         Option<&CanvasDrawn>,
         Option<&RenderLayers>,
         Option<&ChildOf>,
@@ -701,11 +706,11 @@ pub(crate) fn light_actors(
             models
                 .iter()
                 .filter(|(_, lit, _, _, own, ..)| own.base.is_none() && matches!(lit.shading, Shading::Tint))
-                .filter_map(|(_, lit, _, _, _, _, _, _, canvas, ..)| Some(((lit.actor, canvas?.0), (lit.radius, lit.max_lights, lit.bounds)))),
+                .filter_map(|(_, lit, _, _, _, _, _, canvas, ..)| Some(((lit.actor, canvas?.0), (lit.radius, lit.max_lights, lit.bounds)))),
         );
     }
     let hidden = |entity: Entity| visibility.get(entity).is_ok_and(|shown| *shown == Visibility::Hidden);
-    for (entity, mut lit, mut cache, mut fade, own, mesh, standard, vertex_lit, canvas, layers, parent, record) in &mut models {
+    for (entity, mut lit, mut cache, mut fade, own, mesh, (standard, vertex_lit, blended), canvas, layers, parent, record) in &mut models {
         let mark = overlay_mark(layers, canvas_below);
         let overlay = mark != OverlayMark::Scene;
         let Some(frame) = own.place else { continue };
@@ -754,9 +759,9 @@ pub(crate) fn light_actors(
                 continue;
             }
         } else {
-            let (swapped, written) = relight_tint((&lit, &mut fade, record.as_deref()), still, mark, frame, steps, &mut world, &mut assets, StartingMaterial { standard, vertex_lit });
+            let (swapped, written) = relight_tint((&lit, &mut fade, record.as_deref()), still, mark, frame, steps, &mut world, &mut assets, StartingMaterial { standard, vertex_lit, blended });
             if let Some(handle) = swapped {
-                commands.entity(entity).remove::<(MeshMaterial3d<StandardMaterial>, MeshMaterial3d<MeshLitMaterial>)>().insert(MeshMaterial3d(handle));
+                commands.entity(entity).remove::<(MeshMaterial3d<StandardMaterial>, MeshMaterial3d<MeshLitMaterial>, MeshMaterial3d<BlendedMaterial>)>().insert(MeshMaterial3d(handle));
             }
             match (record, written) {
                 (Some(mut record), Some(written)) => *record = written,
@@ -900,16 +905,22 @@ fn shared_look(assets: &mut ActorLightAssets, lit: &ActorLit, start: &StartingMa
     if let Some(material) = assets.looks.looks.get(&(key.clone(), overlay)) {
         return LitLook { key, material: material.clone(), overlay };
     }
-    let base = match held.and_then(|look| assets.lit_materials.get(&look.material)) {
+    let previous = held.and_then(|look| assets.lit_materials.get(&look.material));
+    let base = match previous {
         Some(drawn) => drawn.base.clone(),
         None => {
             let vertex_lit = start.vertex_lit.and_then(|m| assets.mesh_lit.get(&m.0));
-            let base = start.standard.and_then(|s| assets.materials.get(&s.0)).or_else(|| vertex_lit.map(|m| &m.base));
-            lit.layers.lit(base.cloned().unwrap_or_default())
+            let blended = start.blended.and_then(|m| assets.blended.get(&m.0));
+            let base = start.standard.and_then(|s| assets.materials.get(&s.0)).or_else(|| vertex_lit.map(|m| &m.base)).or_else(|| blended.map(|m| &m.base));
+            base.cloned().unwrap_or_default()
         }
     };
-    let material = assets.lit_materials.add(ActorLitMaterial { base, extension: HardwareLighting { overlay, ..HardwareLighting::new(&lit.layers) } });
-    if let Some(started) = key.0 {
+    let layers = base.base_color_texture.as_ref()
+        .and_then(|image| assets.animated.switched.get(&image.id()))
+        .map_or(&lit.layers, |look| &look.now.layers);
+    let base = if previous.is_some() { base } else { layers.lit(base) };
+    let material = assets.lit_materials.add(ActorLitMaterial { base, extension: HardwareLighting { overlay, ..HardwareLighting::new(layers) } });
+    if let Some(started) = held.map(|look| MaterialId::ActorLit(look.material.id())).or(key.0) {
         assets.animated.alias(started, MaterialId::ActorLit(material.id()));
     }
     assets.looks.looks.insert((key.clone(), overlay), material.clone());

@@ -62,9 +62,8 @@ impl<L: LoaderRef> Vm<L> {
         }
         if let PendingLoad::Save { animals, .. } = &load {
             // A movement loop can be the only clip, but the save script records just the base.
-            let event = crate::states::Event::ChangeAnimation;
             for &pawn in animals {
-                if self.needs_movement_after_load(pawn)
+                if let Some(event) = self.prepare_movement_after_load(pawn)
                     && let Err(error) = self.event(pawn, event, [])
                 {
                     errors.push((self.store.object(pawn).path.clone(), crate::states::EVENT_NAMES[event as usize], error));

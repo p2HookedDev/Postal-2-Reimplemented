@@ -93,7 +93,7 @@ fn a_final_blend_sets_the_main_pass_depth_and_only_the_write_of_a_prepass() {
             }),
             ..Default::default()
         };
-        apply_pass(&mut descriptor, pass);
+        apply_marks(&mut descriptor, MeshPipelineKey::BLEND_ALPHA, SkyKey { pass, ..world() }, Mark::DECALS);
         descriptor.depth_stencil.map(|depth| (depth.depth_write_enabled, depth.depth_compare))
     };
     let final_blend = PassState { depth_write: Some(true), no_depth_test: true, wire: false };

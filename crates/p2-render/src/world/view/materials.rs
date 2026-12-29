@@ -1,5 +1,5 @@
 use super::*;
-use super::animated_materials::{Moving, MovingParts, RowSink, write_moving};
+use super::animated_materials::{Moving, MovingParts, RowSink, write_color, write_moving};
 use bevy::asset::AssetId;
 use bevy::mesh::Mesh;
 use crate::lighting::actor_light::ActorLitMaterial;
@@ -9,12 +9,12 @@ use crate::effects::particle_material::ParticleMaterial;
 const ROUGHNESS: f32 = 0.8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SceneLights {
+pub(crate) enum SceneLights {
     Used,
     Ignored,
 }
 
-fn section_standard(section: &SectionView, lights: SceneLights) -> StandardMaterial {
+pub(crate) fn section_standard(section: &SectionView, lights: SceneLights) -> StandardMaterial {
     let [r, g, b, a] = section.tint;
     StandardMaterial {
         base_color: Color::linear_rgba(r, g, b, a),
@@ -65,51 +65,64 @@ pub enum ActorLook {
 pub struct ActorMaterials<'w> {
     pub(crate) materials: ResMut<'w, Assets<StandardMaterial>>,
     pub(crate) mesh_lit: ResMut<'w, Assets<MeshLitMaterial>>,
+    pub(super) blended: ResMut<'w, Assets<BlendedMaterial>>,
     cache: ResMut<'w, ActorMaterialCache>,
     pub(crate) animated: ResMut<'w, AnimatedMaterials>,
 }
 
 impl ActorMaterials<'_> {
     pub(crate) fn material(&mut self, look: ActorLook, section: &SectionView) -> SectionMaterial {
-        match look {
-            ActorLook::Spawned => self.cached(look, section, || section_standard(section, SceneLights::Ignored)),
-            ActorLook::Canvas => {
-                let material = SectionMaterial::Standard(self.materials.add(section_standard(section, SceneLights::Ignored)));
-                self.watched(section, material)
+        use std::collections::hash_map::Entry;
+        let shared = match look {
+            ActorLook::Spawned => Some(&mut self.cache.spawned),
+            ActorLook::Follower => Some(&mut self.cache.followers),
+            ActorLook::Canvas | ActorLook::Fluid => None,
+        };
+        // A switch changes the cached material in place. Keep the key of the saved section.
+        let empty = if let Some(shared) = shared {
+            let key = ActorMaterialKey { material: section.material_key(), vertex_lit: vertex_lit(section) };
+            match shared.entry(key) {
+                Entry::Occupied(entry) => return entry.get().clone(),
+                Entry::Vacant(entry) => Some(entry),
             }
-            ActorLook::Follower => self.cached(look, section, || StandardMaterial { perceptual_roughness: ROUGHNESS, ..section_standard(section, if section.no_scene_lights { SceneLights::Ignored } else { SceneLights::Used }) }),
-            ActorLook::Fluid => {
-                let material = section_material(section, section_standard(section, SceneLights::Ignored), &mut self.materials, &mut self.mesh_lit);
-                self.watched(section, material)
-            }
-        }
-    }
-
-    fn watched(&mut self, section: &SectionView, material: SectionMaterial) -> SectionMaterial {
+        } else {
+            None
+        };
+        let current = self.animated.switched_section(section);
+        let section = current.as_ref().unwrap_or(section);
+        let standard = if matches!(look, ActorLook::Follower) {
+            let lights = if section.no_scene_lights { SceneLights::Ignored } else { SceneLights::Used };
+            StandardMaterial { perceptual_roughness: ROUGHNESS, ..section_standard(section, lights) }
+        } else {
+            section_standard(section, SceneLights::Ignored)
+        };
+        let material = if matches!(look, ActorLook::Canvas) {
+            flat_material(section, standard, &mut self.materials, &mut self.blended)
+        } else {
+            section_material(section, standard, &mut self.materials, &mut self.mesh_lit, &mut self.blended)
+        };
         self.animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
+        if let Some(entry) = empty {
+            entry.insert(material.clone());
+        }
         material
     }
 
+    pub fn set_skin_colors(&mut self, actor: ObjectId, call: Option<usize>, colors: Vec<[u8; 4]>) {
+        if colors.is_empty() {
+            self.animated.skin_colors.remove(&(actor, call));
+        } else {
+            self.animated.skin_colors.insert((actor, call), colors);
+        }
+    }
+
     pub fn forget_spawned(&mut self) {
+        self.animated.leave_map();
         self.cache.spawned.clear();
     }
 
     pub(super) fn forget_followers(&mut self) {
         self.cache.followers.clear();
-    }
-
-    fn cached(&mut self, look: ActorLook, section: &SectionView, standard: impl FnOnce() -> StandardMaterial) -> SectionMaterial {
-        let key = ActorMaterialKey { material: section.material_key(), vertex_lit: vertex_lit(section) };
-        let Self { materials, mesh_lit, cache, animated } = self;
-        let shared = if matches!(look, ActorLook::Follower) { &mut cache.followers } else { &mut cache.spawned };
-        shared
-            .entry(key)
-            .or_insert_with(|| {
-                let material = section_material(section, standard(), materials, mesh_lit);
-                animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
-                material
-            })
-            .clone()
     }
 }
 
@@ -130,6 +143,20 @@ macro_rules! material_kinds {
         }
 
         impl MaterialId {
+            pub(super) fn runs_stages(self) -> bool {
+                match self {
+                    $(Self::$kind(_) => <$material as MovingParts>::LAYERS.is_some(),)+
+                    $(Self::$relit(_) => <$relit_material as MovingParts>::LAYERS.is_some(),)+
+                }
+            }
+
+            pub(super) fn moves_base(self) -> bool {
+                match self {
+                    $(Self::$kind(_) => <$material as MovingParts>::BASE.is_some() || <$material as MovingParts>::BASE_ROWS.is_some(),)+
+                    $(Self::$relit(_) => <$relit_material as MovingParts>::BASE.is_some() || <$relit_material as MovingParts>::BASE_ROWS.is_some(),)+
+                }
+            }
+
             pub(super) fn takes_rows(self) -> bool {
                 match self {
                     $(Self::$kind(_) => <$material as MovingParts>::ROWS.is_some(),)+
@@ -147,18 +174,6 @@ macro_rules! material_kinds {
         }
 
         impl SectionMaterial {
-            pub(crate) fn runs_stages(&self) -> bool {
-                match self {
-                    $(Self::$kind(_) => <$material as MovingParts>::LAYERS.is_some(),)+
-                }
-            }
-
-            pub(crate) fn moves_base(&self) -> bool {
-                match self {
-                    $(Self::$kind(_) => <$material as MovingParts>::BASE.is_some() || <$material as MovingParts>::BASE_ROWS.is_some(),)+
-                }
-            }
-
             pub(crate) fn id(&self) -> UntypedAssetId {
                 match self {
                     $(Self::$kind(material) => material.id().untyped(),)+
@@ -179,6 +194,13 @@ macro_rules! material_kinds {
         }
 
         impl MaterialStores<'_> {
+            pub(super) fn color(&mut self, material: MaterialId, color: Color) -> bool {
+                match material {
+                    $(MaterialId::$kind(id) => write_color(&mut self.$store, id, color),)+
+                    $(MaterialId::$relit(id) => write_color(&mut self.$relit_store, id, color),)+
+                }
+            }
+
             pub(super) fn write(&mut self, material: MaterialId, moving: &Moving, seconds: f64, images: &Assets<Image>, row: Option<RowSink<'_>>) -> bool {
                 match material {
                     $(MaterialId::$kind(id) => write_moving(&mut self.$store, id, moving, seconds, images, row),)+
@@ -258,9 +280,32 @@ fn section_material(
     standard: StandardMaterial,
     materials: &mut Assets<StandardMaterial>,
     mesh_lit: &mut Assets<MeshLitMaterial>,
+    blended: &mut Assets<BlendedMaterial>,
 ) -> SectionMaterial {
     if vertex_lit(section) {
         SectionMaterial::MeshLit(mesh_lit.add(MeshLitMaterial { base: section.layers.lit(standard), extension: DynamicLit::new(&section.layers) }))
+    } else {
+        flat_material(section, standard, materials, blended)
+    }
+}
+
+fn needs_layers(section: &SectionView) -> bool {
+    let layers = &section.layers;
+    layers.switchable
+        || section.glow.is_some()
+        || layers.detail.is_some()
+        || layers.specular.is_some()
+        || layers.flat_specular.is_some()
+        || layers.stages.is_some()
+        || layers.premultiplied
+        || layers.params.blend_cutoff > 0.0
+        || layers.params.blend.x != 0.0
+        || layers.pass != Default::default()
+}
+
+pub(crate) fn flat_material(section: &SectionView, standard: StandardMaterial, materials: &mut Assets<StandardMaterial>, blended: &mut Assets<BlendedMaterial>) -> SectionMaterial {
+    if needs_layers(section) {
+        SectionMaterial::Blended(blended.add(BlendedMaterial { base: section.layers.lit(standard), extension: OpaqueDecals::new(&section.layers) }))
     } else {
         SectionMaterial::Standard(materials.add(standard))
     }
@@ -270,7 +315,6 @@ fn section_material(
 pub(super) struct SectionMaterials<'w> {
     grey: Res<'w, MissingTextureMaterial>,
     pub(super) actors: ActorMaterials<'w>,
-    pub(super) blended: ResMut<'w, Assets<BlendedMaterial>>,
     sky_standard: ResMut<'w, Assets<SkyStandardMaterial>>,
     pub(super) terrain_layers: ResMut<'w, Assets<TerrainLayerMaterial>>,
     terrain_passes: ResMut<'w, Assets<TerrainMaterial>>,
@@ -291,6 +335,8 @@ pub(super) fn scene_section_material(
     if let Some(material) = cache.get(&key) {
         return material.clone();
     }
+    let current = stores.actors.animated.switched_section(section);
+    let section = current.as_ref().unwrap_or(section);
     let lights = if section.no_scene_lights && section.lightmap.is_none() { SceneLights::Ignored } else { SceneLights::Used };
     let standard = StandardMaterial {
         perceptual_roughness: ROUGHNESS,
@@ -308,8 +354,8 @@ pub(super) fn scene_section_material(
         SectionMaterial::Lightmapped(stores.lightmapped.add(LightmappedMaterial { base: section.layers.lit(standard), extension: BakedLight { sky: in_sky, ..BakedLight::new(&section.layers) } }))
     } else if vertex_lit {
         SectionMaterial::MeshLit(stores.actors.mesh_lit.add(MeshLitMaterial { base: section.layers.lit(standard), extension: DynamicLit { sky: in_sky, ..DynamicLit::new(&section.layers) } }))
-    } else if section.alpha_mode == AlphaMode::Blend {
-        SectionMaterial::Blended(stores.blended.add(BlendedMaterial { base: section.layers.lit(standard), extension: OpaqueDecals { sky: in_sky, ..OpaqueDecals::new(&section.layers) } }))
+    } else if section.alpha_mode == AlphaMode::Blend || needs_layers(section) {
+        SectionMaterial::Blended(stores.actors.blended.add(BlendedMaterial { base: section.layers.lit(standard), extension: OpaqueDecals { sky: in_sky, ..OpaqueDecals::new(&section.layers) } }))
     } else if in_sky {
         SectionMaterial::SkyStandard(stores.sky_standard.add(SkyStandardMaterial { base: standard, extension: SkyStandard {} }))
     } else {

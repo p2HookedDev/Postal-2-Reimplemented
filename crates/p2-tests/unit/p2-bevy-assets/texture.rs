@@ -159,6 +159,17 @@ fn combiners_bake_at_the_larger_size() {
 }
 
 #[test]
+fn a_combined_picture_takes_its_opacity_before_its_mips() {
+    let ops = p2_assets::CombineOps { color: p2_assets::ColorOperation::Add, alpha: p2_assets::AlphaOperation::Material1, invert_mask: false, modulate: 1 };
+    let small = [[10, 0, 0, 255]];
+    let large = [[0, 20, 0, 0]; 4];
+    let wide = [10, 99, 200, 99].map(|alpha| [7, 7, 7, alpha]);
+    let image = texture_combined_with_opacity(ops, (1, 1, &small), (2, 2, &large), None, (4, 1, &wide));
+    assert_eq!((image.width(), image.height(), image.texture_descriptor.mip_level_count), (2, 2, 2));
+    assert_eq!(image.data.unwrap(), [10u8, 200, 10, 200, 105].map(|alpha| [10, 20, 0, alpha]).concat());
+}
+
+#[test]
 fn dxt_needs_whole_blocks() {
     let texture = Texture { format: TextureFormat::Dxt1, palette: None, mips: vec![mip(2, 2, vec![0; 8])], masked: false, clamp: [false; 2], lod_set: 0, min_lod: 0, animation: None };
     assert!(texture_image(&texture, None, TextureDecode::Keep).is_none());

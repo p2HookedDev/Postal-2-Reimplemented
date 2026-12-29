@@ -25,6 +25,7 @@ const WAIT: &str = "Waiting";
 const DONE: &str = "Completed";
 const REPLAY: &str = "Replay";
 const FOLLOW_UP: &str = "FollowUp";
+const REST: &str = "Rest";
 
 fn completion_fixture(tag: &str) -> Vm<Arc<Loader>> {
     let mut p = PackageBuilder::new(PACKAGE);
@@ -96,7 +97,8 @@ fn animated_body(vm: &mut Vm<Arc<Loader>>) -> ObjectId {
     let mesh = vm.stub("Fixture.Body", p2_assets::SKELETAL_MESH_CLASS);
     let follow_up = Sequence { name: vm.intern(FOLLOW_UP), groups: Vec::new(), frames: 4.0, rate: 4.0, has_notifies: false, notifies: Vec::new() };
     vm.media.anims.default_anims.insert(mesh, Some(mesh));
-    vm.media.anims.sequences.insert(mesh, Some(Arc::from([follow_up])));
+    let rest = Sequence { name: vm.intern(REST), ..follow_up.clone() };
+    vm.media.anims.sequences.insert(mesh, Some(Arc::from([follow_up, rest])));
     mesh
 }
 

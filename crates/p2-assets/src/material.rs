@@ -1,10 +1,10 @@
 use p2_package::Package;
 use p2_script::{ObjectProperties, Objects, Resolve, Source};
 
-use crate::{Error, SurfaceClass};
+use crate::material_class::MaterialKind;
+use crate::{Error, MaterialClass, SurfaceClass};
 
 const MATERIAL: &str = "Material";
-const CUBEMAP: &str = "Cubemap";
 const MATERIAL1: &str = "Material1";
 const MATERIAL2: &str = "Material2";
 const MASK: &str = "Mask";
@@ -13,10 +13,13 @@ const COLOR: &str = "Color";
 const DETAIL: &str = "Detail";
 const DETAIL_SCALE: &str = "DetailScale";
 const DIFFUSE: &str = "Diffuse";
+const OPACITY: &str = "Opacity";
 const TWO_SIDED: &str = "TwoSided";
 const SELF_ILLUMINATION: &str = "SelfIllumination";
 const U_OFFSET: &str = "UOffset";
 const V_OFFSET: &str = "VOffset";
+const WORLD_ENV_MAP: u8 = 10;
+const CAMERA_ENV_MAP: u8 = 11;
 const TEX_COORDS_UNCHANGED: u8 = 13;
 const TEX_COORD_SOURCE: &str = "TexCoordSource";
 const TEX_COORD_PROJECTED: &str = "TexCoordProjected";
@@ -234,6 +237,10 @@ pub fn uv_matrix(modifiers: &[UvModifier], seconds: f64, size: [f32; 2]) -> UvMa
 }
 
 impl UvModifier {
+    pub fn inherited(outer: &[Self], new_source: bool) -> impl Iterator<Item = &Self> {
+        outer.iter().filter(move |modifier| !new_source || !matches!(modifier, Self::Projected { .. }))
+    }
+
     pub fn projected_rows(modifiers: &[Self], seconds: f64, size: [f32; 2]) -> [[f32; 4]; 2] {
         let [u, v, w] = uv_matrix(modifiers, seconds, size);
         let plain = |[a, b, c]: [f32; 3]| [a, b, c, 0.0];
@@ -318,6 +325,18 @@ impl FadeLayer {
     }
 }
 
+/// The innermost `OpacityModifier` of a modifier chain. Only a `Shader` below it in the same chain takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpacityOverride {
+    /// 0 clears the shader's own opacity.
+    pub material: i32,
+    /// The opacity does not inherit the texture coordinates above the shader.
+    pub own_coords: bool,
+    /// `material` belongs to a package the walk has left.
+    pub outer: bool,
+    pub diffuse: Option<i32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 #[expect(clippy::struct_excessive_bools, reason = "independent material flags of retail's chain (`darken` the fourth)")]
 pub struct RenderState {
@@ -325,9 +344,11 @@ pub struct RenderState {
     pub two_sided: bool,
     pub uv: Vec<UvModifier>,
     pub opacity: Option<i32>,
+    pub opacity_override: Option<OpacityOverride>,
     pub wet: Option<i32>,
     pub color: Option<[u8; 4]>,
     pub color_blend: bool,
+    pub color_modifier: bool,
     pub darken: bool,
     pub alpha_ref: Option<u8>,
     pub final_blend: Option<FinalBlend>,
@@ -346,6 +367,8 @@ pub struct RenderState {
     pub specular_uv: Vec<UvModifier>,
     pub combiner: Option<i32>,
     pub combiner_uv: usize,
+    pub combiner_uv_stream: Option<u8>,
+    pub combiner_env_map: Option<u8>,
     pub combiner_color: Option<[u8; 4]>,
     pub switch: Option<i32>,
     pub class: SurfaceClass,
@@ -426,59 +449,7 @@ pub fn read_cubemap_faces<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>,
     }))
 }
 
-pub(crate) const MAX_MATERIAL_DEPTH: usize = 16;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MaterialKind {
-    Texture,
-    Shader,
-    FinalBlend,
-    ColorModifier,
-    ConstantColor,
-    FadeColor,
-    VertexColor,
-    Combiner,
-    WetTexture,
-    MaterialSwitch,
-    Modifier,
-    TexPanner,
-    TexRotator,
-    TexOscillator,
-    TexEnvMap,
-    TexScaler,
-    TexCoordSource,
-    OtherTexModifier,
-}
-
-pub fn walked_material_class(name: &str) -> bool {
-    name.eq_ignore_ascii_case(CUBEMAP) || MaterialKind::from_name(name).is_some()
-}
-
-impl MaterialKind {
-    fn from_name(name: &str) -> Option<Self> {
-        Some(match name.to_ascii_lowercase().as_str() {
-            "texture" | "movietexture" | "firetexture" | "icetexture" | "wavetexture" | "scriptedtexture" => Self::Texture,
-            "shader" => Self::Shader,
-            "finalblend" => Self::FinalBlend,
-            "colormodifier" => Self::ColorModifier,
-            "constantcolor" => Self::ConstantColor,
-            "fadecolor" => Self::FadeColor,
-            "vertexcolor" => Self::VertexColor,
-            "combiner" => Self::Combiner,
-            "wettexture" => Self::WetTexture,
-            "materialswitch" => Self::MaterialSwitch,
-            "modifier" | "opacitymodifier" | "mattypemodifier" => Self::Modifier,
-            "texpanner" => Self::TexPanner,
-            "texrotator" => Self::TexRotator,
-            "texoscillator" => Self::TexOscillator,
-            "texenvmap" => Self::TexEnvMap,
-            "texscaler" => Self::TexScaler,
-            "texcoordsource" => Self::TexCoordSource,
-            "texmodifier" | "texmatrix" => Self::OtherTexModifier,
-            _ => return None,
-        })
-    }
-}
+pub const MAX_MATERIAL_DEPTH: usize = 16;
 
 pub fn base_texture<'a, R: Resolve + ?Sized>(
     objects: &mut Objects<'a, R>,
@@ -496,10 +467,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             _ => pkg.exports.get(current as usize - 1).ok_or(Error::BadReference(current))?,
         };
         let name = pkg.object_name(export.class_index).unwrap_or_default();
-        if name.eq_ignore_ascii_case(CUBEMAP) {
-            return Ok(BaseTexture::Cubemap(current));
-        }
-        let Some(class) = MaterialKind::from_name(name) else { return Ok(BaseTexture::None) };
+        let Some(class) = MaterialClass::from_name(name).and_then(MaterialClass::kind) else { return Ok(BaseTexture::None) };
         if walk == MaterialWalk::ModifiersOnly {
             let stop = match class {
                 MaterialKind::Combiner => Some(StopKind::Combiner),
@@ -518,8 +486,12 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
                 if state.combiner.is_none() {
                     state.combiner = Some(current);
                     state.combiner_uv = state.uv.len();
+                    state.combiner_uv_stream = state.uv_stream;
+                    state.combiner_env_map = state.env_map;
                     state.combiner_color = state.color;
+                    state.opacity_override = state.opacity_override.filter(|held| held.diffuse.is_some());
                 }
+                state.coords_named = false;
             }
             MaterialKind::WetTexture => {
                 state.wet.get_or_insert(current);
@@ -530,7 +502,9 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             _ => {}
         }
         let object = objects.read(src, current as usize - 1)?;
+        let outer_chain = state.combiner.is_none() && state.static_light_1x.is_none();
         let follow: &[&str] = match class {
+            MaterialKind::Cubemap => return Ok(BaseTexture::Cubemap(current)),
             MaterialKind::Texture => {
                 texture_state(&object, pkg, state);
                 return Ok(BaseTexture::Texture(current));
@@ -551,7 +525,23 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
             MaterialKind::ColorModifier => {
                 state.two_sided |= object.bool("RenderTwoSided");
                 state.color_blend |= object.bool("AlphaBlend");
-                state.multiply_color(object.color(COLOR));
+                if outer_chain {
+                    state.color_modifier = true;
+                    state.color = Some(object.color(COLOR));
+                } else {
+                    state.multiply_color(object.color(COLOR));
+                }
+                &[MATERIAL]
+            }
+            MaterialKind::OpacityModifier => {
+                if outer_chain {
+                    state.opacity_override = Some(OpacityOverride {
+                        material: object.reference_in(OPACITY, pkg),
+                        own_coords: object.bool("bOverrideTexModifier"),
+                        outer: false,
+                        diffuse: None,
+                    });
+                }
                 &[MATERIAL]
             }
             MaterialKind::Combiner => match ColorOperation::from_byte(object.byte(COMBINE_OPERATION)) {
@@ -610,7 +600,7 @@ fn texture_state(object: &ObjectProperties, pkg: &Package, state: &mut RenderSta
 }
 
 fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> &'static [&'static str] {
-    let (diffuse, detail, specular, opacity) = (object.reference_in(DIFFUSE, pkg), object.reference_in(DETAIL, pkg), object.reference_in("Specular", pkg), object.reference_in("Opacity", pkg));
+    let (diffuse, detail, specular) = (object.reference_in(DIFFUSE, pkg), object.reference_in(DETAIL, pkg), object.reference_in("Specular", pkg));
     state.two_sided |= object.bool(TWO_SIDED);
     state.wireframe |= object.bool("Wireframe");
     if detail != 0 {
@@ -620,8 +610,18 @@ fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> 
         let mask = object.reference_in("SpecularityMask", pkg);
         state.specular.get_or_insert(SpecularLayer { material: specular, mask, mask_is_diffuse: mask != 0 && mask == diffuse });
     }
-    if opacity != 0 && opacity != diffuse {
-        state.opacity.get_or_insert(opacity);
+    let outermost = state.combiner.is_none() && state.static_light_1x.is_none();
+    let (opacity, other_package) = match &mut state.opacity_override {
+        _ if !outermost => (0, false),
+        Some(held) => {
+            held.diffuse = Some(diffuse);
+            (held.material, held.outer)
+        }
+        None => (object.reference_in(OPACITY, pkg), false),
+    };
+    // Equal references of two packages can name different objects.
+    if opacity != 0 && (other_package || opacity != diffuse) {
+        state.opacity = Some(opacity);
     }
     let output = OutputBlending::from_byte(object.byte("OutputBlending"));
     let blending = match output {
@@ -652,10 +652,13 @@ fn shader(object: &ObjectProperties, pkg: &Package, state: &mut RenderState) -> 
 
 fn final_blend(object: &ObjectProperties, state: &mut RenderState) -> &'static [&'static str] {
     let alpha_ref = object.bool("AlphaTest").then(|| object.byte("AlphaRef"));
-    state.two_sided |= object.bool(TWO_SIDED);
-    if let Some(alpha_ref) = alpha_ref {
-        state.alpha_ref.get_or_insert(alpha_ref);
+    // Each inner FinalBlend replaces the previous pass as a unit.
+    if state.final_blend.is_some() {
+        state.blending = None;
+        state.two_sided = false;
     }
+    state.two_sided |= object.bool(TWO_SIDED);
+    state.alpha_ref = alpha_ref;
     let frame_buffer = FrameBufferBlending::from_byte(object.byte("FrameBufferBlending"));
     state.final_blend = Some(FinalBlend { blending: frame_buffer, alpha_ref });
     state.depth = Some(Depth { write: object.bool("ZWrite"), test: object.bool("ZTest") });
@@ -672,14 +675,19 @@ fn final_blend(object: &ObjectProperties, state: &mut RenderState) -> &'static [
 
 fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut RenderState) {
     let (float, byte) = (|name| object.float(name), |name| object.byte(name));
-    if state.uv_stream.is_none() {
-        let source = if class == MaterialKind::TexCoordSource { u8::try_from(object.int("SourceChannel")).unwrap_or(0) } else { byte(TEX_COORD_SOURCE) };
-        if source < 8 {
-            state.uv_stream = Some(source);
-        }
-    }
-    if !state.coords_named && byte(TEX_COORD_SOURCE) != TEX_COORDS_UNCHANGED {
+    let source = match class {
+        MaterialKind::TexCoordSource => u8::try_from(object.int("SourceChannel")).ok().filter(|&source| source < 8).unwrap_or(0),
+        MaterialKind::TexEnvMap => if byte("EnvMapType") == 0 { WORLD_ENV_MAP } else { CAMERA_ENV_MAP },
+        _ => byte(TEX_COORD_SOURCE),
+    };
+    if !state.coords_named && source != TEX_COORDS_UNCHANGED {
         state.coords_named = true;
+        state.uv_stream = (source < 8).then_some(source);
+        state.env_map = match source {
+            WORLD_ENV_MAP => Some(0),
+            CAMERA_ENV_MAP => Some(1),
+            _ => None,
+        };
         if object.bool(TEX_COORD_PROJECTED)
             && let Some(count) = TexCoordCount::from_byte(byte(TEX_COORD_COUNT))
         {
@@ -715,9 +723,6 @@ fn tex_modifier(class: MaterialKind, object: &ObjectProperties, state: &mut Rend
                 kind: [byte("UOscillationType"), byte("VOscillationType")].map(OscillationType::from_byte),
                 offset: [float(U_OFFSET), float(V_OFFSET)],
             });
-        }
-        MaterialKind::TexEnvMap => {
-            state.env_map.get_or_insert(byte("EnvMapType"));
         }
         MaterialKind::TexScaler => {
             let scale = [float("UScale"), float("VScale")];

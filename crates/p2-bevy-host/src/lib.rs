@@ -34,6 +34,7 @@ impl bevy::app::Plugin for FrameOrderPlugin {
             .configure_sets(Update, p2_render::lighting::coronas::CoronaSystems.in_set(play::PlaySystems::Placed))
             .configure_sets(Update, animation::AnimationSystems::Pose.after(MainViewSystems::Camera).run_if(map::not_loading))
             .configure_sets(PostUpdate, p2_render::world::view::SceneViewSystems::Overlays.after(play::PlaySystems::Present))
+            .configure_sets(PostUpdate, p2_render::world::view::SceneViewSystems::SkinColors.after(play::PlaySystems::Present))
             .configure_sets(PostUpdate, p2_render::modern::ModernFlagSystems.after(play::PlaySystems::Present))
             .configure_sets(PostUpdate, p2_render::lighting::actor_light::ActorLightRecordSystems.after(play::PlaySystems::Present))
             .configure_sets(PostUpdate, p2_render::effects::wounds::WoundsSystems.in_set(map::MapSystems::Present))

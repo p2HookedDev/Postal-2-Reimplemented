@@ -59,6 +59,10 @@ pub struct MeshSection {
 }
 
 impl StaticMesh {
+    pub fn uv_stream(&self, stream: u8) -> Option<&[[f32; 2]]> {
+        self.uvs.get(usize::from(stream))?.get(..self.positions.len())
+    }
+
     pub fn section_triangles(&self, section: MeshSection) -> impl Iterator<Item = [u16; 3]> + '_ {
         let indices = self.indices.get(usize::from(section.first_index)..).unwrap_or_default();
         let step = if section.is_strip { 1 } else { 3 };

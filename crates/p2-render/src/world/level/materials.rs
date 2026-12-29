@@ -11,12 +11,14 @@ use p2_package::PackageId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::SceneAssets;
+use super::switches::is_switch;
 use crate::world::scene::{MaterialImages, ModelView, WorldPassUse};
 use crate::world::shader_layers::{STAGE_CUBE, STAGE_TEXTURES, StageCoords, StageImages, StageSlot};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SkinMaterial {
     Path(String),
+    Constant { color: [u8; 4], two_sided: bool, alpha_blend: bool },
     Combined(CombinedSkin),
     Tinted(TintedSkin),
 }
@@ -31,9 +33,20 @@ pub struct TintedSkin {
 
 impl TintedSkin {
     pub(crate) fn apply(&self, images: &mut MaterialImages) {
-        images.state.multiply_color(self.color);
-        images.state.two_sided |= self.two_sided;
-        images.state.color_blend |= self.alpha_blend;
+        let state = &mut images.state;
+        state.two_sided |= self.two_sided;
+        state.color_blend |= self.alpha_blend;
+        if state.color_modifier {
+            return;
+        }
+        let tinted = |inner: Option<[u8; 4]>| Some(inner.map_or(self.color, |inner| std::array::from_fn(|i| p2_math::mul_byte_round(self.color[i], inner[i]))));
+        if state.combiner.is_some() {
+            state.combiner_color = tinted(state.combiner_color);
+        }
+        if let Some(fade) = &mut state.fade {
+            fade.outer = tinted(fade.outer);
+        }
+        state.multiply_color(self.color);
     }
 }
 
@@ -46,10 +59,10 @@ pub struct CombinedSkin {
 }
 
 impl SkinMaterial {
-    pub(crate) fn path(&self) -> Option<&str> {
+    pub fn take_color(&mut self) -> Option<[u8; 4]> {
         match self {
-            Self::Path(path) => Some(path),
-            Self::Combined(_) | Self::Tinted(_) => None,
+            Self::Constant { color, .. } | Self::Tinted(TintedSkin { color, .. }) => Some(std::mem::replace(color, [255; 4])),
+            Self::Combined(_) | Self::Path(_) => None,
         }
     }
 }
@@ -71,10 +84,27 @@ impl MaterialCache {
     pub fn images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, package: PackageId, material: i32) -> Option<MaterialImages> {
         entry_cell(&self.cache, (package, material))
             .get_or_init(|| {
-                let (source, state) = game.material_source(package, material)?;
+                let (mut source, mut state) = game.material_source(package, material)?;
+                if is_switch(game, package, material)
+                    && let Some(switch) = game.export_of(package, material)
+                    && source.switch != Some(switch)
+                {
+                    source.switch = Some(switch);
+                    source.stages = source.stages.filter(|_| source.texture.is_none());
+                    state.switch = Some(export_reference(switch.1));
+                }
                 Some(MaterialImages { state, ..self.source_images(game, t, source)? })
             })
             .clone()
+    }
+
+    pub fn skin_at<S: SceneAssets>(&self, game: &mut Game, t: &mut S, skins: &[Option<SkinMaterial>], slot: usize) -> Option<MaterialImages> {
+        let skin = skins.get(slot)?.as_ref()?;
+        let mut images = self.skin_images(game, t, skin)?;
+        if !images.state.color_modifier && matches!(skin, SkinMaterial::Tinted(_) | SkinMaterial::Constant { .. }) {
+            images.skin_slot = Some(slot);
+        }
+        Some(images)
     }
 
     pub fn skin_images<S: SceneAssets>(&self, game: &mut Game, t: &mut S, skin: &SkinMaterial) -> Option<MaterialImages> {
@@ -82,6 +112,10 @@ impl MaterialCache {
             SkinMaterial::Path(path) => {
                 let (package, export) = game.export_by_path(path)?;
                 self.images(game, t, package, export_reference(export))
+            }
+            &SkinMaterial::Constant { color, two_sided, alpha_blend } => {
+                let state = RenderState { color: Some(color), two_sided, color_blend: alpha_blend, ..RenderState::default() };
+                Some(MaterialImages { state, ..self.source_images(game, t, TextureSource::default())? })
             }
             SkinMaterial::Combined(combined) => {
                 let materials = [game.export_by_path(&combined.material1)?, game.export_by_path(&combined.material2)?];
@@ -116,7 +150,7 @@ impl MaterialCache {
                     Some((cube, specular_params(source)?))
                 });
                 let stages = source.stages.and_then(|combiner| self.stage_images(game, t, combiner)).map(Arc::new);
-                Some(MaterialImages { image: handle, glow, detail, specular, stages, state: RenderState::default() })
+                Some(MaterialImages { image: handle, glow, detail, specular, stages, skin_slot: None, state: RenderState::default() })
             })
             .clone()
     }
@@ -200,3 +234,7 @@ pub fn mark_restyled<'a>(models: &mut [ModelView], switches: impl Iterator<Item 
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-render/world/level/materials.rs"]
+mod tests;

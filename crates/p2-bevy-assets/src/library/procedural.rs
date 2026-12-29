@@ -1,5 +1,5 @@
 use super::*;
-use p2_assets::{read_fire_params, read_ice_params};
+use p2_assets::{MaterialClass, read_fire_params, read_ice_params};
 use p2_render_cpu::{FireSim, IceSim, WaterSim};
 
 const MIN_FRAME_RATE: &str = "MinFrameRate";
@@ -17,10 +17,10 @@ enum ProceduralKind {
 
 impl ProceduralKind {
     fn from_class(name: &str) -> Option<Self> {
-        Some(match name.to_ascii_lowercase().as_str() {
-            "firetexture" => Self::Fire,
-            "icetexture" => Self::Ice,
-            "wavetexture" => Self::Wave,
+        Some(match MaterialClass::from_name(name)? {
+            MaterialClass::FireTexture => Self::Fire,
+            MaterialClass::IceTexture => Self::Ice,
+            MaterialClass::WaveTexture => Self::Wave,
             _ => return None,
         })
     }

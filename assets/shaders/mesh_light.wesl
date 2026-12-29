@@ -16,7 +16,7 @@ import package::p2_render::sun_shadow::{sun_found, sun_index};
 import package::p2_render::shadow_common::world_lookup;
 import package::p2_render::surface::{modern_light, modern_surface, pooled_unlit};
 import package::p2_render::color::{to_display, to_linear};
-import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, fogged_light, light_pass_fog, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, test_blend_alpha, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::glow::tag_glow;
 import package::p2_render::modern_flag::modern_flag;
@@ -49,6 +49,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         color.a *= in.color.a;
     }
 }
+    test_blend_alpha(layers.blend_cutoff, color.a);
 @if(MAY_DISCARD && !DEBUG_VIEWS)
     _ = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, color);
 @if((P2_SEE_THROUGH || BLEND_PREMULTIPLIED_ALPHA) && !DEBUG_VIEWS) {

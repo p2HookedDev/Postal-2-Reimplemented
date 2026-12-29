@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use bevy::asset::Handle;
 use bevy::material::AlphaMode;
 use bevy::math::Vec3;
 use bevy::mesh::Mesh;
@@ -13,11 +12,11 @@ use p2_math::{Rotator, Vector};
 use p2_package::{Package, PackageId};
 use p2_render_cpu::{AntiportalActor, MeshPlacement, instance_fits};
 use super::{MaterialCache, PendingAssets, SceneAssets, SkinMaterial};
-use super::mesh_sections::use_uv_stream;
+use super::mesh_sections::static_section;
 use crate::lighting::actor_light::{ActorLit, LightEnvironment, MeshLighting, keep_for_relighting};
 use crate::world::components::{FollowActor, StaticMeshLod};
 use crate::world::level_collision::{MaskedCaster, masked_triangles};
-use crate::world::scene::{ModelView, MovingModel, SectionView, ZoneCulled, merged_box, points_box};
+use crate::world::scene::{MaterialImages, ModelView, MovingModel, SectionView, ZoneCulled, merged_box, points_box};
 
 const CELL: f32 = 2048.0;
 
@@ -66,7 +65,7 @@ pub struct StaticLevel<'a> {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct BatchKey {
     material: String,
-    has_uvs: bool,
+    uv_sets: [bool; 2],
     has_colors: bool,
     zones: Option<Vec<u8>>,
 }
@@ -86,13 +85,44 @@ pub struct StaticParts {
     pub lit_actors: usize,
 }
 
+impl StaticParts {
+    fn batch(&mut self, (section, view, material): (&Mesh, &SectionView, &str), transform: &Transform, colors: Option<&[[f32; 4]]>, culled: Option<&ZoneCulled>) {
+        let reach = culled.map_or(([0.0; 3], [0.0; 3]), |zone| (zone.min, zone.max));
+        let key = BatchKey {
+            material: material.to_owned(),
+            uv_sets: [Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_UV_1].map(|set| section.attribute(set).is_some()),
+            has_colors: colors.is_some(),
+            zones: culled.map(|zone| zone.zones.clone()),
+        };
+        let (_, batch, held) = self.batches.entry(key).or_insert_with(|| (view.clone(), MeshBatch::default(), reach));
+        batch.push(section, transform, colors);
+        *held = merged_box(*held, reach);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PlacedSkin {
+    /// Reference 0 draws the mesh's own material.
+    Packaged((PackageId, i32)),
+    Made(SkinMaterial),
+}
+
+fn section_images(game: &mut Game, t: &mut PendingAssets, cache: &MaterialCache, skin: Option<&PlacedSkin>, (mesh_id, material): (PackageId, Option<i32>)) -> Option<MaterialImages> {
+    let override_images = match skin {
+        Some(&PlacedSkin::Packaged((package, skin))) if skin != 0 => cache.images(game, t, package, skin),
+        Some(PlacedSkin::Made(skin)) => cache.skin_images(game, t, skin),
+        Some(PlacedSkin::Packaged(_)) | None => None,
+    };
+    override_images.or_else(|| cache.images(game, t, mesh_id, material?))
+}
+
 #[expect(clippy::too_many_lines, reason = "one mesh's sections, its lamp casters and every way a placing of it is drawn")]
 fn static_mesh_models(
     game: &mut Game,
     t: &mut PendingAssets,
     cache: &MaterialCache,
     level: &StaticLevel,
-    ((mesh_package, reference), skins): ((PackageId, i32), Vec<(PackageId, i32)>),
+    ((mesh_package, reference), skins): ((PackageId, i32), Vec<PlacedSkin>),
     placements: Vec<MeshPlacing<Option<i32>>>,
     parts: &mut StaticParts,
 ) -> bool {
@@ -105,17 +135,10 @@ fn static_mesh_models(
     let Some((mesh_id, mesh, materials)) = mesh else { return false };
     let sphere = crate::lighting::actor_light::mesh_sphere(&mesh);
     let mut base = static_mesh_to_meshes(&mesh);
-    let textures: Vec<_> = (0..base.len())
-        .map(|i| match skins.get(i).filter(|(_, skin)| *skin != 0) {
-            Some(&(skin_package, skin)) => cache.images(game, t, skin_package, skin),
-            None => materials.get(i).and_then(|&material| cache.images(game, t, mesh_id, material)),
-        })
-        .collect();
-    for (section, found) in base.iter_mut().zip(&textures) {
-        use_uv_stream(section, &mesh, found.as_ref());
-    }
-    let views: Vec<SectionView> =
-        textures.iter().map(|found| SectionView { no_scene_lights: true, ..SectionView::textured(Handle::default(), found.clone()) }).collect();
+    let views: Vec<_> = base.iter_mut().enumerate().map(|(i, section)| {
+        let found = section_images(game, t, cache, skins.get(i), (mesh_id, materials.get(i).copied()));
+        SectionView { no_scene_lights: true, ..static_section(section, &mesh, found) }
+    }).collect();
     let blended: Vec<bool> = views.iter().map(|view| !matches!(view.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_))).collect();
     let material_keys: Vec<String> = views.iter().map(SectionView::material_key).collect();
     let sections = |t: &mut PendingAssets, lighting: Option<&[[u8; 4]]>, relit: bool, mirrored: bool, keep: &dyn Fn(usize) -> bool| -> Vec<SectionView> {
@@ -216,19 +239,10 @@ fn static_mesh_models(
         }
         let colors = lighting.as_deref().map(lighting_colors);
         let culled = zone.as_ref().filter(|zone| !zone.zones.is_empty());
-        let reach = culled.map_or(([0.0; 3], [0.0; 3]), |zone| (zone.min, zone.max));
         for (i, section) in base.iter().enumerate().filter(|&(i, _)| !blended[i]) {
             let view = &views[i];
             let colors = colors.as_deref().filter(|_| !view.fullbright).map(|colors| view.layers.vertex_colors(colors, &mesh));
-            let key = BatchKey {
-                material: material_keys[i].clone(),
-                has_uvs: section.attribute(Mesh::ATTRIBUTE_UV_0).is_some(),
-                has_colors: colors.is_some(),
-                zones: culled.map(|zone| zone.zones.clone()),
-            };
-            let (_, batch, held) = parts.batches.entry(key).or_insert_with(|| (view.clone(), MeshBatch::default(), reach));
-            batch.push(section, &transform, colors.as_deref());
-            *held = merged_box(*held, reach);
+            parts.batch((section, view, &material_keys[i]), &transform, colors.as_deref(), culled);
         }
         if blended.contains(&true) {
             match lighting {
@@ -249,7 +263,7 @@ pub fn resolve_mesh_paths(
     game: &mut Game,
     id: PackageId,
     mesh_paths: BTreeMap<(String, Vec<Option<SkinMaterial>>), Vec<MeshPlacing<Option<String>>>>,
-    placements: &mut BTreeMap<((PackageId, i32), Vec<(PackageId, i32)>), Vec<MeshPlacing<Option<i32>>>>,
+    placements: &mut BTreeMap<((PackageId, i32), Vec<PlacedSkin>), Vec<MeshPlacing<Option<i32>>>>,
 ) -> usize {
     let mut missing = 0;
     for ((mesh, skins), actors) in mesh_paths {
@@ -259,7 +273,14 @@ pub fn resolve_mesh_paths(
             missing += 1;
             continue;
         };
-        let skins = skins.iter().map(|skin| skin.as_ref().and_then(SkinMaterial::path).and_then(&mut export).unwrap_or((id, 0))).collect();
+        let skins = skins
+            .into_iter()
+            .map(|skin| match skin {
+                Some(SkinMaterial::Path(path)) => PlacedSkin::Packaged(export(&path).unwrap_or((id, 0))),
+                Some(made) => PlacedSkin::Made(made),
+                None => PlacedSkin::Packaged((id, 0)),
+            })
+            .collect();
         let actors = actors
             .into_iter()
             .map(|MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod, shadow_cast }| {
@@ -293,7 +314,7 @@ pub fn static_models(
     t: &mut PendingAssets,
     cache: &MaterialCache,
     level: &StaticLevel,
-    placements: BTreeMap<((PackageId, i32), Vec<(PackageId, i32)>), Vec<MeshPlacing<Option<i32>>>>,
+    placements: BTreeMap<((PackageId, i32), Vec<PlacedSkin>), Vec<MeshPlacing<Option<i32>>>>,
 ) -> (StaticParts, usize, usize) {
     let (mut parts, mut missing) = (StaticParts::default(), 0);
     for (mesh, placements) in placements {
@@ -311,3 +332,7 @@ pub fn static_models(
     }
     (parts, missing, merged)
 }
+
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-render/world/level/static_meshes.rs"]
+mod tests;

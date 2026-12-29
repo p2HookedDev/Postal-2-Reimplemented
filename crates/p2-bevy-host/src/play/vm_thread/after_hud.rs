@@ -174,7 +174,7 @@ impl Simulation {
         self.lights.update_lists(vm, new);
         self.audio.update_volumes(vm, new);
         self.particles.update_fluids(vm, new, &mut frame.particles);
-        self.scene.pass_switches(vm, new, frame);
+        self.scene.pass_switches(vm, frame);
         self.lights.show_coronas(&mut self.vm, self.view, frame);
     }
 

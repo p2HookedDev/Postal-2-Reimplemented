@@ -18,7 +18,7 @@ use p2_math::Bounds;
 
 use crate::lighting::actor_light::{ActorLit, LightEnvironment};
 use crate::world::components::FollowBone;
-use crate::world::shader_layers::{Layers, Staged};
+use crate::world::shader_layers::{Layers, StageCoords, Staged};
 use crate::world::terrain_material::TerrainPassLayer;
 use p2_render_cpu::AntiportalActor;
 use p2_handoff::ObjectId;
@@ -118,6 +118,7 @@ pub struct MaterialImages {
     pub specular: Option<(Handle<Image>, p2_bevy_assets::library::SpecularParams)>,
     pub stages: Option<Arc<crate::world::shader_layers::StageImages>>,
     pub state: RenderState,
+    pub skin_slot: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,6 +162,16 @@ pub struct Skin {
     pub bind: Arc<[Transform]>,
 }
 
+// Texels pass above the reference: half a step over it keeps an alpha equal to it out.
+fn cutoff(alpha_ref: u8) -> f32 {
+    (f32::from(alpha_ref) + 0.5) / 255.0
+}
+
+fn blend_cutoff(state: &RenderState, mode: AlphaMode) -> f32 {
+    let blends = matches!(mode, AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply);
+    state.final_blend.filter(|_| blends).and_then(|last| last.alpha_ref).map_or(0.0, cutoff)
+}
+
 pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
     let blending = match state.blending.unwrap_or(Blending::Opaque) {
         Blending::Opaque | Blending::Masked if state.color_blend => Blending::Alpha,
@@ -168,8 +179,7 @@ pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
     };
     match blending {
         Blending::Opaque => AlphaMode::Opaque,
-        // Texels pass above the reference: half a step over it keeps an alpha equal to it out.
-        Blending::Masked => AlphaMode::Mask((f32::from(state.alpha_ref.unwrap_or(127)) + 0.5) / 255.0),
+        Blending::Masked => AlphaMode::Mask(cutoff(state.alpha_ref.unwrap_or(127))),
         Blending::Alpha => AlphaMode::Blend,
         Blending::Additive => AlphaMode::Add,
         Blending::Modulate => AlphaMode::Multiply,
@@ -182,12 +192,15 @@ impl MaterialImages {
         let layers = Layers::for_state(self.detail.clone(), self.specular.clone(), &self.state);
         let Some(images) = self.stages.clone() else { return layers };
         let outer_uv = self.state.uv[..self.state.combiner_uv.min(self.state.uv.len())].to_vec();
-        layers.with_stages(Staged { images, outer_uv, tint: linear_tint(self.state.combiner_color) })
+        layers.with_stages(Staged { images, outer_uv, inherited: StageCoords::above(&self.state), tint: linear_tint(self.state.combiner_color) })
     }
 }
 
 pub(crate) fn linear_tint(color: Option<[u8; 4]>) -> [f32; 4] {
-    color.map_or([1.0; 4], |color| color.map(|c| p2_math::display_to_linear(f32::from(c) / 255.0)))
+    color.map_or([1.0; 4], |[r, g, b, a]| {
+        let rgb = |c| p2_math::display_to_linear(f32::from(c) / 255.0);
+        [rgb(r), rgb(g), rgb(b), f32::from(a) / 255.0]
+    })
 }
 
 impl SectionView {
@@ -195,7 +208,12 @@ impl SectionView {
         let state = found.as_ref().map(|found| found.state.clone()).unwrap_or_default();
         let alpha_mode = alpha_mode(&state);
         let mut layers = found.as_ref().map_or_else(|| Layers::for_state(None, None, &state), MaterialImages::layers);
+        if let Some(slot) = found.as_ref().and_then(|images| images.skin_slot) {
+            let color = if layers.stages.is_some() { state.combiner_color } else { state.color };
+            layers.skin_color = Some(crate::world::shader_layers::SkinColor { slot, inner: color.unwrap_or([255; 4]), actor: None });
+        }
         layers.params = with_class(layers.params, state.class);
+        layers.params.blend_cutoff = blend_cutoff(&state, alpha_mode);
         Self {
             mesh,
             glow: found.as_ref().and_then(|found| found.glow.clone()),
@@ -221,6 +239,12 @@ impl SectionView {
 
     pub(crate) fn emissive(&self) -> LinearRgba {
         if self.glow.is_some() { LinearRgba::WHITE } else { LinearRgba::BLACK }
+    }
+
+    pub fn bind_skin_color(&mut self, actor: ObjectId, call: Option<usize>) {
+        if let Some(skin) = &mut self.layers.skin_color {
+            skin.actor = Some((actor, call));
+        }
     }
 
     pub(crate) fn material_key(&self) -> String {

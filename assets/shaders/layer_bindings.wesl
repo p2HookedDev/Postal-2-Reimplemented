@@ -95,6 +95,12 @@ fn premultiplied(flags: u32) -> bool {
     return (flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED;
 }
 
+fn test_blend_alpha(cutoff: f32, alpha: f32) {
+    if alpha < cutoff {
+        discard;
+    }
+}
+
 fn clear_texel(in: VertexOutput, flags: u32, color: vec4<f32>, material_class: f32) -> bool {
     if !is_see_through(flags) || color.a > 0.0 || material_class == GLASS_CLASS {
         return false;

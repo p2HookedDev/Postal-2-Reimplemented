@@ -152,6 +152,14 @@ impl SkyLook for MeshLitMaterial {
     }
 }
 
+impl SkyLook for BlendedMaterial {
+    type Sky = Self;
+
+    fn sky_look(&self) -> Self {
+        Self { extension: OpaqueDecals { sky: true, ..self.extension.clone() }, base: self.base.clone() }
+    }
+}
+
 impl SkyLook for ActorLitMaterial {
     type Sky = Self;
 

@@ -238,7 +238,7 @@ pub(super) struct SceneReads {
     warp_links_sent: Vec<p2_render::world::scene::WarpLink>,
     sky_fallback: Option<ObjectId>,
     sky_sent: Option<p2_render::world::scene::SkyPlace>,
-    switches: Vec<(ObjectId, Option<Option<ObjectId>>)>,
+    switches: FxHashMap<ObjectId, Option<ObjectId>>,
 }
 
 pub(super) struct AudioReads {

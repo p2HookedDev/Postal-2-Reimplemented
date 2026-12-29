@@ -19,7 +19,7 @@ pub use materials::{CombinedSkin, MaterialCache, SkinMaterial, SwitchImage, Tint
 pub use mesh_sections::{SectionChunks, Skinning, sections_of_static_mesh, skeletal_draw_meshes, skeletal_mesh_sections, skeletal_sections, vertex_model};
 pub use vertex_mesh::{FrameMix, VertexModel, VertexPart, VertexSequence, frame_points, point_normals};
 pub use switches::{MaterialSwitches, switch_materials};
-pub use static_meshes::{MeshPlacing, Placement, StaticLevel, StaticParts, antiportal_actors, resolve_mesh_paths, static_models};
+pub use static_meshes::{MeshPlacing, PlacedSkin, Placement, StaticLevel, StaticParts, antiportal_actors, resolve_mesh_paths, static_models};
 pub use terrain::{TerrainParts, TerrainZones, terrain_models};
 
 pub fn static_collision(

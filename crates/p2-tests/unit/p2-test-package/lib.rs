@@ -39,3 +39,40 @@ fn written_package_parses() {
     assert_eq!(run.base.script_size, 11);
     assert_eq!(run.base.script.len(), 8);
 }
+
+#[test]
+fn a_color_is_tagged_with_its_struct_name_and_stored_blue_first() {
+    let mut builder = PackageBuilder::new("Fixture");
+    let class = builder.class("Paint", None);
+    let object = builder.object(class, "Red");
+    builder.default_value(object, "Color", DefaultValue::Color([1, 2, 3, 4]));
+    let bytes = builder.bytes();
+    let package = Package::parse(&bytes).unwrap();
+    let mut r = package.export_reader(&bytes, &package.exports[object as usize - 1]).unwrap();
+    let tag = package.read_tag(&mut r).unwrap().unwrap();
+    assert_eq!((tag.kind, tag.size), (Some(TagKind::Struct), 4));
+    assert_eq!(tag.struct_name.map(|name| package.name(name)), Some("Color"));
+    assert_eq!(r.bytes(tag.size).unwrap(), [3, 2, 1, 4]);
+}
+
+#[test]
+fn texture_mips_skip_to_their_dimensions_after_the_object_tags() {
+    let mut builder = PackageBuilder::new("Fixture");
+    let class = builder.class("Texture", None);
+    let mips = vec![([8, 4], vec![12; 128]), ([4, 2], vec![20; 32])];
+    let texture = builder.texture(class, "Wall", mips.clone());
+    let bytes = builder.bytes();
+    let package = Package::parse(&bytes).unwrap();
+    let mut r = package.export_reader(&bytes, &package.exports[texture as usize - 1]).unwrap();
+    assert!(package.read_tag(&mut r).unwrap().is_none());
+    assert_eq!(r.count().unwrap(), mips.len());
+    for (size, pixels) in mips {
+        let skip = r.u32().unwrap();
+        let size_bytes = r.count().unwrap();
+        assert_eq!(r.bytes(size_bytes).unwrap(), pixels);
+        assert_eq!(r.pos(), skip as usize);
+        assert_eq!([r.u32().unwrap(), r.u32().unwrap()], size);
+        assert_eq!(r.bytes(2).unwrap(), size.map(|d| d.ilog2() as u8));
+    }
+    assert!(r.at_end());
+}

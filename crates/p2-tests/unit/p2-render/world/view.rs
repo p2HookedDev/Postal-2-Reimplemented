@@ -13,6 +13,50 @@ fn drawn_as(state: RenderState) -> SectionView {
     SectionView::textured(Handle::default(), Some(MaterialImages { state, ..MaterialImages::default() }))
 }
 
+fn cut(blending: Blending, frame_buffer: p2_assets::FrameBufferBlending) -> RenderState {
+    RenderState { blending: Some(blending), final_blend: Some(p2_assets::FinalBlend { blending: frame_buffer, alpha_ref: Some(100) }), two_sided: true, ..Default::default() }
+}
+
+fn skinned(section: SectionView) -> SectionView {
+    SectionView { no_scene_lights: true, skin: Some(Skin { inverse_bindposes: Handle::default(), bind: Arc::from([]) }), ..section }
+}
+
+#[test]
+fn a_blended_alpha_test_reaches_bsp_mesh_and_actor_materials() {
+    use bevy::ecs::system::SystemState;
+    use crate::lighting::actor_light::HardwareLighting;
+    use crate::world::scene::SectionSource;
+    use p2_assets::FrameBufferBlending;
+
+    let mut app = view_app();
+    crate::modern::add_modern_flags(&mut app);
+    app.update();
+    let mut state = SystemState::<SectionMaterials>::new(app.world_mut());
+    let mut cache = FxHashMap::default();
+    for (blending, frame_buffer, mode) in [
+        (Blending::Alpha, FrameBufferBlending::AlphaBlend, AlphaMode::Blend),
+        (Blending::Additive, FrameBufferBlending::Translucent, AlphaMode::Add),
+        (Blending::Modulate, FrameBufferBlending::Modulate, AlphaMode::Multiply),
+    ] {
+        let section = drawn_as(cut(blending, frame_buffer));
+        let cutoff = section.layers.params.blend_cutoff;
+        assert!(cutoff > 0.0);
+        let bsp = SectionView { no_scene_lights: true, fullbright: true, source: SectionSource::LevelBsp, ..section.clone() };
+        let mesh = SectionView { no_scene_lights: true, ..section.clone() };
+        let fullbright = SectionView { no_scene_lights: true, fullbright: true, ..section.clone() };
+        let [bsp, mesh, fullbright] = [bsp, mesh, fullbright].map(|section| scene_section_material(&section, Vec3::ZERO, None, &mut state.get_mut(app.world_mut()).unwrap(), &mut cache));
+        let world = app.world();
+        let (SectionMaterial::Lightmapped(bsp), SectionMaterial::MeshLit(mesh), SectionMaterial::Blended(fullbright)) = (bsp, mesh, fullbright) else { panic!() };
+        let bsp = world.resource::<Assets<LightmappedMaterial>>().get(&bsp).unwrap();
+        let mesh = world.resource::<Assets<MeshLitMaterial>>().get(&mesh).unwrap();
+        let fullbright = world.resource::<Assets<BlendedMaterial>>().get(&fullbright).unwrap();
+        for (base, layers) in [(&bsp.base, bsp.extension.layers), (&mesh.base, mesh.extension.layers), (&fullbright.base, fullbright.extension.layers)] {
+            assert_eq!((base.alpha_mode, base.double_sided, layers.blend_cutoff), (mode, true, cutoff));
+        }
+        assert_eq!(HardwareLighting::new(&section.layers).layers.blend_cutoff, cutoff);
+    }
+}
+
 #[test]
 fn section_mips_and_skin_flags_survive_classic_and_modern_material_binding() {
     use crate::modern::{ModernBound, ModernFlags, MODERN_FLAGS};
@@ -426,6 +470,7 @@ fn spawned_sections_of_one_look_share_a_material_until_the_map_is_left() {
     let mut world = bevy::ecs::world::World::new();
     world.init_resource::<Assets<StandardMaterial>>();
     world.init_resource::<Assets<MeshLitMaterial>>();
+    world.init_resource::<Assets<BlendedMaterial>>();
     world.init_resource::<ActorMaterialCache>();
     world.init_resource::<AnimatedMaterials>();
     let mut state = bevy::ecs::system::SystemState::<ActorMaterials>::new(&mut world);
@@ -492,4 +537,334 @@ fn an_idle_camera_keeps_no_clusters_and_takes_its_own_back_when_it_draws_again()
     rest(&mut world);
     assert!(matches!(world.get::<ClusterConfig>(camera), Some(ClusterConfig::FixedZ { total: 1536, .. })));
     assert!(world.get::<IdleClusters>(camera).is_none());
+}
+
+#[test]
+fn every_actor_look_keeps_a_blended_alpha_test_without_vertex_light() {
+    use p2_assets::FrameBufferBlending;
+
+    let mut app = view_app();
+    let mut state = bevy::ecs::system::SystemState::<ActorMaterials>::new(app.world_mut());
+    for (blending, frame_buffer, mode) in [
+        (Blending::Alpha, FrameBufferBlending::AlphaBlend, AlphaMode::Blend),
+        (Blending::Additive, FrameBufferBlending::Translucent, AlphaMode::Add),
+        (Blending::Modulate, FrameBufferBlending::Modulate, AlphaMode::Multiply),
+    ] {
+        let section = drawn_as(cut(blending, frame_buffer));
+        let plain = drawn_as(RenderState { final_blend: None, ..cut(blending, frame_buffer) });
+        let unlit = drawn_as(RenderState { unlit: true, ..cut(blending, frame_buffer) });
+        for look in [ActorLook::Spawned, ActorLook::Follower, ActorLook::Canvas, ActorLook::Fluid] {
+            for section in [section.clone(), unlit.clone(), skinned(section.clone())] {
+                let SectionMaterial::Blended(handle) = state.get_mut(app.world_mut()).unwrap().material(look, &section) else { panic!() };
+                let material = app.world().resource::<Assets<BlendedMaterial>>().get(&handle).unwrap();
+                assert_eq!((material.base.alpha_mode, material.base.double_sided, material.base.cull_mode), (mode, true, None));
+                assert_eq!(material.extension.layers.blend_cutoff, section.layers.params.blend_cutoff);
+            }
+            assert!(matches!(state.get_mut(app.world_mut()).unwrap().material(look, &plain), SectionMaterial::Standard(_)));
+        }
+        let mesh = SectionView { no_scene_lights: true, ..section };
+        assert!(matches!(state.get_mut(app.world_mut()).unwrap().material(ActorLook::Spawned, &mesh), SectionMaterial::MeshLit(_)));
+    }
+}
+
+fn lit_view_app() -> App {
+    use crate::lighting::actor_light::LightEnvironment;
+    let mut app = view_app();
+    let environment = LightEnvironment { lights: FxHashMap::default(), zone_ambients: vec![[0.5; 3]; 3], level_brightness: 1.0, suns: Vec::new(), zone_suns: Vec::new(), sun: None, terrain: Vec::new() };
+    app.insert_resource(ShownScene { lighting: Some(Arc::new(environment)), ..Default::default() });
+    app.insert_resource(LevelCollision(Some(Arc::new(StaticCollision {
+        model: two_zone_model(),
+        terrains: Vec::new(),
+        meshes: Vec::new(),
+        mesh_set: p2_collision::MeshSet::default(),
+        solid_meshes: Vec::new(),
+        solid_set: p2_collision::MeshSet::default(),
+        lamp_casters: Vec::new(),
+        lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
+    }))));
+    app
+}
+
+#[test]
+fn relighting_a_blended_actor_replaces_its_material_and_keeps_its_base_cutoff_and_moves() {
+    use crate::lighting::actor_light::{ActorFrame, ActorLit, ActorLitMaterial, ActorPlace, Shading, light_actors};
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_assets::FrameBufferBlending;
+
+    let mut app = lit_view_app();
+    let uv = vec![UvModifier::Panner { direction: [1.0, 0.0], rate: 1.0 }];
+    let section = skinned(drawn_as(RenderState { uv, color: Some([200, 100, 50, 180]), ..cut(Blending::Alpha, FrameBufferBlending::AlphaBlend) }));
+    let place = ActorFrame { place: Some(ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: Rotator::ZERO, glow: 0 }), base: None };
+    let mut state = bevy::ecs::system::SystemState::<(Commands, ActorMaterials)>::new(app.world_mut());
+    let actors = [ActorLook::Spawned, ActorLook::Follower, ActorLook::Canvas].map(|look| {
+        let (mut commands, mut materials) = state.get_mut(app.world_mut()).unwrap();
+        let lit = ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint).with_layers(section.layers.clone());
+        let mut spawned = commands.spawn((lit, place, Mesh3d::default()));
+        materials.material(look, &section).insert(&mut spawned);
+        let entity = spawned.id();
+        state.apply(app.world_mut());
+        entity
+    });
+    let moves = |app: &App, id: MaterialId| app.world().resource::<AnimatedMaterials>().watched.iter().filter(|(watched, _)| *watched == id).count();
+    let starts = actors.map(|actor| {
+        let handle = app.world().get::<MeshMaterial3d<BlendedMaterial>>(actor).unwrap().0.clone();
+        let base = app.world_mut().resource_mut::<Assets<BlendedMaterial>>().get_mut(&handle).map(|mut material| {
+            material.base.uv_transform.translation.x = 0.25;
+            material.base.clone()
+        });
+        assert_eq!(moves(&app, MaterialId::Blended(handle.id())), 1);
+        base.unwrap()
+    });
+    for overlay in [false, true] {
+        if overlay {
+            for actor in actors {
+                app.world_mut().entity_mut(actor).insert(RenderLayers::layer(FIRST_OVERLAY_LAYER));
+            }
+        }
+        app.world_mut().run_system_once(light_actors).unwrap();
+        for (actor, start) in actors.into_iter().zip(&starts) {
+            let world = app.world();
+            assert!(world.get::<MeshMaterial3d<BlendedMaterial>>(actor).is_none());
+            let handle = &world.get::<MeshMaterial3d<ActorLitMaterial>>(actor).unwrap().0;
+            let lit = world.resource::<Assets<ActorLitMaterial>>().get(handle).unwrap();
+            let look = |base: &StandardMaterial| (base.alpha_mode, base.base_color, base.base_color_texture.clone(), base.uv_transform, base.unlit, base.double_sided, base.cull_mode, base.perceptual_roughness);
+            assert_eq!(look(&lit.base), look(start));
+            assert_eq!((lit.extension.layers.blend_cutoff, lit.extension.overlay), (section.layers.params.blend_cutoff, overlay));
+            assert_eq!(moves(&app, MaterialId::ActorLit(handle.id())), 1);
+        }
+    }
+}
+
+#[test]
+fn a_sky_copy_follows_a_blended_actor_and_its_relit_material() {
+    use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting};
+    use bevy::asset::AssetApp;
+    use p2_assets::FrameBufferBlending;
+
+    let mut app = App::new();
+    app.add_plugins((bevy::MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<BlendedMaterial>()
+        .init_asset::<ActorLitMaterial>()
+        .init_resource::<ShownScene>()
+        .init_resource::<FrameFacts>()
+        .add_systems(Update, (sky_copies::sky_copies, (sky_copies::follow_sky_material::<BlendedMaterial>, sky_copies::follow_sky_material::<ActorLitMaterial>)).chain());
+    let section = drawn_as(cut(Blending::Additive, FrameBufferBlending::Translucent));
+    let base = StandardMaterial { alpha_mode: section.alpha_mode, ..Default::default() };
+    let blended = app.world_mut().resource_mut::<Assets<BlendedMaterial>>().add(BlendedMaterial { base: base.clone(), extension: OpaqueDecals::new(&section.layers) });
+    let relit = app.world_mut().resource_mut::<Assets<ActorLitMaterial>>().add(ActorLitMaterial { base, extension: HardwareLighting::new(&section.layers) });
+    app.world_mut().spawn((SkyRoot, Transform::default()));
+    let actor = app.world_mut().spawn((Mesh3d::default(), Transform::default(), Visibility::default(), sky_copies::InSky, MeshMaterial3d(blended))).id();
+    app.update();
+    let copy = app.world_mut().query_filtered::<Entity, With<sky_copies::SkyCopyOf>>().single(app.world()).unwrap();
+    let drawn = &app.world().get::<MeshMaterial3d<BlendedMaterial>>(copy).unwrap().0;
+    let sky = app.world().resource::<Assets<BlendedMaterial>>().get(drawn).unwrap();
+    assert!(sky.extension.sky);
+    assert_eq!((sky.base.alpha_mode, sky.extension.layers), (section.alpha_mode, section.layers.params));
+    app.world_mut().entity_mut(actor).remove::<MeshMaterial3d<BlendedMaterial>>().insert(MeshMaterial3d(relit));
+    app.update();
+    assert!(app.world().get::<MeshMaterial3d<BlendedMaterial>>(copy).is_none());
+    assert!(app.world().get::<MeshMaterial3d<ActorLitMaterial>>(copy).is_some());
+}
+
+#[test]
+fn an_unlit_material_preserves_its_glow_detail_and_depth_on_actors_and_sky_sections() {
+    use bevy::ecs::system::SystemState;
+    use p2_assets::Depth;
+
+    let mut app = view_app();
+    crate::modern::add_modern_flags(&mut app);
+    app.update();
+    let mut stores = SystemState::<SectionMaterials>::new(app.world_mut());
+    let mut cache = FxHashMap::default();
+    let unlit = || drawn_as(RenderState { unlit: true, ..Default::default() });
+    let mut detail = unlit();
+    detail.layers.detail = Some(Handle::default());
+    let mut glow = unlit();
+    glow.glow = Some(Handle::default());
+    let depth = drawn_as(RenderState { unlit: true, depth: Some(Depth { write: false, test: false }), ..Default::default() });
+    let switch = drawn_as(RenderState { unlit: true, switch: Some(1), ..Default::default() });
+    for section in [detail, glow, depth, switch] {
+        let mut current = stores.get_mut(app.world_mut()).unwrap();
+        let sky = scene_section_material(&section, Vec3::ZERO, Some((Vec3::ZERO, Quat::IDENTITY)), &mut current, &mut cache);
+        let canvas = current.actors.material(ActorLook::Canvas, &section);
+        for (in_sky, material) in [(true, sky), (false, canvas)] {
+            let SectionMaterial::Blended(handle) = material else { panic!("missing section layers") };
+            let bound = current.actors.blended.get(&handle).unwrap();
+            assert!(bound.base.unlit);
+            assert_eq!(bound.base.emissive_texture, section.glow);
+            assert_eq!(bound.extension.sky, in_sky);
+            assert_eq!(bound.extension.detail, section.layers.detail);
+            assert_eq!(bound.extension.pass, section.layers.pass);
+        }
+    }
+}
+
+#[test]
+fn live_skin_colors_follow_the_material_slot_and_remain_independent_for_world_and_canvas_draws() {
+    use bevy::ecs::system::SystemState;
+
+    let mut app = view_app();
+    crate::modern::add_modern_flags(&mut app);
+    app.update();
+    let mut stores = SystemState::<ActorMaterials>::new(app.world_mut());
+    let owner = ObjectId::from_index(7);
+    let peer = ObjectId::from_index(8);
+    let state = RenderState { color: Some([128, 200, 255, 255]), color_blend: true, ..Default::default() };
+    let template = SectionView::textured(Handle::default(), Some(MaterialImages { state, skin_slot: Some(2), ..Default::default() }));
+    let draw = |app: &mut App, stores: &mut SystemState<ActorMaterials>, actor, call, color| {
+        let mut section = template.clone();
+        section.bind_skin_color(actor, call);
+        let mut materials = stores.get_mut(app.world_mut()).unwrap();
+        materials.set_skin_colors(actor, call, vec![[0; 4], [255; 4], color]);
+        let look = if call.is_some() { ActorLook::Canvas } else { ActorLook::Spawned };
+        let SectionMaterial::Standard(handle) = materials.material(look, &section) else { panic!() };
+        handle
+    };
+    let world = draw(&mut app, &mut stores, owner, None, [255, 0, 0, 128]);
+    let other = draw(&mut app, &mut stores, peer, None, [0, 255, 0, 96]);
+    let call_a = draw(&mut app, &mut stores, owner, Some(0), [0, 0, 255, 255]);
+    let call_b = draw(&mut app, &mut stores, owner, Some(1), [255, 255, 255, 64]);
+    let read = |app: &App, handle: &Handle<StandardMaterial>| {
+        let color = app.world().resource::<Assets<StandardMaterial>>().get(handle).unwrap().base_color.to_linear();
+        [color.red, color.green, color.blue, color.alpha]
+    };
+    let expected = |color| crate::world::scene::linear_tint(Some(color));
+    assert_ne!(world, other);
+    app.update();
+    assert_eq!(read(&app, &world), expected([128, 0, 0, 128]));
+    assert_eq!(read(&app, &other), expected([0, 200, 0, 96]));
+    assert_eq!(read(&app, &call_a), expected([0, 0, 255, 255]));
+    assert_eq!(read(&app, &call_b), expected([128, 200, 255, 64]));
+    for alpha in [0, 43, 254, 255] {
+        let same = draw(&mut app, &mut stores, owner, None, [128, 0, 255, alpha]);
+        assert_eq!(same, world);
+        app.update();
+        assert_eq!(read(&app, &world), expected([64, 0, 255, alpha]));
+        assert_eq!(read(&app, &other), expected([0, 200, 0, 96]));
+        assert_eq!(read(&app, &call_a), expected([0, 0, 255, 255]));
+        assert_eq!(read(&app, &call_b), expected([128, 200, 255, 64]));
+    }
+    app.add_systems(PostUpdate, (move |mut materials: ActorMaterials| {
+        materials.set_skin_colors(owner, None, vec![[255; 4], [255; 4], [255, 255, 255, 123]]);
+    }).before(SceneViewSystems::SkinColors));
+    app.update();
+    assert_eq!(read(&app, &world), expected([128, 200, 255, 123]));
+    assert_eq!(template.tint, expected([128, 200, 255, 255]));
+}
+
+#[test]
+fn a_relit_actor_changes_pass_and_replaces_its_uv_clock_on_the_same_image() {
+    use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting};
+    let mut world = bevy::ecs::world::World::new();
+    let image = Handle::<Image>::default();
+    let mut store = Assets::<ActorLitMaterial>::default();
+    let base = StandardMaterial { base_color_texture: Some(image.clone()), ..Default::default() };
+    let material = store.add(ActorLitMaterial { base, extension: HardwareLighting::default() });
+    world.insert_resource(store);
+    world.init_resource::<AnimatedMaterials>();
+    let scrolling = RenderState {
+        uv: vec![UvModifier::Panner { direction: [0.0, 1.0], rate: 3.0 }],
+        ..cut(Blending::Alpha, p2_assets::FrameBufferBlending::AlphaBlend)
+    };
+    let mut previous = RenderState::default();
+    for state in [scrolling.clone(), scrolling, RenderState::default()] {
+        let look = SwitchedLook { was: drawn_as(previous), now: drawn_as(state.clone()) };
+        restyle_switched(&mut world, &[(image.id(), look)].into());
+        let drawn = world.resource::<Assets<ActorLitMaterial>>().get(&material).unwrap();
+        let watched = &world.resource::<AnimatedMaterials>().watched;
+        if state.uv.is_empty() {
+            assert_eq!(drawn.base.alpha_mode, AlphaMode::Opaque);
+            assert_eq!(drawn.extension.layers.blend_cutoff, 0.0);
+            assert!(watched.is_empty());
+        } else {
+            assert_eq!(drawn.base.alpha_mode, AlphaMode::Blend);
+            assert_eq!(drawn.extension.layers.blend_cutoff, 100.5 / 255.0);
+            assert_eq!(watched.len(), 1);
+            assert!(watched[0].0 == MaterialId::ActorLit(material.id()));
+        }
+        previous = state;
+    }
+}
+
+#[test]
+fn a_late_actor_uses_the_current_switch_pass_and_keeps_its_cache_entry() {
+    use p2_assets::FrameBufferBlending;
+    let mut app = view_app();
+    let mut stores = bevy::ecs::system::SystemState::<ActorMaterials>::new(app.world_mut());
+    let saved = skinned(drawn_as(RenderState { switch: Some(1), ..Default::default() }));
+    let image = saved.texture.as_ref().unwrap().id();
+    let scrolling = drawn_as(RenderState {
+        uv: vec![UvModifier::Panner { direction: [0.0, 1.0], rate: 3.0 }],
+        color: Some([10, 20, 40, 100]),
+        ..cut(Blending::Alpha, FrameBufferBlending::AlphaBlend)
+    });
+    let select = |app: &mut App, was: &SectionView, now: &SectionView| {
+        restyle_switched(app.world_mut(), &[(image, SwitchedLook { was: was.clone(), now: now.clone() })].into());
+    };
+    select(&mut app, &saved, &scrolling);
+    let mut draw = |app: &mut App, look: ActorLook, wanted: &SectionView| {
+        let SectionMaterial::Blended(handle) = stores.get_mut(app.world_mut()).unwrap().material(look, &saved) else { panic!() };
+        let drawn = app.world().resource::<Assets<BlendedMaterial>>().get(&handle).unwrap();
+        assert_eq!(drawn.base.base_color_texture, saved.texture);
+        assert_eq!(drawn.base.alpha_mode, wanted.alpha_mode);
+        assert_eq!(drawn.base.double_sided, wanted.two_sided);
+        let [r, g, b, a] = wanted.tint;
+        assert_eq!(drawn.base.base_color, Color::linear_rgba(r, g, b, a));
+        assert_eq!(drawn.extension.layers.blend_cutoff, wanted.layers.params.blend_cutoff);
+        let animated = app.world().resource::<AnimatedMaterials>();
+        let watched = animated.watched.iter().filter(|(id, _)| *id == MaterialId::Blended(handle.id())).count();
+        assert_eq!(watched, usize::from(!wanted.uv.is_empty()));
+        handle
+    };
+    let first = draw(&mut app, ActorLook::Spawned, &scrolling);
+    draw(&mut app, ActorLook::Canvas, &scrolling);
+    select(&mut app, &scrolling, &saved);
+    assert_eq!(draw(&mut app, ActorLook::Spawned, &saved), first);
+    draw(&mut app, ActorLook::Follower, &saved);
+    select(&mut app, &saved, &scrolling);
+    assert_eq!(draw(&mut app, ActorLook::Spawned, &scrolling), first);
+
+    let mut reset = bevy::ecs::system::SystemState::<ActorMaterials>::new(app.world_mut());
+    reset.get_mut(app.world_mut()).unwrap().forget_spawned();
+    assert_ne!(draw(&mut app, ActorLook::Spawned, &saved), first);
+}
+
+#[test]
+fn an_actor_switch_between_relighting_and_the_first_overlay_uses_the_new_layers() {
+    use crate::lighting::actor_light::{ActorFrame, ActorLitMaterial, ActorPlace, Shading, light_actors};
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_assets::FrameBufferBlending;
+    let mut app = lit_view_app();
+    let mut saved = skinned(drawn_as(RenderState { switch: Some(1), ..Default::default() }));
+    saved.layers.premultiplied = true;
+    let image = saved.texture.as_ref().unwrap().id();
+    let mut stores = bevy::ecs::system::SystemState::<(Commands, ActorMaterials)>::new(app.world_mut());
+    let entity = {
+        let (mut commands, mut materials) = stores.get_mut(app.world_mut()).unwrap();
+        let lit = ActorLit::new(ObjectId::from_index(1), 4, 10.0, Shading::Tint).with_layers(saved.layers.clone());
+        let place = ActorFrame { place: Some(ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: Rotator::ZERO, glow: 0 }), base: None };
+        let mut actor = commands.spawn((lit, place, Mesh3d::default()));
+        materials.material(ActorLook::Canvas, &saved).insert(&mut actor);
+        actor.id()
+    };
+    stores.apply(app.world_mut());
+    let blended = drawn_as(cut(Blending::Alpha, FrameBufferBlending::AlphaBlend));
+    restyle_switched(app.world_mut(), &[(image, SwitchedLook { was: saved, now: blended.clone() })].into());
+    app.world_mut().run_system_once(light_actors).unwrap();
+    let lit = &app.world().get::<MeshMaterial3d<ActorLitMaterial>>(entity).unwrap().0;
+    let drawn = app.world().resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
+    assert_eq!(drawn.base.alpha_mode, AlphaMode::Blend);
+    let mut now = drawn_as(cut(Blending::Additive, FrameBufferBlending::Translucent));
+    now.layers.detail = Some(Handle::default());
+    let wanted = now.layers.params.blend_cutoff;
+    restyle_switched(app.world_mut(), &[(image, SwitchedLook { was: blended, now })].into());
+    app.world_mut().entity_mut(entity).insert(RenderLayers::layer(FIRST_OVERLAY_LAYER));
+    app.world_mut().run_system_once(light_actors).unwrap();
+    let lit = &app.world().get::<MeshMaterial3d<ActorLitMaterial>>(entity).unwrap().0;
+    let drawn = app.world().resource::<Assets<ActorLitMaterial>>().get(lit).unwrap();
+    assert!(drawn.extension.overlay);
+    assert_eq!(drawn.base.alpha_mode, AlphaMode::Add);
+    assert_eq!(drawn.extension.layers.blend_cutoff, wanted);
+    assert_eq!(drawn.extension.detail, Some(Handle::default()));
 }

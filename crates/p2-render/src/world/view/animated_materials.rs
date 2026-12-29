@@ -11,13 +11,17 @@ use p2_assets::FadeLayer;
 use p2_assets::combiner::MAX_STAGES;
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::effects::particle_material::ParticleMaterial;
-use crate::world::shader_layers::{divides, projected_uv_rows};
+use crate::world::shader_layers::{SkinColor, divides, projected_uv_rows};
 
 #[derive(Resource, Default)]
 pub struct AnimatedMaterials {
+    pub(crate) switched: FxHashMap<AssetId<Image>, SwitchedLook>,
     pub(super) watched: Vec<(MaterialId, Moving)>,
     rows: FxHashMap<MaterialId, u32>,
     free_rows: Vec<u32>,
+    pub(super) skin_colors: FxHashMap<(ObjectId, Option<usize>), Vec<[u8; 4]>>,
+    painted: FxHashMap<MaterialId, (SkinColor, Option<FadeLayer>)>,
+    seconds: f64,
 }
 
 #[derive(Clone)]
@@ -29,11 +33,17 @@ pub(super) enum Moving {
 }
 
 impl AnimatedMaterials {
-    pub(crate) fn watch(&mut self, material: &SectionMaterial, section: &SectionView, base: Option<AssetId<Image>>) {
-        let id = MaterialId::from(material);
-        let staged = section.layers.stages.as_ref().filter(|_| material.runs_stages());
+    pub(super) fn leave_map(&mut self) {
+        self.switched.clear();
+        self.skin_colors.clear();
+        self.painted.clear();
+    }
+
+    pub(crate) fn watch(&mut self, material: impl Into<MaterialId>, section: &SectionView, base: Option<AssetId<Image>>) {
+        let id = material.into();
+        let staged = section.layers.stages.as_ref().filter(|_| id.runs_stages());
         let base_uv = staged.map_or(&section.uv, |staged| &staged.outer_uv);
-        if let Some(image) = base.filter(|_| material.moves_base() && !base_uv.is_empty()) {
+        if let Some(image) = base.filter(|_| id.moves_base() && !base_uv.is_empty()) {
             self.watched.push((id, Moving::Uv { modifiers: base_uv.clone(), image }));
         }
         if let Some(specular) = section.layers.flat_specular.as_ref().filter(|_| !section.layers.specular_uv.is_empty()) {
@@ -42,7 +52,9 @@ impl AnimatedMaterials {
         if let Some(staged) = staged.filter(|staged| staged.moving()) {
             self.watched.push((id, Moving::Stages(staged.clone())));
         }
-        if let Some(fade) = section.layers.fade {
+        if let Some(skin) = section.layers.skin_color.filter(|skin| skin.actor.is_some()) {
+            self.painted.insert(id, (skin, section.layers.fade));
+        } else if let Some(fade) = section.layers.fade {
             self.watched.push((id, Moving::Color(fade)));
         }
     }
@@ -50,11 +62,14 @@ impl AnimatedMaterials {
     pub(crate) fn alias(&mut self, from: MaterialId, to: MaterialId) {
         let copies: Vec<_> = self.watched.iter().filter(|(watched, _)| *watched == from).map(|(_, moving)| (to, moving.clone())).collect();
         self.watched.extend(copies);
+        if let Some(&skin) = self.painted.get(&from) {
+            self.painted.insert(to, skin);
+        }
     }
 
-    pub(super) fn forget(&mut self, material: &SectionMaterial) {
-        let id = MaterialId::from(material);
+    pub(super) fn forget(&mut self, id: MaterialId) {
         self.watched.retain(|(watched, _)| *watched != id);
+        self.painted.remove(&id);
         if let Some(row) = self.rows.remove(&id) {
             self.free_rows.push(row);
         }
@@ -224,11 +239,15 @@ fn base_transform(u: Vec4, v: Vec4) -> (Affine2, (Vec4, Vec4)) {
     (Affine2::from_cols(Vec2::new(u.x, v.x), Vec2::new(u.y, v.y), Vec2::new(u.z, v.z)), (Vec4::ZERO, Vec4::ZERO))
 }
 
+pub(super) fn write_color<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, color: Color) -> bool {
+    write_part(store, id, M::BASE, |base| base.base_color != color, |base| base.base_color = color)
+}
+
 pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>, moving: &Moving, seconds: f64, images: &Assets<Image>, row: Option<RowSink<'_>>) -> bool {
     if let Moving::Color(fade) = moving {
         let [r, g, b, a] = crate::world::scene::linear_tint(Some(fade.color(seconds)));
         let color = Color::linear_rgba(r, g, b, a);
-        return write_part(store, id, M::BASE, |base| base.base_color != color, |base| base.base_color = color);
+        return write_color(store, id, color);
     }
     if let Some(part) = &M::ROWS
         && let Some(kept) = write_row_moves(store, id, part, row, moving, seconds, images)
@@ -260,6 +279,27 @@ pub(super) fn write_moving<M: MovingParts>(store: &mut Assets<M>, id: AssetId<M>
     }
 }
 
+fn skin_color(inner: [u8; 4], outer: [u8; 4], fade: Option<FadeLayer>, seconds: f64) -> Color {
+    let tint = |base: [u8; 4]| std::array::from_fn(|i| p2_math::mul_byte_round(outer[i], base[i]));
+    let color = match fade {
+        Some(fade) => FadeLayer { outer: Some(tint(fade.outer.unwrap_or([255; 4]))), ..fade }.color(seconds),
+        None => tint(inner),
+    };
+    let [r, g, b, a] = crate::world::scene::linear_tint(Some(color));
+    Color::linear_rgba(r, g, b, a)
+}
+
+pub(super) fn apply_skin_colors(mut animated: ResMut<AnimatedMaterials>, mut stores: MaterialStores) {
+    if animated.painted.is_empty() {
+        return;
+    }
+    let AnimatedMaterials { painted, skin_colors, seconds, .. } = &mut *animated;
+    painted.retain(|&id, (skin, fade)| {
+        let outer = skin.actor.and_then(|actor| skin_colors.get(&actor)?.get(skin.slot)).copied().unwrap_or([255; 4]);
+        stores.color(id, skin_color(skin.inner, outer, *fade, *seconds))
+    });
+}
+
 pub(super) fn animate_materials(
     (time, facts, mut clock): (Res<Time>, Res<FrameFacts>, bevy::ecs::system::Local<f64>),
     (mut animated, mut shared, device): (ResMut<AnimatedMaterials>, ResMut<MovingRows>, Option<Res<RenderDevice>>),
@@ -269,7 +309,8 @@ pub(super) fn animate_materials(
     if !facts.paused {
         *clock += time.delta_secs_f64();
     }
-    let AnimatedMaterials { watched, rows, free_rows } = &mut *animated;
+    animated.seconds = *clock;
+    let AnimatedMaterials { watched, rows, free_rows, .. } = &mut *animated;
     // The rows texture holds 32-bit floats, which a texture binding that filters takes only with this feature.
     let drawn = device.is_some_and(|device| device.features().contains(WgpuFeatures::FLOAT32_FILTERABLE));
     let wanted = if drawn { watched.iter().filter(|(material, _)| material.takes_rows()).count() as u32 } else { 0 };

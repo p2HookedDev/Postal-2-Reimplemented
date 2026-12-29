@@ -71,6 +71,30 @@ fn batch_places_and_compacts() {
 }
 
 #[test]
+fn batch_moves_each_uv_set_with_its_vertex() {
+    let mut section = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    section.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [9.0, 9.0, 9.0]]);
+    section.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    section.insert_indices(Indices::U16(vec![3, 1, 0]));
+    let batched = |section: &Mesh| {
+        let mut batch = MeshBatch::default();
+        batch.push(section, &Transform::IDENTITY, None);
+        batch.push(section, &Transform::from_xyz(5.0, 0.0, 0.0), None);
+        let mesh = batch.into_mesh();
+        [Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_UV_1].map(|set| match mesh.attribute(set) {
+            Some(VertexAttributeValues::Float32x2(uvs)) => Some(uvs.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(batched(&section), [None, None]);
+    section.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [0.0, 1.0], [0.0, 2.0], [0.0, 3.0]]);
+    let first = Some([[0.0, 3.0], [0.0, 1.0], [0.0, 0.0]].repeat(2));
+    assert_eq!(batched(&section), [first.clone(), None]);
+    section.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]]);
+    assert_eq!(batched(&section), [first, Some([[1.0, 3.0], [1.0, 1.0], [1.0, 0.0]].repeat(2))]);
+}
+
+#[test]
 fn batch_reverses_mirrored_winding() {
     let mut section = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
     section.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);

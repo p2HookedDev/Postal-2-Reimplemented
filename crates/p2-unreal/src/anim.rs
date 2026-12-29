@@ -11,6 +11,7 @@ use p2_math::{Rotator, Vector};
 use crate::object_table::ObjectTable;
 use crate::{LoaderRef, NameId, ObjectId, Vm};
 use crate::classes;
+use crate::states::{Event, Latent};
 
 mod natives;
 mod playback;
@@ -29,6 +30,7 @@ mod channels;
 #[path = "../../p2-tests/unit/p2-unreal/anim/weapon_switch.rs"]
 mod weapon_switch;
 
+const SCRIPTING: &str = "Scripting";
 const MAX_CHANNEL: i32 = 256;
 const START_LOOP: f32 = 1e-4;
 const START_ONCE: f32 = 1e-3;
@@ -69,6 +71,16 @@ pub struct AnimChannel {
     blending: Option<(f32, f32)>,
     tween_from: Option<Arc<[LocalBone]>>,
     tween_start: f32,
+    saved_replay: SavedReplay,
+}
+
+/// Any other write to the channel's playback must reset it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SavedReplay {
+    #[default]
+    Untracked,
+    Playing,
+    Ended,
 }
 
 impl AnimChannel {
@@ -204,29 +216,71 @@ pub(crate) enum Playback {
 }
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn needs_movement_after_load(&mut self, pawn: ObjectId) -> bool {
+    fn restored_movement_event(&self, pawn: ObjectId) -> Option<Event> {
         if self.store.is_deleted(pawn)
             || !self.store.read_or(pawn, classes::FPSPawn::bPostLoadCalled, false)
             || self.store.read_or(pawn, classes::Pawn::Health, 0) <= 0
             || self.store.read_or(pawn, classes::Pawn::bPhysicsAnimUpdate, false)
             || self.draw_type_of(pawn) != Some(crate::enums::EDrawType::Mesh)
             || self.skeletal_mesh(pawn).is_none()
-            || self.store.read_or(pawn, classes::Pawn::Controller, None).is_some_and(|c| self.store.read_or(c, classes::Controller::bControlAnimations, false))
+            || self.instance(pawn).is_some_and(|i| i.channels.iter().skip(1).any(|c| c.sequence != NameId::NONE))
         {
-            return false;
+            return None;
         }
-        let saved = self.store.read_or(pawn, classes::Actor::SaveAnim, NameId::NONE);
-        let channels = self.instance(pawn).map_or(&[][..], |instance| instance.channels.as_slice());
-        if channels.iter().skip(1).any(|c| c.sequence != NameId::NONE) {
-            return false;
+        if let Some(controller) = self.store.read_or(pawn, classes::Pawn::Controller, None) {
+            if self.store.read_or(controller, classes::Controller::bControlAnimations, false) {
+                return None;
+            }
+            if self.store.is_a(controller, crate::Kind::ScriptedController)
+                && let Some(state) = self.script.states.of(controller)
+                && self.store.name(state.name).eq_ignore_ascii_case(SCRIPTING)
+            {
+                if self.store.read_or(controller, classes::ScriptedController::CurrentAnimation, None).is_some() {
+                    return None;
+                }
+                // A sequence parked on an action has already called PlayWaiting. ChangeAnimation would also start locomotion.
+                if state.code.is_none() && matches!(state.latent, Latent::Idle)
+                    && self.store.read_or(controller, classes::ScriptedController::CurrentAction, None).is_some()
+                {
+                    return Some(Event::PlayWaiting);
+                }
+            }
         }
-        let Some(base) = channels.first().filter(|c| c.sequence != NameId::NONE) else { return saved == NameId::NONE };
-        let frame = base.frame;
-        base.sequence == saved && !base.looping && base.rate == 0.0 && base.tween_rate == 0.0
-            && frame > 0.0 && self.store.read_or(pawn, classes::Actor::SaveRate, 1.0) == 0.0
-            && self.store.read_or(pawn, classes::Actor::SaveFrame, 0.0) == frame
-            && self.find_sequence_with(pawn, saved, |s| s.frames > 1.0 && frame == 1.0 - 1.0 / s.frames).is_some_and(|(_, at_end)| at_end)
+        Some(Event::ChangeAnimation)
     }
+
+    /// A save loses the loop flag and any movement layer covering the base clip.
+    pub(crate) fn prepare_movement_after_load(&mut self, pawn: ObjectId) -> Option<Event> {
+        let event = self.restored_movement_event(pawn)?;
+        let saved = self.store.read_or(pawn, classes::Actor::SaveAnim, NameId::NONE);
+        let frame = self.store.read_or(pawn, classes::Actor::SaveFrame, 0.0);
+        let rate = self.store.read_or(pawn, classes::Actor::SaveRate, 1.0);
+        let Some(base) = self.channel_mut(pawn, 0).filter(|c| c.sequence != NameId::NONE) else { return (saved == NameId::NONE).then_some(event) };
+        if base.sequence != saved || base.looping || base.tween_rate != 0.0 || base.frame != frame {
+            return None;
+        }
+        if base.rate > 0.0 && base.rate == base.orig_rate * rate {
+            base.saved_replay = SavedReplay::Playing;
+            return None;
+        }
+        // PlayAnimAt with zero rate resets the channel's last frame, so check against the clip itself.
+        let finished = base.rate == 0.0 && rate == 0.0 && frame > 0.0
+            && self.find_sequence_with(pawn, saved, |s| s.frames > 1.0 && frame == 1.0 - 1.0 / s.frames).is_some_and(|(_, at_end)| at_end);
+        finished.then_some(event)
+    }
+
+    fn end_saved_replay(&mut self, pawn: ObjectId) {
+        if self.channel(pawn, 0).is_none_or(|base| base.saved_replay != SavedReplay::Playing) {
+            return;
+        }
+        let controller = self.store.read_or(pawn, classes::Pawn::Controller, None);
+        let awaited = [Some(pawn), controller].into_iter().flatten()
+            .any(|waiter| matches!(self.script.states.latent(waiter), Latent::Animation(..)));
+        if let Some(base) = self.channel_mut(pawn, 0) {
+            base.saved_replay = if awaited { SavedReplay::Untracked } else { SavedReplay::Ended };
+        }
+    }
+
     pub fn anim_channel(&self, actor: ObjectId, channel: usize) -> Option<(&AnimChannel, Option<ObjectId>)> {
         let instance = self.instance(actor)?;
         let state = instance.channels.get(channel)?;

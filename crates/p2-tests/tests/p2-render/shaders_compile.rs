@@ -191,6 +191,20 @@ fn every_stage_attribute_sits_on_its_function() {
     }
     assert!(stray.is_empty(), "a stage attribute not on a function:\n{}", stray.join("\n"));
 }
+fn checks_alpha_before_lighting(module: &naga::Module) -> bool {
+    use wesl::{Mangler, mangler::EscapeMangler};
+    let layers = ours("layer_bindings");
+    let base = EscapeMangler.mangle(&layers, "combined_base");
+    let cutoff = EscapeMangler.mangle(&layers, "test_blend_alpha");
+    let clusters = EscapeMangler.mangle(&ours("decal_walk"), "cluster_ranges");
+    let expected = [base.as_str(), cutoff.as_str(), clusters.as_str()];
+    let fragment = module.entry_points.iter().find(|entry| entry.stage == naga::ShaderStage::Fragment).unwrap();
+    fragment.function.body.iter().filter_map(|statement| {
+        let naga::Statement::Call { function, .. } = statement else { return None };
+        module.functions[*function].name.as_deref().filter(|name| expected.contains(name))
+    }).eq(expected)
+}
+
 #[test]
 fn engine_shaders_compose_and_validate() {
     let Some(sources) = Sources::find() else {
@@ -226,6 +240,9 @@ fn engine_shaders_compose_and_validate() {
                     continue;
                 }
             };
+            if matches!(entry, "blended" | "actor_light" | "mesh_light" | "lightmapped") && !checks_alpha_before_lighting(&module) {
+                failures.push(format!("{entry} {features:?} must test the combined alpha before lighting"));
+            }
             let mut flags = naga::valid::ValidationFlags::all();
             if features.contains(&"BINDLESS") {
                 flags.remove(naga::valid::ValidationFlags::BINDINGS);

@@ -12,6 +12,7 @@ fn fluid_app() -> App {
         .init_asset::<bevy::image::Image>()
         .init_asset::<StandardMaterial>()
         .init_asset::<crate::world::mesh_light::MeshLitMaterial>()
+        .init_asset::<crate::world::blended::BlendedMaterial>()
         .init_resource::<crate::world::view::ActorMaterialCache>()
         .init_resource::<crate::world::view::AnimatedMaterials>();
     app
@@ -63,4 +64,22 @@ fn the_bounding_box_is_its_twelve_edges() {
         assert_eq!((a - b).abs().cmpgt(Vec3::ZERO).bitmask().count_ones(), 1);
     }
     assert_eq!(mesh.primitive_topology(), PrimitiveTopology::LineList);
+}
+
+#[test]
+fn a_blended_alpha_test_reaches_a_lit_and_a_fullbright_surface() {
+    use crate::world::{blended::BlendedMaterial, mesh_light::MeshLitMaterial};
+    use p2_assets::{Blending, FinalBlend, FrameBufferBlending, RenderState};
+
+    let mut app = fluid_app();
+    let [lit, fullbright] = [false, true].map(|unlit| {
+        let state = RenderState { blending: Some(Blending::Alpha), final_blend: Some(FinalBlend { blending: FrameBufferBlending::AlphaBlend, alpha_ref: Some(100) }), unlit, ..Default::default() };
+        app.world_mut().spawn(FluidDrawn { images: MaterialImages { state, ..Default::default() }, ..surface(None) }).id()
+    });
+    app.update();
+    let world = app.world();
+    let lit = &world.get::<MeshMaterial3d<MeshLitMaterial>>(lit).unwrap().0;
+    let fullbright = &world.get::<MeshMaterial3d<BlendedMaterial>>(fullbright).unwrap().0;
+    assert_eq!(world.resource::<Assets<MeshLitMaterial>>().get(lit).unwrap().extension.layers.blend_cutoff, 100.5 / 255.0);
+    assert_eq!(world.resource::<Assets<BlendedMaterial>>().get(fullbright).unwrap().extension.layers.blend_cutoff, 100.5 / 255.0);
 }

@@ -358,3 +358,52 @@ fn a_canvas_sprite_never_takes_the_image_reserved_for_a_texture_still_being_read
         assert_eq!(world.run_system_once(read).unwrap(), expected);
     }
 }
+
+#[test]
+fn a_skin_fade_keeps_one_model_and_its_pending_build_until_the_model_changes() {
+    let (mut vm, actor) = mesh_fixture("static-skin-fade");
+    let mesh = vm.stub(PANEL, STATIC_MESH_CLASS);
+    assert!(vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(mesh))));
+    let original = mesh_actor(&vm, actor).unwrap();
+    let mut pending = SpawnedActors::default();
+    let painted = |alpha, two_sided| {
+        let mut mesh = original.clone();
+        let tint = p2_render::world::level::TintedSkin { material: COATING.into(), color: [128, 64, 32, alpha], two_sided, alpha_blend: true };
+        mesh.skins[1] = Some(SkinMaterial::Tinted(tint));
+        mesh.skins.push(Some(SkinMaterial::Constant { color: [alpha; 4], two_sided: true, alpha_blend: false }));
+        crate::play::Spawned { actor, mesh: Some(mesh), skeletal: None, emitter: None, sprite: None, corona: None, restyled: true }
+    };
+    for alpha in 0..=255 {
+        let mut events = [painted(255 - alpha, false), painted(alpha, false)];
+        latest_actor_looks(&mut events);
+        assert!(pending.update_colors(&mut events[0]).is_none());
+        let event = &mut events[1];
+        assert_eq!(pending.update_colors(event), Some(vec![[255; 4], [128, 64, 32, alpha], [alpha; 4]]));
+        assert_eq!(event.restyled, alpha == 0);
+        let models = SpawnedActor::new(actor, event.mesh.take(), None);
+        if alpha == 0 {
+            assert_eq!(models.len(), 1);
+            pending.spawn_waiting.extend(models);
+        } else {
+            assert!(models.is_empty());
+        }
+        assert_eq!(pending.pending(), 1);
+        assert_eq!(pending.painted[&actor].model, pending.spawn_waiting[0].key);
+    }
+
+    let mut flags = painted(255, true);
+    assert!(pending.update_colors(&mut flags).is_some());
+    assert!(flags.restyled);
+    assert_ne!(pending.painted[&actor].model, pending.spawn_waiting[0].key);
+    let mut changed = painted(120, true);
+    changed.mesh.as_mut().unwrap().static_mesh = "Props.Other".into();
+    assert!(pending.update_colors(&mut changed).is_some());
+    assert!(changed.restyled);
+    changed.mesh = Some(original.clone());
+    assert_eq!(pending.update_colors(&mut changed), Some(Vec::new()));
+    assert!(changed.restyled && pending.painted.is_empty());
+    assert!(pending.update_colors(&mut painted(120, true)).is_some());
+    changed.mesh = None;
+    assert_eq!(pending.update_colors(&mut changed), Some(Vec::new()));
+    assert!(changed.restyled && pending.painted.is_empty());
+}

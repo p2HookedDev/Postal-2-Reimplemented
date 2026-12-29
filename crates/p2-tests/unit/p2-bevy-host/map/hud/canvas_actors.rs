@@ -759,3 +759,50 @@ fn a_paused_return_to_the_world_is_culled_where_the_particles_are_drawn() {
         }
     }
 }
+
+#[test]
+fn fading_a_canvas_skin_reuses_the_mesh_and_keeps_each_calls_joints() {
+    use p2_render::world::scene::MaterialImages;
+
+    let mut app = load::tests::host();
+    let world = app.world_mut();
+    let actor = ObjectId::from_index(1);
+    let path = "Painted";
+    let mesh = register_model(world, path);
+    let paint = |alpha| Some(SkinMaterial::Constant { color: [255, 0, 0, alpha], two_sided: false, alpha_blend: true });
+    let template = Some(SkinMaterial::Constant { color: [255; 4], two_sided: false, alpha_blend: true });
+    {
+        let mut spawned = world.resource_mut::<SpawnedActors>();
+        let key = |skins| ModelKey::Skeletal { path: path.into(), skins };
+        let mut model = spawned.spawn_models.remove(&key(Vec::new())).unwrap().unwrap();
+        let SpawnModel::Skeletal { sections, .. } = &mut model else { panic!() };
+        let section = SectionView::textured(Handle::default(), Some(MaterialImages { skin_slot: Some(0), ..Default::default() }));
+        sections[0] = SectionView { skin: sections[0].skin.take(), ..section };
+        spawned.spawn_models.insert(key(vec![template]), Some(model));
+    }
+    world.resource_mut::<Play>().set(Some(PlayWorld::with_actors([])));
+    let show = |world: &mut World, alpha: u8| {
+        let draws = [alpha, 255 - alpha].into_iter().enumerate().map(|(call, alpha)| {
+            let model = Arc::new(CanvasMesh { skins: vec![paint(alpha)], path: mesh.path.clone(), unlit: mesh.unlit, static_mesh: mesh.static_mesh });
+            ((actor, call), sample(&model, f32::from(alpha)))
+        }).collect();
+        world.resource_mut::<Play>().world_mut().unwrap().show_canvas(vec![marker(actor, 0), marker(actor, 1)], draws);
+        world.run_system_once(present_canvas_actors).unwrap();
+        let mut sections: Vec<_> = world.query::<(Entity, &CanvasDrawn, &SkinnedMesh)>().iter(world)
+            .map(|(entity, drawn, skin)| (drawn.0, entity, skin.joints[0])).collect();
+        sections.sort_unstable_by_key(|s| s.0);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(world.resource::<SpawnedActors>().pending(), 0);
+        assert_eq!(world.resource::<SpawnedActors>().spawn_models.len(), 1);
+        for &(call, _, joint) in &sections {
+            let shown = world.resource::<Hud>().canvas_actors.iter().find(|item| item.call == call).unwrap();
+            let value = if call == 0 { alpha } else { 255 - alpha };
+            assert_eq!(shown.model.skins, [paint(value)]);
+            assert_eq!(world.get::<Transform>(joint).unwrap().translation, Vec3::X * f32::from(value));
+        }
+        sections
+    };
+    let before = show(world, 55);
+    assert_eq!(before, show(world, 176));
+    assert_eq!(before, show(world, 15));
+}

@@ -10,11 +10,7 @@ impl SceneReads {
             warp_links_sent: Vec::new(),
             sky_fallback: vm.actors().find(|&actor| vm.store.is_a(actor, Kind::SkyZoneInfo) && !vm.store.is_deleted(actor)),
             sky_sent: None,
-            switches: vm
-                .object_ids()
-                .filter(|&object| vm.store.is_a(object, Kind::MaterialSwitch))
-                .map(|object| (object, vm.store.object(object).class.map(|_| vm.store.read_or(object, classes::Modifier::Material, None))))
-                .collect(),
+            switches: FxHashMap::default(),
         }
     }
 
@@ -47,16 +43,11 @@ impl SceneReads {
         }
     }
 
-    pub(super) fn pass_switches(&mut self, vm: &Vm<Arc<Loader>>, new: &[ObjectId], frame: &mut VmFrame) {
-        self.switches.extend(new.iter().filter(|&&object| vm.store.is_a(object, Kind::MaterialSwitch)).map(|&object| (object, None)));
-        for (switch, last) in &mut self.switches {
-            if vm.store.object(*switch).class.is_none() {
-                continue;
-            }
-            let now = vm.store.read_or(*switch, classes::Modifier::Material, None);
-            if *last != Some(now) {
-                *last = Some(now);
-                frame.scene.material_switches.push((vm.store.object(*switch).path.clone(), now.map(|material| vm.store.object(material).path.clone())));
+    pub(super) fn pass_switches(&mut self, vm: &Vm<Arc<Loader>>, frame: &mut VmFrame) {
+        for switch in vm.material_switches() {
+            let now = vm.store.read_or(switch, classes::Modifier::Material, None);
+            if self.switches.insert(switch, now) != Some(now) {
+                frame.scene.material_switches.push((vm.store.object(switch).path.clone(), now.map(|material| vm.store.object(material).path.clone())));
             }
         }
     }

@@ -1,9 +1,10 @@
 use super::*;
+use crate::walked_material_class;
 
 #[test]
 fn scripted_textures_and_cubemaps_are_walked_classes() {
     assert!(walked_material_class("ScriptedTexture") && walked_material_class("cubemap"));
-    assert!(MaterialKind::from_name("ScriptedTexture") == Some(MaterialKind::Texture));
+    assert_eq!(MaterialClass::ScriptedTexture.kind(), Some(MaterialKind::Texture));
     assert!(!walked_material_class("ShadowBitmapMaterial"));
 }
 
@@ -121,4 +122,40 @@ fn a_rotation_out_of_the_texture_plane_feeds_the_moves_after_it() {
     let (m, w) = (uv_matrix(&[panned, tilted], 1.0, [256.0; 2]), tilted.matrix(0.0, [256.0; 2])[2]);
     let r = tilted.matrix(0.0, [256.0; 2])[0];
     assert!((0..3).all(|j| (m[0][j] - (r[j] + 0.25 * w[j])).abs() < 1e-5), "{m:?}");
+}
+
+#[test]
+fn material_classes_have_unique_names_and_a_bounded_path_to_the_root() {
+    use MaterialClass as Class;
+    assert_eq!(Class::ALL.len(), 37);
+    for &class in Class::ALL {
+        let name = class.name().to_ascii_lowercase();
+        assert_eq!(Class::from_name(&name), Some(class));
+        let ancestors: Vec<_> = std::iter::successors(Some(class), |c| c.parent()).take(Class::ALL.len()).collect();
+        assert_eq!(ancestors.last(), Some(&Class::Material));
+        assert!(class.is_a(class));
+        assert!(class.is_a(Class::Material));
+    }
+    assert!(Class::WetTexture.is_a(Class::Texture));
+    assert!(Class::TexCoordSource.is_a(Class::Modifier));
+    assert!(Class::MatTypeModifier.is_a(Class::Modifier));
+    assert!(!Class::ShadowBitmapMaterial.is_a(Class::Texture));
+    assert_eq!(Class::from_name("ModTexture"), None);
+    assert!(!walked_material_class("ModTexture"));
+}
+
+#[test]
+fn the_package_walker_distinguishes_unsupported_and_runtime_only_classes() {
+    use MaterialClass as Class;
+    let no_route = [
+        Class::Material, Class::RenderedMaterial, Class::BitmapMaterial, Class::ConstantMaterial,
+        Class::ShadowBitmapMaterial, Class::TerrainMaterial, Class::ParticleMaterial, Class::FractalTexture,
+        Class::WaterTexture, Class::FluidTexture,
+    ];
+    for &class in Class::ALL {
+        assert_eq!(walked_material_class(class.name()), !no_route.contains(&class), "{class:?}");
+    }
+    assert_eq!(Class::Cubemap.kind(), Some(MaterialKind::Cubemap));
+    assert_eq!(Class::WetTexture.kind(), Some(MaterialKind::WetTexture));
+    assert_eq!(Class::TexMatrix.kind(), Some(MaterialKind::OtherTexModifier));
 }

@@ -16,6 +16,7 @@ struct ShaderLayers {
     stage_count: u32,
     moving_row: u32,
     static_light_1x: u32,
+    blend_cutoff: f32,
     factor: vec4<f32>,
     base_u: vec4<f32>,
     base_v: vec4<f32>,

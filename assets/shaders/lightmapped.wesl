@@ -12,7 +12,7 @@ import package::p2_render::decal_walk::{cluster_ranges, decal_list, NO_PROJECTOR
 import package::p2_render::liquid_pool::{no_pool, pool_at, pool_mirror, wet_color, POOL_BASE_TONE};
 import package::p2_render::projector::project;
 import package::p2_render::dynamic_light::{LE_NONE, LE_NON_INCIDENCE};
-import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, transformed_uv, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers_uv, clear_texel, combined_base, divides, lit_color, moved_base_uv, moved_rows, moving_base, post_lighting, test_blend_alpha, transformed_uv, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 import package::p2_render::color::{to_display, to_linear};
 import package::p2_render::modern::{allows_relief, is_modern, is_see_through, with_light};
@@ -63,6 +63,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     let base_uv = transformed_uv(plain, pbr_input);
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;
+    test_blend_alpha(layers.blend_cutoff, base_alpha);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

@@ -1,10 +1,28 @@
 use super::*;
 use std::collections::HashSet;
 use bevy::asset::AssetId;
+use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting};
 
+#[derive(Clone)]
 pub(crate) struct SwitchedLook {
     pub(crate) was: SectionView,
     pub(crate) now: SectionView,
+}
+
+impl AnimatedMaterials {
+    pub(super) fn switched_section(&self, section: &SectionView) -> Option<SectionView> {
+        let SwitchedLook { was, now } = self.switched.get(&section.texture.as_ref()?.id())?;
+        let mut current = section.clone();
+        current.alpha_mode = surface_alpha_mode(section.alpha_mode, was.alpha_mode, now.alpha_mode);
+        current.two_sided = surface_two_sided(section.two_sided, was.two_sided, now.two_sided);
+        current.tint = now.tint;
+        current.glow.clone_from(&now.glow);
+        current.uv.clone_from(&now.uv);
+        current.layers.clone_from(&now.layers);
+        current.layers.switchable = true;
+        current.layers.skin_color = section.layers.skin_color;
+        Some(current)
+    }
 }
 
 pub(super) fn surface_alpha_mode(drawn: AlphaMode, was: AlphaMode, now: AlphaMode) -> AlphaMode {
@@ -18,37 +36,36 @@ pub(super) fn surface_two_sided(drawn: bool, was: bool, now: bool) -> bool {
 }
 
 pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &HashMap<AssetId<Image>, SwitchedLook>) {
-    let mut restyled = restyle::<StandardMaterial>(world, looks, |m| m, |m| m, |_, _| {}, SectionMaterial::Standard);
-    restyled.extend(restyle::<SkyStandardMaterial>(world, looks, |m| &m.base, |m| &mut m.base, |_, _| {}, SectionMaterial::SkyStandard));
-    restyled.extend(restyle::<LightmappedMaterial>(
-        world,
-        looks,
-        |m| &m.base,
-        |m| &mut m.base,
-        |m, layers| (m.base, m.extension) = (layers.lit(m.base.clone()), BakedLight { sky: m.extension.sky, ..BakedLight::new(layers) }),
-        SectionMaterial::Lightmapped,
-    ));
-    restyled.extend(restyle::<MeshLitMaterial>(
-        world,
-        looks,
-        |m| &m.base,
-        |m| &mut m.base,
-        |m, layers| (m.base, m.extension) = (layers.lit(m.base.clone()), DynamicLit { sky: m.extension.sky, ..DynamicLit::new(layers) }),
-        SectionMaterial::MeshLit,
-    ));
-    restyled.extend(restyle::<BlendedMaterial>(
-        world,
-        looks,
-        |m| &m.base,
-        |m| &mut m.base,
-        |m, layers| (m.base, m.extension) = (layers.lit(m.base.clone()), OpaqueDecals { sky: m.extension.sky, ..OpaqueDecals::new(layers) }),
-        SectionMaterial::Blended,
-    ));
+    let mut restyled = restyle::<StandardMaterial>(world, looks, |m| m, |m| m, |_, _| {}, MaterialId::Standard);
+    restyled.extend(restyle::<SkyStandardMaterial>(world, looks, |m| &m.base, |m| &mut m.base, |_, _| {}, MaterialId::SkyStandard));
+    // The binding systems can skip existing materials, so a restyle must keep their live handles.
+    macro_rules! layered {
+        ($kind:ident, $material:ty, $extension:ident) => {
+            restyled.extend(restyle::<$material>(
+                world,
+                looks,
+                |m| &m.base,
+                |m| &mut m.base,
+                |m, layers| {
+                    m.base = layers.lit(m.base.clone());
+                    m.extension = $extension { layers: layers.params, moving: None, ..m.extension.clone() }.with_images(layers);
+                },
+                MaterialId::$kind,
+            ));
+        };
+    }
+    layered!(Lightmapped, LightmappedMaterial, BakedLight);
+    layered!(MeshLit, MeshLitMaterial, DynamicLit);
+    layered!(Blended, BlendedMaterial, OpaqueDecals);
+    layered!(ActorLit, ActorLitMaterial, HardwareLighting);
     let Some(mut animated) = world.get_resource_mut::<AnimatedMaterials>() else { return };
+    for (&image, look) in looks {
+        animated.switched.entry(image).and_modify(|held| held.now.clone_from(&look.now)).or_insert_with(|| look.clone());
+    }
     for (material, image) in restyled {
         let Some(SwitchedLook { now, .. }) = looks.get(&image) else { continue };
-        animated.forget(&material);
-        animated.watch(&material, now, Some(image));
+        animated.forget(material);
+        animated.watch(material, now, Some(image));
     }
 }
 
@@ -58,8 +75,8 @@ fn restyle<M: bevy::pbr::Material>(
     base: impl Fn(&M) -> &StandardMaterial,
     base_mut: impl Fn(&mut M) -> &mut StandardMaterial,
     layered: impl Fn(&mut M, &Layers),
-    wrap: impl Fn(Handle<M>) -> SectionMaterial,
-) -> Vec<(SectionMaterial, AssetId<Image>)> {
+    wrap: impl Fn(AssetId<M>) -> MaterialId,
+) -> Vec<(MaterialId, AssetId<Image>)> {
     let Some(mut store) = world.get_resource_mut::<Assets<M>>() else { return Vec::new() };
     let drawing: Vec<_> = store
         .iter()
@@ -71,7 +88,7 @@ fn restyle<M: bevy::pbr::Material>(
     let mut restyled = Vec::new();
     let mut alpha_changes = HashSet::new();
     for (id, image) in drawing {
-        let (Some(look), Some(handle)) = (looks.get(&image), store.get_strong_handle(id)) else { continue };
+        let Some(look) = looks.get(&image) else { continue };
         let Some(mut material) = store.get_mut(id) else { continue };
         let material = &mut *material;
         let drawn = base_mut(material);
@@ -88,7 +105,7 @@ fn restyle<M: bevy::pbr::Material>(
         drawn.emissive_texture.clone_from(&look.now.glow);
         drawn.uv_transform = Affine2::IDENTITY;
         layered(material, &look.now.layers);
-        restyled.push((wrap(handle), image));
+        restyled.push((wrap(id), image));
     }
     // The handle survives a switch, so sun_casters needs a change tick on each affected draw.
     if !alpha_changes.is_empty() {
@@ -106,7 +123,7 @@ pub(crate) fn rebind_materials(world: &mut bevy::ecs::world::World, images: &Has
     touch_drawing::<SkyStandardMaterial>(world, images, |material| &material.base);
     touch_drawing::<MeshLitMaterial>(world, images, |material| &material.base);
     touch_drawing::<LightmappedMaterial>(world, images, |material| &material.base);
-    touch_drawing::<crate::lighting::actor_light::ActorLitMaterial>(world, images, |material| &material.base);
+    touch_drawing::<ActorLitMaterial>(world, images, |material| &material.base);
     touch_drawing::<BlendedMaterial>(world, images, |material| &material.base);
     touch_drawing::<TerrainLayerMaterial>(world, images, |material| &material.base);
 }
@@ -128,3 +145,7 @@ fn touch_drawing<M: bevy::asset::Asset>(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-render/world/view/restyle.rs"]
+mod tests;

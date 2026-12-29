@@ -111,3 +111,17 @@ fn a_moved_affine_base_without_shared_rows_leaves_the_layer_rows_zero() {
     assert_eq!(drawn.base.uv_transform.translation.x, panned_u(0.25)[2]);
     assert_eq!((drawn.extension.layers.base_u, drawn.extension.layers.base_v), (Vec4::ZERO, Vec4::ZERO));
 }
+
+#[test]
+fn live_tint_scales_the_outer_color_of_a_fade_before_sampling() {
+    use p2_assets::{Fade, FadeKind};
+
+    let fade = Fade { color1: [0; 4], color2: [255; 4], period: 1.0, phase: 0.0, kind: FadeKind::Linear };
+    let layer = FadeLayer { fade, outer: Some([128, 255, 255, 128]) };
+    let expected = FadeLayer { fade, outer: Some([64, 32, 255, 64]) };
+    for seconds in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let color = skin_color([0; 4], [128, 32, 255, 128], Some(layer), seconds).to_linear();
+        let wanted = crate::world::scene::linear_tint(Some(expected.color(seconds)));
+        assert_eq!([color.red, color.green, color.blue, color.alpha], wanted);
+    }
+}

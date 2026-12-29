@@ -137,20 +137,21 @@ pub(crate) fn skin_material(vm: &Vm<impl LoaderRef>, skin: p2_unreal::DrawSkin) 
     let path = |id| vm.store.object(id).path.clone();
     match skin {
         DrawSkin::Material(id) => SkinMaterial::Path(path(id)),
+        DrawSkin::Constant { color, two_sided, alpha_blend } => SkinMaterial::Constant { color, two_sided, alpha_blend },
         DrawSkin::Tinted { material, color, two_sided, alpha_blend } => SkinMaterial::Tinted(TintedSkin { material: path(material), color, two_sided, alpha_blend }),
         DrawSkin::Combined { material1, material2, mask, ops } => SkinMaterial::Combined(CombinedSkin { material1: path(material1), material2: path(material2), mask: mask.map(path), ops }),
     }
 }
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
-    let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| (skin, vm.made_tint(skin))));
+    let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| vm.live_skin(skin)));
     let draw_type = match vm.drawn_type(actor) {
         Some(EDrawType::StaticMesh | EDrawType::Sprite) if hidden_static(vm, actor) => 0,
         Some(kind) => kind as u8,
         None => 0,
     };
     let unlit = vm.store.read_or(vm.lighting_actor(actor), classes::Actor::bUnlit, false);
-    let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(|mesh| (mesh, None)));
+    let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(p2_unreal::DrawSkin::Material));
     let lods = vm.static_mesh_lods(actor).into_iter().map(|(distance, mesh)| Some((distance.to_bits(), mesh)));
     look_key(meshes.into_iter().chain(skins), draw_type, unlit) ^ look_key(lods, draw_type, unlit)
 }

@@ -23,12 +23,12 @@ impl Game {
         if let Some(program) = self.stage_programs.get(&combiner) {
             return program.clone();
         }
-        let program = self.combiner_node(combiner.0, combiner.1, 0).and_then(|node| stage_program(&node).ok());
+        let program = self.combiner_node(combiner.0, combiner.1, 0, &RenderState::default()).and_then(|node| stage_program(&node).ok());
         Arc::make_mut(&mut self.stage_programs).insert(combiner, program.clone());
         program
     }
 
-    fn combiner_node(&mut self, id: PackageId, export: usize, depth: usize) -> Option<CombinerNode<StageInput>> {
+    fn combiner_node(&mut self, id: PackageId, export: usize, depth: usize, above: &RenderState) -> Option<CombinerNode<StageInput>> {
         if depth > MAX_STAGES {
             return None;
         }
@@ -37,21 +37,27 @@ impl Game {
             0 => Mask::None,
             mask if mask == combiner.material1 => Mask::Material1,
             mask if mask == combiner.material2 => Mask::Material2,
-            mask => Mask::Other(self.combiner_input(id, mask, depth)),
+            mask => Mask::Other(self.combiner_input(id, mask, depth, above)),
         };
-        let (material1, material2) = (self.combiner_input(id, combiner.material1, depth), self.combiner_input(id, combiner.material2, depth));
+        let (material1, material2) = (self.combiner_input(id, combiner.material1, depth, above), self.combiner_input(id, combiner.material2, depth, above));
         Some(CombinerNode { material1, material2, mask, ops: combiner.ops })
     }
 
-    fn combiner_input(&mut self, id: PackageId, material: i32, depth: usize) -> Input<StageInput> {
+    fn combiner_input(&mut self, id: PackageId, material: i32, depth: usize, above: &RenderState) -> Input<StageInput> {
         if material == 0 {
             return Input::Missing;
         }
         let mut state = RenderState::default();
         let Some(walk) = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly) else { return Input::Unsupported };
+        if !state.coords_named {
+            (state.uv_stream, state.env_map) = (above.uv_stream, above.env_map);
+        }
+        if !above.uv.is_empty() {
+            state.uv = UvModifier::inherited(&above.uv, state.coords_named).copied().chain(state.uv).collect();
+        }
         if let Some((package, export, kind)) = walk.stop {
             return match kind {
-                StopKind::Combiner => self.combiner_node(package, export, depth + 1).map_or(Input::Unsupported, |node| Input::Combiner(Box::new(node))),
+                StopKind::Combiner => self.combiner_node(package, export, depth + 1, &state).map_or(Input::Unsupported, |node| Input::Combiner(Box::new(node))),
                 StopKind::Constant(color) => Input::Constant(color),
                 StopKind::VertexColor => Input::VertexColor,
                 StopKind::Shader => Input::Unsupported,
@@ -77,3 +83,7 @@ impl Game {
         self.bitmap_picture(picture.texture, TextureDecode::Keep)
     }
 }
+
+#[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-bevy-assets/library/combiner.rs"]
+mod tests;

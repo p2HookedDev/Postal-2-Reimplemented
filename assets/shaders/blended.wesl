@@ -8,7 +8,7 @@ import bevy_pbr::{
 };
 import package::p2_render::decal_walk::{cluster_ranges, decal_list, mesh_target};
 import package::p2_render::projector::project;
-import package::p2_render::layer_bindings::{apply_layers, combined_base, divides, moved_base_uv, moved_rows, moving_base, post_lighting, MOVING_BASE};
+import package::p2_render::layer_bindings::{apply_layers, combined_base, divides, moved_base_uv, moved_rows, moving_base, post_lighting, test_blend_alpha, MOVING_BASE};
 import package::p2_render::material_layers::material_layers;
 
 @fragment
@@ -25,6 +25,7 @@ fn fragment(vertex_output: VertexOutput, @builtin(front_facing) is_front: bool) 
     }
     pbr_input.material.base_color = combined_base(vertex_output, pbr_input, layers);
     let base_alpha = pbr_input.material.base_color.a;
+    test_blend_alpha(layers.blend_cutoff, base_alpha);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,

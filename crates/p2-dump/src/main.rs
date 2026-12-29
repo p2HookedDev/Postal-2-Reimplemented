@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use p2_assets::pose::{Frame, LocalBone, bone_frames};
-use p2_assets::{Model, ModelPolygon, poly_flags};
+use p2_assets::{MaterialClass, Model, ModelPolygon, poly_flags};
 use p2_math::{Bounds, Vector};
 use p2_package::{Export, Loader, MAP_EXTENSION, Package, TagValue};
 use p2_render_cpu::{Plane, VisibleZones, ZonePortals};
@@ -34,14 +34,6 @@ const USAGE: &str = "usage: p2-dump --native-reads | p2-dump <package> [--props 
 
 const MATERIAL: &str = "Material";
 const TERRAIN_ZONE: &str = "bTerrainZone";
-const COMBINER: &str = "Combiner";
-const MODIFIER_CLASSES: [&str; 13] = [
-    "FinalBlend", "ColorModifier", "OpacityModifier", "MaterialSwitch", "MatTypeModifier", "TexCoordSource", "TexMatrix",
-    "TexModifier", "TexPanner", "TexRotator", "TexOscillator", "TexScaler", "TexEnvMap",
-];
-const UV_MODIFIERS_FROM: usize = 6;
-const BITMAP_CLASSES: [&str; 5] = ["Texture", "Cubemap", "MovieTexture", "WetTexture", "ScriptedTexture"];
-const COLOR_CLASSES: [&str; 2] = ["ConstantColor", "VertexColor"];
 const COMBINER_INPUTS: [&str; 3] = ["M1", "M2", "mask"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1041,33 +1033,38 @@ impl Packages {
     }
 }
 
+fn chain_class(label: &str) -> Option<MaterialClass> {
+    MaterialClass::from_name(label.split('(').next()?)
+}
+
+fn combiner_input(chain: &str) -> Option<MaterialClass> {
+    let mut classes = chain.rsplit('>').map(chain_class);
+    let last = classes.next()??;
+    classes.all(|class| class.is_some_and(|c| c.is_a(MaterialClass::Modifier))).then_some(last)
+}
+
 fn combiner_retail(chains: [&str; 3], mask_is: MaskIs, color: u8, alpha: u8) -> String {
-    let classes = |chain: &str| chain.split('>').map(|c| c.split('(').next().unwrap_or_default().to_owned()).collect::<Vec<_>>();
-    let end = |chain: &str| classes(chain).last().cloned().unwrap_or_default();
-    let through_modifiers = |chain: &str| {
-        let classes = classes(chain);
-        classes.split_last().is_some_and(|(_, rest)| rest.iter().all(|c| MODIFIER_CLASSES.contains(&c.as_str())))
-    };
-    let bitmap = |chain: &str| through_modifiers(chain) && BITMAP_CLASSES.contains(&end(chain).as_str());
     let [m1, m2, mask] = chains;
-    let mut notes = Vec::new();
     if m1 == "-" {
         return "ERROR no Material1".to_owned();
     }
-    if !bitmap(m1) && !bitmap(m2) {
+    let bitmap = |class: Option<MaterialClass>| class.is_some_and(|c| c.is_a(MaterialClass::BitmapMaterial));
+    let color_class = |class: Option<MaterialClass>| class.is_some_and(|c| c == MaterialClass::VertexColor || c.is_a(MaterialClass::ConstantMaterial));
+    let [one, two, mask_class] = chains.map(combiner_input);
+    if !bitmap(one) && !bitmap(two) {
         return "ERROR neither input a bitmap".to_owned();
     }
-    let other = if bitmap(m2) { m1 } else { m2 };
-    let color_class = |chain: &str| through_modifiers(chain) && COLOR_CLASSES.contains(&end(chain).as_str());
-    if !bitmap(other) && !color_class(other) && !(through_modifiers(other) && end(other) == COMBINER) {
-        notes.push(format!("other input {} not drawable", end(other)));
+    let (other, class) = if bitmap(two) { (m1, one) } else { (m2, two) };
+    let mut notes = Vec::new();
+    if !bitmap(class) && !color_class(class) && class != Some(MaterialClass::Combiner) {
+        notes.push(format!("other input {} not drawable", other.rsplit('>').next().unwrap_or_default()));
     }
     if mask_is == MaskIs::Other {
         if alpha != 0 {
             return "ERROR mask must be M1, M2 or none for this alpha op".to_owned();
         }
-        if !bitmap(mask) && !color_class(mask) {
-            return format!("ERROR mask {} not allowed", end(mask));
+        if !bitmap(mask_class) && !color_class(mask_class) {
+            return format!("ERROR mask {} not allowed", mask.rsplit('>').next().unwrap_or_default());
         }
     }
     if color == 7 {
@@ -1093,7 +1090,7 @@ fn combiner_census(dir: &Path, loader: &Loader, out: &mut impl Write) -> anyhow:
     for path in &files {
         let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let Ok(pkg) = Package::parse(&data) else { continue };
-        let is_combiner = |e: &Export| e.serial_size > 0 && object_name(&pkg, e.class_index) == COMBINER;
+        let is_combiner = |e: &Export| e.serial_size > 0 && object_name(&pkg, e.class_index).eq_ignore_ascii_case(MaterialClass::Combiner.name());
         if !pkg.exports.iter().any(is_combiner) {
             continue;
         }
@@ -1122,7 +1119,7 @@ fn combiner_census(dir: &Path, loader: &Loader, out: &mut impl Write) -> anyhow:
                 _ => MaskIs::Other,
             };
             let chains = [m1, m2, mask].map(|reference| packages.chain(loader, path.clone(), reference));
-            let uv = |chain: &str| chain.split('>').any(|c| MODIFIER_CLASSES[UV_MODIFIERS_FROM..].contains(&c));
+            let uv = |chain: &str| chain.split('>').filter_map(chain_class).any(|c| c.is_a(MaterialClass::TexModifier));
             let animated: Vec<&str> = COMBINER_INPUTS.into_iter().zip(&chains).filter(|(_, c)| uv(c)).map(|(n, _)| n).collect();
             let retail = combiner_retail([&chains[0], &chains[1], &chains[2]], mask_is, color, alpha);
             let name = pkg.name(exp.object_name).to_owned();

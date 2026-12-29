@@ -301,7 +301,7 @@ impl Mark {
         &[Self::NoNormalMap, Self::BothSides, Self::PoolMirror, Self::ScreenSun(Prepassed::Own), Self::DebugViews, Self::Sky];
     pub(crate) const TERRAIN_LAYER: &'static [Self] =
         &[Self::Pass, Self::NoNormalMap, Self::PoolMirror, Self::ScreenSun(Prepassed::Coplanar), Self::DebugViews, Self::Sky, Self::Stages];
-    pub(crate) const DECALS: &'static [Self] = &[Self::NoNormalMap, Self::Sky, Self::Stages];
+    pub(crate) const DECALS: &'static [Self] = &[Self::Pass, Self::NoNormalMap, Self::Sky, Self::Stages];
 }
 
 pub(crate) fn apply_marks(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey, key: SkyKey, marks: &[Mark]) {

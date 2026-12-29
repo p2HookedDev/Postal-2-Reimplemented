@@ -39,6 +39,7 @@ fn light_world(zone_ambients: Vec<[f32; 3]>) -> bevy::ecs::world::World {
     world.init_resource::<Assets<Mesh>>();
     world.init_resource::<Assets<StandardMaterial>>();
     world.init_resource::<Assets<MeshLitMaterial>>();
+    world.init_resource::<Assets<BlendedMaterial>>();
     world.init_resource::<Assets<ActorLitMaterial>>();
     world.init_resource::<AnimatedMaterials>();
     world.init_resource::<ActorLitLooks>();

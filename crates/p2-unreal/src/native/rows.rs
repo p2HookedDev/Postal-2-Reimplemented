@@ -248,7 +248,7 @@ rows! {
         unused: [bAlt],
     }
     ConstantColor {
-        load: [Color],
+        drawn: [Color],
     }
     Controller {
         drawn: [bIsPlayer],
@@ -610,8 +610,7 @@ rows! {
         editor: [Text, DisplayInEditor, TextColor, FontSize],
     }
     OpacityModifier {
-        load: [Opacity],
-        unused: [bOverrideTexModifier],
+        load: [Opacity, bOverrideTexModifier],
     }
     Palette {
         load: [Colors],
@@ -1092,9 +1091,9 @@ rows! {
         script: [ActionString, bValidForTrigger, bRequiresValidGameInfo],
     }
     ScriptedController {
-        vm: [CurrentAction],
+        vm: [CurrentAction, CurrentAnimation],
         script: [
-            PendingController, ActionNum, AnimsRemaining, SequenceScript, CurrentAnimation, bBroken, bShootTarget,
+            PendingController, ActionNum, AnimsRemaining, SequenceScript, bBroken, bShootTarget,
             bShootSpray, bPendingShoot, bFakeShot, bUseScriptFacing, ScriptedFocus, MyPlayerController, NumShots,
             FiringMode, IterationCounter, IterationSectionStart, SongHandle, bPendingDestroy, ShortCircuitScript,
         ],

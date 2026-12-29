@@ -1,5 +1,5 @@
 use super::*;
-use p2_test_package::{PackageBuilder, PropertyType};
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 use p2_unreal::Value;
 
 #[test]
@@ -58,6 +58,22 @@ fn fixture(dir: &str) -> Fixture {
     package.array_property(actor, "Emitters", PropertyType::Object, 0);
     package.property(actor, "Disabled", PropertyType::Bool, 0);
     package.array_property(actor, "Skins", PropertyType::Object, 0);
+    let color = package.struct_type("Color");
+    for member in ["B", "G", "R", "A"] {
+        package.property(color, member, PropertyType::Byte, 0);
+    }
+    let texture = package.class("Texture", None);
+    let modifier = package.class("Modifier", None);
+    package.property(modifier, "Material", PropertyType::Object, 0);
+    let tint = package.class("ColorModifier", Some(modifier));
+    package.property(tint, "AlphaBlend", PropertyType::Bool, 0);
+    let constant = package.class("ConstantColor", None);
+    for class in [tint, constant] {
+        package.property(class, "Color", PropertyType::Struct(color), 0);
+    }
+    let [panel, fade] = [(texture, "Panel"), (tint, "Fade")].map(|(class, name)| package.object(class, name));
+    package.default_value(fade, "Color", DefaultValue::Color([200, 100, 50, 128]));
+    package.default_value(fade, "Material", DefaultValue::Object(panel));
     let dir = package.write_to_temp(dir).expect("the package is written");
     let mut loader = Loader::new(&dir, &["*.u".into()]).expect("the folder is read");
     loader.load("Quiet").expect("the package loads");
@@ -188,6 +204,115 @@ fn same_pass(fixtures: &mut [Fixture; 2], list: &[ObjectId]) -> Vec<ObjectId> {
 
 fn quiet(fixtures: &[Fixture; 2], actor: ObjectId) -> bool {
     fixtures[1].sim.actors.quiet.actors.contains(&actor)
+}
+
+fn made_of(fixtures: &mut [Fixture; 2], class: &str) -> ObjectId {
+    let [full, reduced] = fixtures.each_mut().map(|Fixture { sim, .. }| {
+        let class = sim.vm.find_class("Quiet", class).unwrap();
+        sim.vm.new_object(class, None)
+    });
+    assert_eq!(full, reduced);
+    reduced
+}
+
+fn write(fixtures: &mut [Fixture; 2], object: ObjectId, field: impl p2_unreal::PropertyName, value: &Value) {
+    for Fixture { sim, .. } in fixtures {
+        assert!(sim.vm.store.set(object, field, value.clone()));
+    }
+}
+
+fn grey(level: u8) -> Value {
+    Value::Struct([level; 4].map(Value::Byte).to_vec())
+}
+
+fn held(object: ObjectId) -> Value {
+    Value::Object(Some(object))
+}
+
+#[test]
+fn a_quiet_actor_wakes_for_each_color_material_its_skin_draws() {
+    use p2_unreal::classes::{Actor, ColorModifier, ConstantColor, Modifier};
+    assert!(p2_unreal::ROWS.iter().any(|(field, read)| field.id() == ConstantColor::Color.id() && *read == p2_unreal::NativeRead::Drawn));
+    let mut fixtures = [fixture("quiet-colors-full"), fixture("quiet-colors-reduced")];
+    let actor = made(&mut fixtures);
+    let [outer, inner, flat] = ["ColorModifier", "ColorModifier", "ConstantColor"].map(|class| made_of(&mut fixtures, class));
+    for (object, field) in [(outer, ColorModifier::Color.erase()), (inner, ColorModifier::Color.erase()), (flat, ConstantColor::Color.erase())] {
+        write(&mut fixtures, object, field, &grey(255));
+    }
+    write(&mut fixtures, outer, Modifier::Material, &held(inner));
+    write(&mut fixtures, inner, Modifier::Material, &held(flat));
+    write(&mut fixtures, actor, Actor::Skins, &Value::Array(vec![held(outer)]));
+    open(&mut fixtures);
+    same_pass(&mut fixtures, &[actor]);
+    assert!(quiet(&fixtures, actor));
+
+    write(&mut fixtures, outer, ColorModifier::Color, &grey(200));
+    open(&mut fixtures);
+    assert!(!quiet(&fixtures, actor));
+    assert!(same_pass(&mut fixtures, &[actor]).is_empty());
+
+    for (object, field, value) in [
+        (inner, ColorModifier::Color.erase(), grey(100)),
+        (inner, ColorModifier::AlphaBlend.erase(), Value::Bool(true)),
+        (flat, ConstantColor::Color.erase(), grey(150)),
+        (outer, Modifier::Material.erase(), held(flat)),
+    ] {
+        write(&mut fixtures, object, field, &value);
+        open(&mut fixtures);
+        assert!(!quiet(&fixtures, actor), "{field:?}");
+        assert_eq!(same_pass(&mut fixtures, &[actor]), [actor], "{field:?}");
+        assert!(quiet(&fixtures, actor), "{field:?}");
+    }
+
+    write(&mut fixtures, inner, ColorModifier::Color, &grey(50));
+    open(&mut fixtures);
+    assert!(quiet(&fixtures, actor));
+    assert!(same_pass(&mut fixtures, &[actor]).is_empty());
+}
+
+#[test]
+fn an_actor_depends_once_on_each_skin_material_and_only_while_it_draws_it() {
+    use p2_unreal::classes::{Actor, Modifier};
+    let mut fixtures = [fixture("quiet-links-full"), fixture("quiet-links-reduced")];
+    let actor = made(&mut fixtures);
+    let [outer, inner] = [(); 2].map(|()| made_of(&mut fixtures, "ColorModifier"));
+    let skins = |objects: &[ObjectId]| Value::Array(objects.iter().copied().map(held).collect());
+    for (from, to) in [(outer, inner), (inner, outer)] {
+        write(&mut fixtures, from, Modifier::Material, &held(to));
+    }
+    for (objects, linked) in [(vec![outer, outer], vec![outer, inner]), (vec![inner], vec![inner, outer]), (Vec::new(), Vec::new())] {
+        write(&mut fixtures, actor, Actor::Skins, &skins(&objects));
+        open(&mut fixtures);
+        same_pass(&mut fixtures, &[actor]);
+        let reads = &fixtures[1].sim.actors;
+        assert_eq!(reads.sent[&actor].others, linked);
+        assert_eq!(reads.quiet.dependents.len(), linked.len());
+        assert!(linked.iter().all(|other| reads.quiet.dependents[other] == [actor]));
+    }
+}
+
+#[test]
+fn a_read_leaves_a_packaged_color_material_unloaded_and_wakes_when_a_script_loads_it() {
+    use p2_unreal::classes::{Actor, ColorModifier, Modifier};
+    const FADE: &str = "Quiet.Fade";
+    let mut fixtures = [fixture("quiet-load-full"), fixture("quiet-load-reduced")];
+    let actor = made(&mut fixtures);
+    let outer = made_of(&mut fixtures, "ColorModifier");
+    let [fade, _] = fixtures.each_mut().map(|Fixture { sim, .. }| sim.vm.stub(FADE, "ColorModifier"));
+    write(&mut fixtures, outer, ColorModifier::Color, &grey(200));
+    write(&mut fixtures, outer, Modifier::Material, &held(fade));
+    write(&mut fixtures, actor, Actor::Skins, &Value::Array(vec![held(outer)]));
+    open(&mut fixtures);
+    same_pass(&mut fixtures, &[actor]);
+    assert!(quiet(&fixtures, actor));
+    for Fixture { sim, .. } in &mut fixtures {
+        assert!(sim.vm.store.object(fade).class.is_none());
+        let (package, export) = sim.vm.loader().loaded_export_by_path(FADE).unwrap();
+        assert_eq!(sim.vm.load_object(package, export).unwrap(), fade);
+    }
+    open(&mut fixtures);
+    assert!(!quiet(&fixtures, actor));
+    assert_eq!(same_pass(&mut fixtures, &[actor]), [actor]);
 }
 
 #[test]

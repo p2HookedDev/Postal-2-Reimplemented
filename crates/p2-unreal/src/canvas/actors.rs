@@ -1,13 +1,25 @@
 use p2_assets::{CombineOps, EDrawType, pose::Frame};
-use p2_math::{Rotator, Vector};
-use crate::{ERenderStyle, Error, Kind, LoaderRef, NameId, ObjectId, PoseSample, Vm, classes};
+use p2_math::{Rotator, Vector, mul_byte_round};
+use p2_package::{PackageId, import_path};
+use p2_script::{PropertyValue, StoredValue, read_properties};
+use crate::{ERenderStyle, Error, Kind, LoaderRef, NameId, ObjectId, PoseSample, Value, Vm, classes};
+use crate::native::{Field, Untyped};
 use crate::show::{SHOW_ACTORS, SHOW_CULLED, SHOW_FLUID, SHOW_PARTICLES, SHOW_STATIC_MESHES, show_bit_on};
 
 const INTERPOLATION_POINT: &str = "InterpolationPoint";
+const COLOR_MEMBERS: [&str; 4] = ["R", "G", "B", "A"];
+const CONSTANT_COLOR: &[Field<Untyped>] = &[classes::ConstantColor::Color.erase()];
+const COLOR_MODIFIER: &[Field<Untyped>] = &[
+    classes::Modifier::Material.erase(),
+    classes::ColorModifier::Color.erase(),
+    classes::ColorModifier::RenderTwoSided.erase(),
+    classes::ColorModifier::AlphaBlend.erase(),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DrawSkin {
     Material(ObjectId),
+    Constant { color: [u8; 4], two_sided: bool, alpha_blend: bool },
     Tinted { material: ObjectId, color: [u8; 4], two_sided: bool, alpha_blend: bool },
     Combined { material1: ObjectId, material2: ObjectId, mask: Option<ObjectId>, ops: CombineOps },
 }
@@ -66,18 +78,90 @@ impl<L: LoaderRef> Vm<L> {
         }).take(self.store.objects.len()).last().unwrap_or(actor)
     }
 
-    pub fn made_tint(&self, skin: ObjectId) -> Option<[u8; 4]> {
-        (self.store.is_a(skin, Kind::ColorModifier) && self.is_transient_object(skin)).then(|| self.store.color_of(skin, classes::ColorModifier::Color)).flatten()
+    fn stored_values(&self, object: ObjectId) -> Option<(PackageId, Vec<PropertyValue>)> {
+        let (package, export) = self.export_of(object)?;
+        let loaded = self.loader.package(package);
+        let class = self.store.class(self.store.object(object).class?);
+        let mut reader = loaded.package.export_reader(&loaded.data, loaded.package.exports.get(export)?).ok()?;
+        Some((package, read_properties(&loaded.package, &mut reader, &class.layout).ok()?.values))
     }
 
-    pub fn draw_skin(&self, skin: ObjectId) -> DrawSkin {
+    fn is_stored_reference(&self, held: Option<ObjectId>, package: PackageId, reference: i32) -> bool {
+        let Some(held) = held else { return reference == 0 };
+        match self.loader.loaded_export(package, reference) {
+            Some(stored) => self.export_of(held) == Some(stored),
+            None => reference < 0 && import_path(&self.loader.package(package).package, reference.unsigned_abs() as usize - 1).eq_ignore_ascii_case(&self.store.object(held).path),
+        }
+    }
+
+    fn is_as_stored(&self, material: ObjectId) -> bool {
         let store = &self.store;
-        if let Some(color) = self.made_tint(skin)
-            && let Some(material) = store.read_or(skin, classes::Modifier::Material, None)
-        {
-            let two_sided = store.read_or(skin, classes::ColorModifier::RenderTwoSided, false);
-            let alpha_blend = store.read_or(skin, classes::ColorModifier::AlphaBlend, false);
-            return DrawSkin::Tinted { material, color, two_sided, alpha_blend };
+        let properties = if store.is_a(material, Kind::ConstantColor) {
+            CONSTANT_COLOR
+        } else if store.is_a(material, Kind::ColorModifier) {
+            COLOR_MODIFIER
+        } else {
+            return true;
+        };
+        if self.is_transient_object(material) {
+            return false;
+        }
+        let Some((class, (package, stored))) = store.object(material).class.zip(self.stored_values(material)) else { return false };
+        properties.iter().all(|&property| {
+            let live = store.get(material, property);
+            match stored.iter().find(|value| value.name.eq_ignore_ascii_case(property.declared().name)).map(|value| &value.value) {
+                Some(&StoredValue::Bool(value)) => live == Some(Value::Bool(value)),
+                Some(&StoredValue::Object(reference)) => matches!(live, Some(Value::Object(held)) if self.is_stored_reference(held, package, reference)),
+                Some(StoredValue::Struct(members)) => {
+                    let byte = |name: &str| members.values.iter().find_map(|member| match member.value {
+                        StoredValue::Byte(byte) if member.name.eq_ignore_ascii_case(name) => Some(byte),
+                        _ => None,
+                    });
+                    store.color_of(material, property) == Some(COLOR_MEMBERS.map(|name| byte(name).unwrap_or(0)))
+                }
+                _ => live == store.default_value(class, property),
+            }
+        })
+    }
+
+    pub fn skin_chain(&self, skin: ObjectId) -> impl Iterator<Item = ObjectId> {
+        std::iter::successors(Some(skin), move |&material| {
+            self.store.is_a(material, Kind::ColorModifier).then(|| self.store.read_or(material, classes::Modifier::Material, None)).flatten()
+        }).take(p2_assets::MAX_MATERIAL_DEPTH)
+    }
+
+    fn painted_skin(&self, skin: ObjectId) -> Option<DrawSkin> {
+        let store = &self.store;
+        let tinted = |outer: [u8; 4], own: [u8; 4]| std::array::from_fn(|i| mul_byte_round(outer[i], own[i]));
+        let (mut color, mut two_sided, mut alpha_blend) = ([255; 4], false, false);
+        for material in self.skin_chain(skin) {
+            if store.is_a(material, Kind::ConstantColor) {
+                let own = store.color_of(material, classes::ConstantColor::Color)?;
+                return Some(DrawSkin::Constant { color: tinted(color, own), two_sided, alpha_blend });
+            }
+            if !store.is_a(material, Kind::ColorModifier) || store.read_or(material, classes::Modifier::Material, None::<ObjectId>).is_none() {
+                // A material a script made has no path to draw from.
+                return (material != skin && !self.is_transient_object(material)).then_some(DrawSkin::Tinted { material, color, two_sided, alpha_blend });
+            }
+            color = store.color_of(material, classes::ColorModifier::Color)?;
+            two_sided |= store.read_or(material, classes::ColorModifier::RenderTwoSided, false);
+            alpha_blend |= store.read_or(material, classes::ColorModifier::AlphaBlend, false);
+        }
+        None
+    }
+
+    /// Reads the package, so a check made every frame uses `live_skin`.
+    pub fn draw_skin(&self, skin: ObjectId) -> DrawSkin {
+        match self.live_skin(skin) {
+            DrawSkin::Constant { .. } | DrawSkin::Tinted { .. } if self.skin_chain(skin).all(|material| self.is_as_stored(material)) => DrawSkin::Material(skin),
+            live => live,
+        }
+    }
+
+    pub fn live_skin(&self, skin: ObjectId) -> DrawSkin {
+        let store = &self.store;
+        if let Some(painted) = self.painted_skin(skin) {
+            return painted;
         }
         if store.is_a(skin, Kind::Combiner) && self.is_transient_object(skin)
             && let (Some(material1), Some(material2)) = (store.read_or(skin, classes::Combiner::Material1, None), store.read_or(skin, classes::Combiner::Material2, None))

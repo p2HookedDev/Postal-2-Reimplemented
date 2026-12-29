@@ -128,6 +128,8 @@ pub enum DefaultValue {
     Object(i32),
     Vector([f32; 3]),
     Rotator([i32; 3]),
+    /// Red, green, blue, alpha. The struct declares its members as B, G, R, A.
+    Color([u8; 4]),
 }
 
 enum Kind {
@@ -138,6 +140,7 @@ enum Kind {
     Property { flags: u32, references: [Option<i32>; 2], dim: i32 },
     Enum { names: Vec<usize> },
     Object,
+    Texture { mips: Vec<([u32; 2], Vec<u8>)> },
 }
 
 struct Declared {
@@ -270,6 +273,10 @@ impl PackageBuilder {
         self.declare(class, 0, 0, name, Kind::Object)
     }
 
+    pub fn texture(&mut self, class: i32, name: &str, mips: Vec<([u32; 2], Vec<u8>)>) -> i32 {
+        self.declare(class, 0, 0, name, Kind::Texture { mips })
+    }
+
     pub fn struct_type(&mut self, name: &str) -> i32 {
         let class = self.core_class("Struct");
         self.declare(class, 0, 0, name, Kind::Struct)
@@ -318,6 +325,11 @@ impl PackageBuilder {
                 tag.push(TagKind::Struct.info(size_code(12)));
                 compact(&mut tag, self.name("Rotator") as i32);
                 tag.extend(values.into_iter().flat_map(i32::to_le_bytes));
+            }
+            DefaultValue::Color([r, g, b, a]) => {
+                tag.push(TagKind::Struct.info(size_code(4)));
+                compact(&mut tag, self.name("Color") as i32);
+                tag.extend([b, g, r, a]);
             }
         }
         self.exports[class as usize - 1].defaults.push((name, tag));
@@ -458,8 +470,23 @@ impl PackageBuilder {
 }
 
 fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
-    if matches!(export.kind, Kind::Object) {
+    if matches!(export.kind, Kind::Object | Kind::Texture { .. }) {
         write_tags(export, out);
+        if let Kind::Texture { mips } = &export.kind {
+            compact(out, mips.len() as i32);
+            for (size, bytes) in mips {
+                let skip = out.len();
+                out.extend([0; 4]);
+                compact(out, bytes.len() as i32);
+                out.extend(bytes);
+                let end = out.len() as u32;
+                out[skip..skip + 4].copy_from_slice(&end.to_le_bytes());
+                for dimension in size {
+                    out.extend(dimension.to_le_bytes());
+                }
+                out.extend(size.map(|dimension| dimension.ilog2() as u8));
+            }
+        }
         return;
     }
     if !matches!(export.kind, Kind::Class { .. }) {
@@ -483,7 +510,7 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
                 compact(out, name as i32);
             }
         }
-        Kind::Object => {}
+        Kind::Object | Kind::Texture { .. } => {}
         Kind::Function { flags, native } => {
             write_struct(export, out);
             out.extend(native.to_le_bytes());

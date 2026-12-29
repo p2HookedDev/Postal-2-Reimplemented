@@ -1,4 +1,4 @@
-use bevy::asset::{Assets, Handle};
+use bevy::asset::Handle;
 use bevy::color::Color;
 use bevy::camera::visibility::Visibility;
 use bevy::ecs::change_detection::DetectChangesMut;
@@ -18,7 +18,7 @@ use crate::lighting::lamps::Lamp;
 use crate::effects::particle_frame::DrawnActor;
 use crate::world::scene::SectionView;
 use crate::world::translucent_order::TranslucentDraw;
-use crate::world::view::{AnimatedMaterials, MaterialId, SectionMaterial, alpha_key, cull_for};
+use crate::world::view::{MaterialId, SceneLights, SectionMaterial, alpha_key, cull_for, flat_material, section_standard};
 use super::ParticleAssets;
 
 #[derive(Component)]
@@ -35,22 +35,47 @@ pub(super) struct MeshPool {
     sections: Vec<(Handle<Mesh>, SectionMaterial)>,
     slots: Vec<Vec<Entity>>,
     shown: usize,
-    tints: Option<Vec<(Vec<Handle<StandardMaterial>>, [u8; 4])>>,
+    tints: Option<Vec<Vec<SectionMaterial>>>,
 }
 
-fn tinted_copies(sections: &[(Handle<Mesh>, SectionMaterial)], materials: &mut Assets<StandardMaterial>, animated: &mut AnimatedMaterials) -> Vec<Handle<StandardMaterial>> {
-    sections
-        .iter()
-        .filter_map(|(_, material)| match material {
-            SectionMaterial::Standard(base) => {
-                let copy = materials.get(base).cloned()?;
-                let copy = materials.add(copy);
-                animated.alias(MaterialId::from(material), MaterialId::from(&SectionMaterial::Standard(copy.clone())));
-                Some(copy)
+fn modulated(base: Color, [r, g, b, a]: [u8; 4]) -> Color {
+    let (base, particle) = (base.to_linear(), Color::srgba_u8(r, g, b, a).to_linear());
+    Color::linear_rgba(base.red * particle.red, base.green * particle.green, base.blue * particle.blue, base.alpha * particle.alpha)
+}
+
+fn tinted_copy(base: &SectionMaterial, assets: &mut ParticleAssets) -> SectionMaterial {
+    let copy = match base {
+        SectionMaterial::Standard(handle) => assets.standard_materials.get(handle).cloned().map(|material| SectionMaterial::Standard(assets.standard_materials.add(material))),
+        SectionMaterial::Blended(handle) => assets.blended.get(handle).cloned().map(|material| SectionMaterial::Blended(assets.blended.add(material))),
+        _ => None,
+    };
+    let Some(copy) = copy else { return base.clone() };
+    assets.animated.alias(MaterialId::from(base), MaterialId::from(&copy));
+    copy
+}
+
+fn base_color(material: &SectionMaterial, assets: &ParticleAssets) -> Option<Color> {
+    match material {
+        SectionMaterial::Standard(handle) => assets.standard_materials.get(handle).map(|material| material.base_color),
+        SectionMaterial::Blended(handle) => assets.blended.get(handle).map(|material| material.base.base_color),
+        _ => None,
+    }
+}
+
+fn set_base_color(material: &SectionMaterial, color: Color, assets: &mut ParticleAssets) {
+    match material {
+        SectionMaterial::Standard(handle) => {
+            if let Some(mut material) = assets.standard_materials.get_mut(handle) {
+                material.base_color = color;
             }
-            _ => None,
-        })
-        .collect()
+        }
+        SectionMaterial::Blended(handle) => {
+            if let Some(mut material) = assets.blended.get_mut(handle) {
+                material.base.base_color = color;
+            }
+        }
+        _ => {}
+    }
 }
 
 fn mesh_transform(particle: &MeshParticle) -> Transform {
@@ -67,17 +92,10 @@ impl MeshPool {
                     return (section.mesh.clone(), assets.shared.section(&mut assets.materials, &mut assets.animated, section, props));
                 }
                 let two_sided = section.two_sided || props.render_two_sided;
-                let alpha_mode = section.alpha_mode;
-                let key = PoolMaterialKey { material: section.material_key(), alpha: alpha_key(alpha_mode), two_sided };
+                let key = PoolMaterialKey { material: section.material_key(), alpha: alpha_key(section.alpha_mode), two_sided };
                 let material = own.entry(key).or_insert_with(|| {
-                    let material = SectionMaterial::Standard(assets.standard_materials.add(StandardMaterial {
-                        base_color_texture: section.texture.clone(),
-                        alpha_mode,
-                        unlit: true,
-                        double_sided: two_sided,
-                        cull_mode: cull_for(two_sided),
-                        ..Default::default()
-                    }));
+                    let standard = StandardMaterial { double_sided: two_sided, cull_mode: cull_for(two_sided), ..section_standard(section, SceneLights::Ignored) };
+                    let material = flat_material(section, standard, &mut assets.standard_materials, &mut assets.blended);
                     assets.animated.watch(&material, section, section.texture.as_ref().map(Handle::id));
                     material
                 });
@@ -95,38 +113,31 @@ impl MeshPool {
         self.slots.iter().flatten().copied()
     }
 
-    pub(super) fn place(&mut self, commands: &mut Commands, placed: &mut Query<&mut Transform, (With<PoolSlot>, Without<Lamp>)>, actor: &DrawnActor, order: u32, particles: &[MeshParticle], (materials, animated): (&mut Assets<StandardMaterial>, &mut AnimatedMaterials)) {
+    pub(super) fn place(&mut self, commands: &mut Commands, placed: &mut Query<&mut Transform, (With<PoolSlot>, Without<Lamp>)>, actor: &DrawnActor, order: u32, particles: &[MeshParticle], assets: &mut ParticleAssets) {
         let shown = particles.len();
         while self.slots.len() < shown {
             let layer = OverlaySlot(actor.overlay);
             let at = particles.get(self.slots.len()).map_or_else(Transform::default, mesh_transform);
-            let copies = self.tints.as_ref().map(|_| tinted_copies(&self.sections, materials, animated));
-            let slot: Vec<Entity> = (self.sections.iter().enumerate())
-                .map(|(index, (mesh, material))| {
+            let tinted = self.tints.is_some();
+            let materials: Vec<SectionMaterial> = self.sections.iter().map(|(_, base)| if tinted { tinted_copy(base, assets) } else { base.clone() }).collect();
+            let slot: Vec<Entity> = (self.sections.iter().zip(&materials))
+                .map(|((mesh, _), material)| {
                     let section = (Mesh3d(mesh.clone()), at, Visibility::Hidden, PoolSlot);
                     let mut entity = commands.spawn((section, layer, TranslucentDraw::Part { actor: actor.parent, order }, ChildOf(actor.parent)));
-                    match copies.as_ref().and_then(|copies| copies.get(index)) {
-                        Some(copy) => SectionMaterial::Standard(copy.clone()).insert(&mut entity),
-                        None => material.insert(&mut entity),
-                    }
+                    material.insert(&mut entity);
                     entity.id()
                 })
                 .collect();
-            if let (Some(tints), Some(copies)) = (&mut self.tints, copies) {
-                tints.push((copies, [u8::MAX; 4]));
+            if let Some(tints) = &mut self.tints {
+                tints.push(materials);
             }
             self.slots.push(slot);
         }
-        if let Some(tints) = &mut self.tints {
-            for ((copies, last), particle) in tints.iter_mut().zip(particles) {
-                if *last != particle.color {
-                    *last = particle.color;
-                    let [r, g, b, a] = particle.color;
-                    for copy in copies.iter() {
-                        if let Some(mut material) = materials.get_mut(copy) {
-                            material.base_color = Color::srgba_u8(r, g, b, a);
-                        }
-                    }
+        for (copies, particle) in self.tints.iter().flatten().zip(particles) {
+            for ((_, base), copy) in self.sections.iter().zip(copies) {
+                let Some(color) = base_color(base, assets).map(|base| modulated(base, particle.color)) else { continue };
+                if copy != base && base_color(copy, assets) != Some(color) {
+                    set_base_color(copy, color, assets);
                 }
             }
         }

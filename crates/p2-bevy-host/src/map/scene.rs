@@ -309,7 +309,7 @@ impl PreparedScene {
         let bsp = spawn_bsp_and_hud(game, t, &materials, model.clone(), sky_zone, id, HudAssets::wanted(&started.vm, painted))?;
         phase(ScenePhase::Hud);
 
-        let mut placements: BTreeMap<((PackageId, i32), Vec<(PackageId, i32)>), Vec<MeshPlacing<Option<i32>>>> = BTreeMap::new();
+        let mut placements = BTreeMap::new();
         let mut missing = 0;
         let MapActors {
             terrain_infos,

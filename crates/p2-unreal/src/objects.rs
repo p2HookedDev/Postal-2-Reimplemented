@@ -110,6 +110,8 @@ impl<L: LoaderRef> Vm<L> {
             self.store.actor_ids.insert(id);
             self.store.dynamic_ids.added(id);
             self.world.scene_managers.joined(id);
+        } else if self.store.is_a(id, crate::Kind::MaterialSwitch) {
+            self.actor_fx.material_switches.insert(id);
         }
         let name = self.store.object(id).name;
         if let Some(slot) = self.store.class(class).name_slot {

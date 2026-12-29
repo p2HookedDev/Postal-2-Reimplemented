@@ -1,6 +1,6 @@
 use crate::enums::{EDrawType, EProbe};
 use crate::{Error, LoaderRef, NameId, ObjectId, Value, Vm, Kind};
-use super::{AnimChannel, DEFAULT_SEQUENCE_RATE, MIN_SPEED_RATE, MeshKind, Playback, START_LOOP, START_ONCE, channel_animating};
+use super::{AnimChannel, DEFAULT_SEQUENCE_RATE, MIN_SPEED_RATE, MeshKind, Playback, START_LOOP, START_ONCE, SavedReplay, channel_animating};
 use crate::anim::MAX_PASSES;
 use crate::classes;
 
@@ -8,7 +8,16 @@ const FREEZE_MIN_FRAMES: f32 = 1e-4;
 
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn update_animation(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
-        let Some(instance) = self.cached_instance(actor) else { return Ok(()) };
+        let Some(mut instance) = self.cached_instance(actor) else { return Ok(()) };
+        // AnimEnd often only queues state code, so a finished replay waits one update for the script to choose.
+        if let Some(base) = instance.channels.first_mut().filter(|base| base.saved_replay == SavedReplay::Ended) {
+            base.saved_replay = SavedReplay::Untracked;
+            if let Some(event) = self.restored_movement_event(actor) {
+                self.event(actor, event, [])?;
+            }
+            let Some(current) = self.cached_instance(actor) else { return Ok(()) };
+            instance = current;
+        }
         let vertex = instance.kind == MeshKind::Vertex;
         if let Some(lock) = &mut instance.root_lock {
             lock.sample = None;
@@ -88,6 +97,9 @@ impl<L: LoaderRef> Vm<L> {
                     }
                 };
                 if end && !notify_disabled {
+                    if index == 0 {
+                        self.end_saved_replay(actor);
+                    }
                     self.notify_anim_end(actor, index)?;
                     animated = self.animated_mesh(actor);
                 }
@@ -125,6 +137,7 @@ impl<L: LoaderRef> Vm<L> {
         let state = if vertex { self.valid_channel(actor, 0) } else { self.requested_channel(actor, channel) };
         if let Some(state) = state {
             state.frame = frame;
+            state.saved_replay = SavedReplay::Untracked;
         }
     }
 
@@ -133,6 +146,7 @@ impl<L: LoaderRef> Vm<L> {
         let vertex = instance.kind == MeshKind::Vertex;
         for state in &mut instance.channels {
             state.rate = 0.0;
+            state.saved_replay = SavedReplay::Untracked;
             if vertex {
                 state.sequence = NameId::NONE;
                 state.frame = 0.0;
@@ -151,6 +165,7 @@ impl<L: LoaderRef> Vm<L> {
         let at = if frames > FREEZE_MIN_FRAMES { time / frames } else { time };
         if let Some(state) = self.channel_mut(actor, channel) {
             state.frame = if at > 1.0 { 1.0 } else { at.max(0.0) };
+            state.saved_replay = SavedReplay::Untracked;
             state.rate = 0.0;
             state.tween_rate = 0.0;
         }
@@ -184,6 +199,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         let Some(state) = state else { return false };
         state.animation = animation;
+        state.saved_replay = SavedReplay::Untracked;
         if frames <= 0.0 || (!looping && rate < 0.0) {
             return false;
         }
@@ -277,6 +293,7 @@ impl<L: LoaderRef> Vm<L> {
             state.animation = animation;
             state.sequence = sequence;
             state.orig_rate = if frames > 0.0 { rate / frames } else { 0.0 };
+            state.saved_replay = SavedReplay::Untracked;
         }
     }
 
@@ -305,6 +322,7 @@ impl<L: LoaderRef> Vm<L> {
                 blend_out_time: state.blend_out_time,
                 blend_bone: state.blend_bone,
                 global_pose: state.global_pose,
+                saved_replay: SavedReplay::Untracked,
                 ..source
             };
         }

@@ -18,6 +18,7 @@ use rustc_hash::FxHashMap;
 
 use crate::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, DrawnRepeat, EmitterLook, EmitterShape, MeshEmitterLook};
 use crate::effects::particle_material::{PARTICLE_SPRITES, ParticleMaterial, ParticleMaterials, RECORD_WORDS, sprite_light};
+use crate::world::blended::BlendedMaterial;
 use crate::world::translucent_order::TranslucentDraw;
 use crate::world::components::OverlaySlot;
 use crate::lighting::bsp_light::FrameLights;
@@ -76,6 +77,7 @@ pub struct ParticleAssets<'w> {
     materials: ResMut<'w, Assets<ParticleMaterial>>,
     shared: ResMut<'w, ParticleMaterials>,
     standard_materials: ResMut<'w, Assets<StandardMaterial>>,
+    blended: ResMut<'w, Assets<BlendedMaterial>>,
     animated: ResMut<'w, crate::world::view::AnimatedMaterials>,
     sprite_buffers: Option<ResMut<'w, Assets<ShaderBuffer>>>,
 }
@@ -137,7 +139,7 @@ pub fn draw_particles(
         actor.geometry_hidden = hidden;
         for (order, (draw, emitter)) in actor.emitters.iter_mut().zip(&slot.emitters).enumerate() {
             if let Some(pool) = &mut draw.pool {
-                pool.place(&mut commands, &mut pool_slots, slot, order as u32, &emitter.meshes, (&mut assets.standard_materials, &mut assets.animated));
+                pool.place(&mut commands, &mut pool_slots, slot, order as u32, &emitter.meshes, &mut assets);
             }
         }
         let mut writes =
@@ -363,7 +365,7 @@ fn fill_emitter_meshes(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &Dr
 pub fn init_drawing_resources(app: &mut App) {
     app.init_resource::<DrawnParticles>().init_resource::<ParticleDraws>().init_resource::<ParticleMaterials>().init_resource::<FrameTimes>();
     app.init_resource::<FrameFacts>().init_resource::<FrameLights>().init_resource::<GlowLights>();
-    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>().init_resource::<Assets<StandardMaterial>>().init_resource::<crate::world::view::AnimatedMaterials>();
+    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>().init_resource::<Assets<StandardMaterial>>().init_resource::<Assets<BlendedMaterial>>().init_resource::<crate::world::view::AnimatedMaterials>();
 }
 
 #[cfg(test)]

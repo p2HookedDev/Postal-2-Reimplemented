@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use super::*;
 use p2_unreal::classes;
 
@@ -93,7 +94,10 @@ impl Simulation {
         }
         let (read_at, steady) = (mark, now.attachment.is_none() && !owner_only);
         let vm = &self.vm;
-        let others = || vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain(vm.store.objects_of(actor, classes::Actor::Skins).flatten()).chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten());
+        let others = || {
+            let skins = vm.store.objects_of(actor, classes::Actor::Skins).flatten().flat_map(move |skin| vm.skin_chain(skin));
+            vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain(skins).chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten())
+        };
         if quiet(steady, &now.emitters_disabled) {
             actors.quiet.actors.insert(actor);
         }
@@ -220,15 +224,20 @@ impl Quiet {
 
     fn keep_others(&mut self, actor: ObjectId, kept: &mut Vec<ObjectId>, now: impl Iterator<Item = ObjectId>) {
         self.others.clear();
-        self.others.extend(now);
+        for other in now {
+            if !self.others.contains(&other) {
+                self.others.push(other);
+            }
+        }
         if *kept == self.others {
             return;
         }
-        for other in kept.iter() {
-            if let Some(dependents) = self.dependents.get_mut(other)
-                && let Some(at) = dependents.iter().position(|&dependent| dependent == actor)
-            {
-                dependents.swap_remove(at);
+        for &other in kept.iter() {
+            if let Entry::Occupied(mut dependents) = self.dependents.entry(other) {
+                dependents.get_mut().retain(|&dependent| dependent != actor);
+                if dependents.get().is_empty() {
+                    dependents.remove();
+                }
             }
         }
         for &other in &self.others {

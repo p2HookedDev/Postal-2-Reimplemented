@@ -1,6 +1,6 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Vec3;
-use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::{Indices, Mesh, MeshVertexAttribute, PrimitiveTopology, VertexAttributeValues};
 use bevy::transform::components::Transform;
 use p2_assets::{ModelPolygon, StaticMesh, fan_triangles};
 use crate::coords::to_bevy;
@@ -17,8 +17,8 @@ pub fn static_mesh_to_meshes(mesh: &StaticMesh) -> Vec<Mesh> {
             let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
             out.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
             out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.clone());
-            if let Some(uvs) = mesh.uvs.first() {
-                out.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
+            if let Some(uvs) = mesh.uv_stream(0) {
+                out.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.to_vec());
             }
             out.insert_indices(Indices::U16(indices));
             out
@@ -31,11 +31,13 @@ pub fn mirrors(transform: &Transform) -> bool {
     transform.scale.x * transform.scale.y * transform.scale.z < 0.0
 }
 
+const UV_SETS: [MeshVertexAttribute; 2] = [Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_UV_1];
+
 #[derive(Default)]
 pub struct MeshBatch {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
+    uvs: [Vec<[f32; 2]>; 2],
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
     remap: Vec<u32>,
@@ -48,10 +50,10 @@ impl MeshBatch {
             _ => &[],
         };
         let (positions, normals) = (attribute(Mesh::ATTRIBUTE_POSITION), attribute(Mesh::ATTRIBUTE_NORMAL));
-        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        let uvs = UV_SETS.map(|set| match mesh.attribute(set) {
             Some(VertexAttributeValues::Float32x2(values)) => Some(values.as_slice()),
             _ => None,
-        };
+        });
         let Some(indices) = mesh.indices() else { return };
         let matrix = transform.to_matrix();
         let first = self.indices.len();
@@ -65,8 +67,10 @@ impl MeshBatch {
                 self.positions.push(matrix.transform_point3(Vec3::from(position)).to_array());
                 let normal = Vec3::from(normals.get(index).copied().unwrap_or([0.0, 1.0, 0.0]));
                 self.normals.push((transform.rotation * (normal / transform.scale)).normalize_or(normal).to_array());
-                if let Some(uvs) = uvs {
-                    self.uvs.push(uvs.get(index).copied().unwrap_or_default());
+                for (batched, uvs) in self.uvs.iter_mut().zip(uvs) {
+                    if let Some(uvs) = uvs {
+                        batched.push(uvs.get(index).copied().unwrap_or_default());
+                    }
                 }
                 if let Some(colors) = colors {
                     self.colors.push(colors.get(index).copied().unwrap_or([1.0; 4]));
@@ -91,8 +95,10 @@ impl MeshBatch {
         let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
         out.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.positions);
         out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals);
-        if !self.uvs.is_empty() {
-            out.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
+        for (set, uvs) in UV_SETS.into_iter().zip(self.uvs) {
+            if !uvs.is_empty() {
+                out.insert_attribute(set, uvs);
+            }
         }
         if !self.colors.is_empty() {
             out.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
