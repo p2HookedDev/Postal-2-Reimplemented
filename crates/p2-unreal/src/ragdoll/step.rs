@@ -190,7 +190,7 @@ impl<L: LoaderRef> Vm<L> {
         let (friction, restitution) = (CORPSE_FRICTION, 0.0);
         let asleep = !self.store.read_or(params, classes::KarmaParams::KStartEnabled, false);
         let velocity = self.store.vector(actor, classes::Actor::Velocity);
-        let Some(built) = build(&asset, &mesh, &frames, velocity, &cut) else {
+        let Some(built) = build(&asset, &mesh.names, &frames, velocity, &cut) else {
             self.diagnostics.log.push(format!("(Karma): KInitSkeletonKarma: no part of {} fits a bone of {}", asset.id, self.store.object(actor).path));
             self.karma.ragdolls.failed.insert(actor);
             return;

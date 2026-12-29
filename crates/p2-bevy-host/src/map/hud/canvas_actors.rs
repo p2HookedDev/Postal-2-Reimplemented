@@ -1,5 +1,5 @@
 use crate::map::*;
-use crate::map::spawned::{ModelBuild, ModelKey, SpawnModel, build_skeletal_model};
+use crate::map::spawned::{ModelKey, SpawnModel};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::prelude::Component;
 use bevy::mesh::Mesh3d;
@@ -85,14 +85,6 @@ pub(in crate::map) struct HudParams<'w, 's> {
     times: ResMut<'w, FrameTimes>,
 }
 
-pub(in crate::map) fn drop_left_canvas_actors_when_presented(play: Res<Play>, left: Query<Entity, With<LeftCanvasActor>>, mut commands: Commands) {
-    if play.world().is_some_and(PlayWorld::presented) {
-        for entity in &left {
-            commands.entity(entity).despawn();
-        }
-    }
-}
-
 fn seen_from_view(world: Option<&PlayWorld>, item: &CanvasItem) -> Option<Mat4> {
     let &CanvasItem::Actor { view: Some((location, rotation)), .. } = item else { return None };
     let shown = world?.hud_view()?;
@@ -111,7 +103,7 @@ fn seen_from_call(view: Option<Mat4>, placed: Transform) -> Transform {
 }
 
 pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t: HudParams) {
-    let items = t.play.world().filter(|world| world.presented()).map(PlayWorld::hud_items).unwrap_or_default();
+    let items = t.play.world().filter(|world| world.has_first_frame()).map(PlayWorld::hud_items).unwrap_or_default();
     let started = std::time::Instant::now();
     session.show_hud_actors(&items, &mut t);
     let [width, height] = t.play.canvas().size;
@@ -146,11 +138,9 @@ impl Session {
     pub(in crate::map) fn show_hud_actors(&mut self, items: &[CanvasItem], t: &mut HudParams) {
         let calls = items.iter().filter(|item| matches!(item, CanvasItem::Actor { .. }));
         let drawn: Vec<(&CanvasItem, usize)> = calls.zip(p2_unreal::call_slots(items)).filter(|&(_, slot)| slot < OVERLAY_LAYERS.len()).collect();
-        if t.canvas.left.is_empty() || t.play.world().is_some_and(PlayWorld::presented) {
-            let mut plans = p2_unreal::slot_plans(items);
-            plans.truncate(OVERLAY_LAYERS.len());
-            t.hud_view.overlays = plans;
-        }
+        let mut plans = p2_unreal::slot_plans(items);
+        plans.truncate(OVERLAY_LAYERS.len());
+        t.hud_view.overlays = plans;
         self.show_canvas_actors(&drawn, t);
     }
 
@@ -177,13 +167,16 @@ impl Session {
             .collect();
         let call_of = |actor: ObjectId, call: usize| calls.iter().find(|&&(a, n, ..)| a == actor && n == call);
         for &(actor, call, slot, item) in &calls {
-            if !t.hud.canvas_actors.iter().any(|shown| shown.actor == actor && shown.call == call)
-                && let Some(entity) = self.spawn_canvas_actor(actor, call, slot, item, t)
-            {
-                t.hud.canvas_actors.push(CanvasActor { actor, call, entity, slot: Some(slot) });
+            let existing = t.hud.canvas_actors.iter().position(|shown| shown.actor == actor && shown.call == call);
+            if existing.is_some_and(|at| !t.hud.canvas_actors[at].restyled) {
+                continue;
+            }
+            let result = self.spawn_canvas_actor(actor, call, slot, item, t);
+            if let Some(old) = replace_canvas_call(&mut t.hud.canvas_actors, existing, actor, call, slot, result) {
+                t.commands.entity(old).despawn();
             }
         }
-        for CanvasActor { actor, call, entity, slot } in &mut t.hud.canvas_actors {
+        for CanvasActor { actor, call, entity, slot, .. } in &mut t.hud.canvas_actors {
             let now = call_of(*actor, *call).map(|&(_, _, slot, _)| slot);
             if *slot == now {
                 continue;
@@ -253,7 +246,7 @@ impl Session {
         }
     }
 
-    pub(in crate::map) fn spawn_canvas_actor(&mut self, actor: ObjectId, call: usize, slot: usize, item: &CanvasItem, t: &mut HudParams) -> Option<Entity> {
+    pub(in crate::map) fn spawn_canvas_actor(&mut self, actor: ObjectId, call: usize, slot: usize, item: &CanvasItem, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
         let view = seen_from_view(t.play.world(), item);
         let placed = |follow: FollowActor| match *item {
             CanvasItem::Actor { location, rotation, scale, .. } => seen_from_call(view, FollowActor { scale, ..follow }.transform(location, rotation)),
@@ -266,29 +259,15 @@ impl Session {
             t.play.world().and_then(|world| world.canvas_mesh(actor).map(|mesh| (mesh.path.clone(), mesh.skins.clone(), mesh.follow, world.origin())))
         else {
             bevy::log::warn_once!("HUD actor {actor:?}: no mesh read for it");
-            return None;
+            return std::task::Poll::Ready(None);
         };
-        if t.hud.failed_canvas_meshes.contains(&path) {
-            return None;
-        }
-        let restyled = t.hud.restyled_canvas.remove(&actor);
-        let key = ModelKey::Skeletal { path: path.clone(), skins: skins.clone() };
-        if !t.spawned.spawn_models.contains_key(&key) {
-            let game = open_game(&mut self.library, self.map_system.as_deref())?;
-            if restyled {
-                let model = build_skeletal_model(game, &mut t.assets, &self.materials, &self.vm_animations, &mut self.animations, &path, &skins);
-                t.spawned.spawn_models.insert(key.clone(), model);
-            } else {
-                if !t.spawned.spawn_builds.iter().any(|build| build.key == key) {
-                    t.spawned.spawn_builds.insert(0, ModelBuild::start(game, &t.assets, &self.vm_animations, &self.animations, key));
-                }
-                return None;
-            }
-        }
-        let Some(Some(SpawnModel::Skeletal { mesh, sections, animated })) = t.spawned.spawn_models.get(&key) else {
-            bevy::log::warn!("HUD actor {actor:?}: skeletal mesh {path} not built");
-            t.hud.failed_canvas_meshes.insert(path);
-            return None;
+        let key = ModelKey::Skeletal { path: path.clone(), skins };
+        let Some(model) = t.spawned.spawn_models.get(&key) else {
+            return self.queue_canvas_model(key, t);
+        };
+        let Some(SpawnModel::Skeletal { mesh, sections, animated }) = model else {
+            bevy::log::warn_once!("HUD actor {actor:?}: skeletal mesh {path} not built");
+            return std::task::Poll::Ready(None);
         };
         let (mesh, mut sections) = (Arc::clone(mesh), sections.clone());
         bevy::log::info!("HUD actor {actor:?}: {path}, {} sections, overlay slot {slot}", sections.len());
@@ -306,13 +285,43 @@ impl Session {
         let lighting = ActorLighting { unlit: false, glow: 0, max_lights: DEFAULT_MAX_LIGHTS };
         let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), follow.scale, &lighting);
         spawn_actor_sections(&mut t.commands, parent, sections, placed(follow), (follow.actor, follow), (&mut t.assets.actor_materials, ActorLook::Canvas), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call)));
-        Some(parent)
+        std::task::Poll::Ready(Some(parent))
     }
+}
+
+fn replace_canvas_call(
+    shown: &mut Vec<CanvasActor>, existing: Option<usize>, actor: ObjectId, call: usize, slot: usize, result: std::task::Poll<Option<Entity>>,
+) -> Option<Entity> {
+    let std::task::Poll::Ready(entity) = result else { return None };
+    let old = existing.map(|at| shown.swap_remove(at).entity);
+    if let Some(entity) = entity {
+        shown.push(CanvasActor { actor, call, entity, slot: Some(slot), restyled: false });
+    }
+    old
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_model_keeps_the_old_call_until_ready_or_failed() {
+        use std::task::Poll::{Pending, Ready};
+        let actor = ObjectId::from_index(1);
+        let mut world = bevy::prelude::World::new();
+        let [first, second, replacement] = std::array::from_fn(|_| world.spawn_empty().id());
+        let mut shown = vec![
+            CanvasActor { actor, call: 0, entity: first, slot: Some(0), restyled: true },
+            CanvasActor { actor, call: 1, entity: second, slot: Some(1), restyled: true },
+        ];
+        assert_eq!(replace_canvas_call(&mut shown, Some(1), actor, 1, 2, Pending), None);
+        assert!(shown[1].restyled && shown[1].entity == second);
+        assert_eq!(replace_canvas_call(&mut shown, Some(1), actor, 1, 2, Ready(Some(replacement))), Some(second));
+        assert!(!shown[1].restyled && shown[1].entity == replacement && shown[1].slot == Some(2));
+        assert_eq!(replace_canvas_call(&mut shown, Some(0), actor, 0, 0, Ready(None)), Some(first));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].entity, replacement);
+    }
 
     #[test]
     fn a_wireframe_call_shows_only_the_edges_and_a_plain_call_only_the_fill() {

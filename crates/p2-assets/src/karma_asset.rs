@@ -37,6 +37,7 @@ pub type KaMatrix = [f32; 16];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum KaShape {
+    Box { dimensions: [f32; 3] },
     Sphyl { radius: f32, height: f32 },
     Sphere { radius: f32 },
     Other(String),
@@ -153,6 +154,7 @@ fn geometry(e: &Element) -> Result<KaGeometry, Error> {
             let shape = match p.required(TYPE)? {
                 "sphyl" => KaShape::Sphyl { radius: p.float(RADIUS)?, height: p.float("HEIGHT")? },
                 "sphere" => KaShape::Sphere { radius: p.float(RADIUS)? },
+                "box" => KaShape::Box { dimensions: p.floats("DIMS")? },
                 other => KaShape::Other(other.to_owned()),
             };
             Ok(KaPrimitive { shape, tm: p.floats(TM)? })

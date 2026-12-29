@@ -7,6 +7,42 @@ use p2_physics::{RagdollParams, Shape};
 use super::rig::build;
 
 const GRAVITY: [f32; 3] = [0.0, 0.0, -950.0];
+
+#[test]
+fn shared_box_calves_keep_their_local_transform_and_land_on_the_floor() {
+    let xml = r#"<KARMA><ASSET id="pair" scale="0.5">
+        <GEOMETRY id="shared"><PRIMITIVE type="box">
+            <DIMS>12,8,4</DIMS>
+            <TM>0,1,0,0,-1,0,0,0,0,0,1,0,1,2,0,1</TM>
+        </PRIMITIVE></GEOMETRY>
+        <MODEL id="a" geometry="shared" type="dynamics_and_geometry"></MODEL>
+        <MODEL id="b" geometry="shared" type="dynamics_and_geometry"></MODEL>
+        <PART id="left" model="a"><TM>1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1</TM></PART>
+        <PART id="right" model="b"><TM>1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1</TM></PART>
+    </ASSET></KARMA>"#;
+    let assets = read_karma_assets(xml).unwrap();
+    let frames = [-40.0, 40.0].map(|x| Frame { origin: [x, 0.0, 40.0], ..Frame::IDENTITY });
+    let built = build(&assets[0], &["left".into(), "right".into()], &frames, Vector::ZERO, &[]).unwrap();
+    assert_eq!(built.parts.len(), 2);
+    for part in &built.parts {
+        let [Shape::Hull(points)] = part.shapes.as_slice() else { panic!("missing box") };
+        assert_eq!(points.len(), 8);
+        assert!(points.contains(&[10.0, -8.0, -4.0]));
+        assert!(points.contains(&[-6.0, 16.0, 4.0]));
+    }
+    let mut params = RagdollParams { parts: built.parts, joints: built.joint_params, linear_damping: 0.2, angular_damping: 0.2, friction: CORPSE_FRICTION, restitution: 0.0, asleep: false };
+    let mut world = ground(0.0);
+    params.parts[0].location.z = 2.0;
+    let bodies = world.add_ragdoll(&params);
+    assert!(world.pose(bodies[0]).unwrap().0.z >= 4.0, "spawn lift must clear the bottom face");
+    for _ in 0..180 {
+        world.step(1.0 / 60.0);
+    }
+    for body in bodies {
+        let height = world.pose(body).unwrap().0.z;
+        assert!((height - 4.0).abs() < 1.0, "box rested at {height}");
+    }
+}
 const STANDING_HEIGHT: f32 = 72.0;
 const CROUCH_HEIGHT: f32 = 52.0;
 const FLOOR_GAP: f32 = 2.0;
@@ -53,7 +89,7 @@ fn params(rig: &Rig, sequence: &str, fraction: f32, crouched: bool) -> Option<Ra
     let location: Vector = [0.0, 0.0, height + FLOOR_GAP].into();
     let world = mesh_to_world(location, p2_math::Rotator::default(), [1.0; 3].into(), [0.0, 0.0, pre_pivot].into(), rig.mesh.mesh.scale, rig.mesh.mesh.origin, rig.mesh.mesh.rot_origin);
     let frames: Vec<Frame> = bones.iter().map(|frame| world.then(frame)).collect();
-    let built = build(&rig.asset, &rig.mesh, &frames, [0.0; 3].into(), &[])?;
+    let built = build(&rig.asset, &rig.mesh.names, &frames, [0.0; 3].into(), &[])?;
     Some(RagdollParams { parts: built.parts, joints: built.joint_params, linear_damping: 0.2, angular_damping: 0.2, friction: CORPSE_FRICTION, restitution: 0.0, asleep: false })
 }
 
@@ -123,6 +159,12 @@ fn axis_ends(world: &World, bodies: &[BodyId], params: &RagdollParams) -> Vec<(u
             let (ends, radius) = match shape {
                 Shape::Capsule(a, b, radius) => ([*a, *b], *radius),
                 Shape::Sphere(centre, radius) => ([*centre; 2], *radius),
+                Shape::Hull(points) => {
+                    for (&a, &b) in points.iter().zip(points.iter().rev()).take(points.len() / 2) {
+                        all.push((index, [a, b].map(|p| frame.transform_point(p)), 0.0));
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             all.push((index, ends.map(|end| frame.transform_point(end.into())), radius));

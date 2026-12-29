@@ -14,9 +14,6 @@ pub struct Hud {
     pub(super) movies: Movies,
     pub(super) hud_assets: HudAssets,
     pub(super) canvas_actors: Vec<CanvasActor>,
-    pub(super) failed_canvas_meshes: FxHashSet<String>,
-    pub(super) restyled_canvas: FxHashSet<ObjectId>,
-    pub(super) last_hud: Arc<[CanvasItem]>,
     pub(super) progress_bar_read: bool,
     pub(super) boot_cover: Option<BootCover>,
     painted_at: Option<std::time::Instant>,
@@ -31,8 +28,6 @@ impl Hud {
         }
         self.movies.stop(commands);
         self.canvas_actors.clear();
-        self.failed_canvas_meshes.clear();
-        self.restyled_canvas.clear();
     }
 
     pub(super) fn start_frame(&mut self, now: std::time::Instant) {

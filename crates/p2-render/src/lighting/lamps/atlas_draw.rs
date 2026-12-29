@@ -398,7 +398,13 @@ fn warm_pipelines<'c>(
         .filter(|caster| {
             let Some(mesh) = meshes.get(caster.mesh) else { return true };
             let skin = if caster.joints.is_some() { Skin::Skinned } else { Skin::Rigid };
-            pipeline_for(pipelines, cache, layouts, &mesh.layout, skin, caster.cut.is_some()).is_some_and(|id| cache.get_render_pipeline(id).is_none())
+            let mut cold = |masked| pipeline_for(pipelines, cache, layouts, &mesh.layout, skin, masked).is_some_and(|id| cache.get_render_pipeline(id).is_none());
+            let masked = caster.cut.is_some();
+            let pending = cold(masked);
+            if mesh.layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
+                return cold(!masked) || pending;
+            }
+            pending
         })
         .count()
 }
@@ -594,9 +600,9 @@ fn atlas_pass<'a>(encoder: &'a mut CommandEncoder, device: &RenderDevice, target
     TrackedRenderPass::new(device, pass)
 }
 
-#[expect(clippy::too_many_arguments, reason = "the clear and draw passes, their target and everything they bind")]
+#[expect(clippy::too_many_arguments, reason = "the atlas pass, its target and everything it binds")]
 fn draw_tiles(
-    (encoder, recorder): (&mut CommandEncoder, Option<&DiagnosticsRecorder>),
+    encoder: &mut CommandEncoder,
     device: &RenderDevice,
     target: &GpuImage,
     clear: &RenderPipeline,
@@ -613,25 +619,19 @@ fn draw_tiles(
     };
     frame_stats::add(Stat::TilesCleared, corners.len() as u64);
     frame_stats::add(Stat::KiloTexelsCleared, sides.iter().map(|&side| u64::from(side).pow(2)).sum::<u64>() / 1000);
-    let cleared = recorder.time_span(encoder, CLEAR_SPAN);
-    {
-        let mut pass = atlas_pass(encoder, device, target);
-        pass.set_render_pipeline(clear);
-        pass.set_bind_group(0, records, &[]);
-        match placing {
-            Placing::Viewports => {
-                for tile_at in 0..corners.len() {
-                    aim_at(&mut pass, tile_at);
-                    pass.draw(0..3, 0..1);
-                }
-            }
-            Placing::ClipDistances => pass.draw(0..3, 0..corners.len() as u32),
-        }
-    }
-    cleared.end(encoder);
-    let drawn = recorder.time_span(encoder, DRAW_SPAN);
+    // Only dirty tiles are cleared. Other faces can still hold cached shadows.
     let mut pass = atlas_pass(encoder, device, target);
+    pass.set_render_pipeline(clear);
     pass.set_bind_group(0, records, &[]);
+    match placing {
+        Placing::Viewports => {
+            for tile_at in 0..corners.len() {
+                aim_at(&mut pass, tile_at);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        Placing::ClipDistances => pass.draw(0..3, 0..corners.len() as u32),
+    }
     let mut aimed = None;
     let mut vertices_drawn = 0u64;
     for run in runs {
@@ -664,13 +664,10 @@ fn draw_tiles(
         }
     }
     drop(pass);
-    drawn.end(encoder);
     frame_stats::add(Stat::AtlasDrawCalls, runs.len() as u64);
     frame_stats::add(Stat::KiloAtlasVertices, vertices_drawn / 1000);
 }
 
-const CLEAR_SPAN: &str = "lamp_shadows/clear";
-const DRAW_SPAN: &str = "lamp_shadows/draw";
 const CUBE_TEXELS_A_FRAME: u64 = 6 * 2048 * 2048;
 const OVERSAMPLE: f32 = 2.0;
 const CUBE_LOADING_FRAMES: u32 = 30;
@@ -678,6 +675,28 @@ const CUBE_LOADING_FRAMES: u32 = 30;
 const SKY_TILE: (u32, u32) = (4, 7);
 pub(super) fn sun_tile_side(width: u32) -> u32 {
     (1 << (width / 4).max(1).ilog2()).min(4096)
+}
+
+#[derive(Default)]
+struct SquareProps {
+    key: Option<(TileView, Option<u32>)>,
+    indices: Vec<usize>,
+}
+
+impl SquareProps {
+    fn update(&mut self, view: TileView, lamp: Option<u32>, props: &[RestingProp]) -> bool {
+        if self.key == Some((view, lamp)) {
+            return false;
+        }
+        self.key = Some((view, lamp));
+        self.indices.clear();
+        self.indices.extend(props.iter().enumerate().filter(|(_, prop)| touches_square(view, lamp, prop)).map(|(index, _)| index));
+        true
+    }
+}
+
+fn touches_square(view: TileView, lamp: Option<u32>, prop: &RestingProp) -> bool {
+    lamp.map_or(prop.light.sun, |lamp| prop.light.lamp == Some(lamp)) && view.rect(0, prop.center, prop.half).is_some()
 }
 
 #[derive(Resource, Default)]
@@ -703,7 +722,9 @@ pub(super) struct CubeAtlasState {
     mover_sigs: FxHashMap<u32, u64>,
     moved: rustc_hash::FxHashSet<u32>,
     square_movers: FxHashMap<usize, Vec<u32>>,
-    propped: FxHashMap<u32, u8>,
+    square_props: [SquareProps; ALL_SQUARES],
+    previous_props: Vec<RestingProp>,
+    props_dirty: bool,
     retry: Vec<(u32, u8, Tile)>,
     sun: [Option<TileView>; ALL_SQUARES],
     sun_near: [SunNear; ALL_SQUARES],
@@ -728,14 +749,15 @@ impl CubeAtlasState {
         })
     }
 
-    pub(super) fn sun_tiles(&self) -> (u32, u32) {
-        (self.sun_drawn | self.sun_side << 12, self.giants[0].map_or(0, |lamp| lamp + 1))
+    pub(super) fn sun_tiles(&self) -> (u32, u32, u32) {
+        (self.sun_drawn | self.sun_side << 12, self.giants[0].map_or(0, |lamp| lamp + 1), self.sun_movers & self.sun_drawn)
     }
 
     fn start(&mut self, bake: usize, band: (u32, u32, u32), largest: u32) {
         *self = Self { bake, band, shelves: Some(Shelves::new(band.1, band.0, band.2, largest)), ..std::mem::take(self) };
+        self.props_dirty = true;
         (self.frames, self.held, self.sides, self.waiting, self.drawn, self.published, self.seen) = Default::default();
-        (self.bodies, self.prev_lits, self.mover_sigs, self.moved, self.square_movers, self.propped, self.retry, self.sun, self.sun_drawn, self.sun_movers, self.sun_retry, self.giants) = Default::default();
+        (self.bodies, self.prev_lits, self.mover_sigs, self.moved, self.square_movers, self.previous_props, self.retry, self.sun, self.sun_drawn, self.sun_movers, self.sun_retry, self.giants) = Default::default();
     }
 
     fn pick(&mut self, bake: &LampBake, view: &ExtractedView, top: u32, shading: &[(u32, Vec3)], (zones, seen): (&[[u32; 8]], [u32; 8])) {
@@ -831,7 +853,7 @@ impl CubeAtlasState {
         }
     }
 
-    fn faces_due(&mut self, bake: &LampBake, movers: &MoverCasts, resting: &[RestingProp], changed: Changed) -> Vec<(u32, u8, Tile)> {
+    fn faces_due(&mut self, bake: &LampBake, movers: &MoverCasts, changed_props: &[RestingProp], changed: Changed) -> Vec<(u32, u8, Tile)> {
         let held = &self.held;
         let mut faces: Vec<(u32, u8, Tile)> = self.retry.drain(..).filter(|&(lamp, _, tile)| held.iter().any(|&(kept, at)| kept == lamp && at == tile)).collect();
         if changed.any() {
@@ -855,7 +877,7 @@ impl CubeAtlasState {
                 self.mover_sigs = sigs;
             }
             let mut propped: FxHashMap<u32, u8> = FxHashMap::default();
-            for prop in resting.iter().filter(|_| changed.resting) {
+            for prop in changed_props {
                 if let Some(lamp) = prop.light.lamp
                     && self.published.contains_key(&lamp)
                 {
@@ -865,14 +887,11 @@ impl CubeAtlasState {
             let was = |held: &FxHashMap<u32, u8>, lamp: u32| held.get(&lamp).copied().unwrap_or(0);
             for (&lamp, &tile) in &self.published {
                 let movers_mask = was(&shaded, lamp);
-                let props_mask = if changed.resting { was(&propped, lamp) | was(&self.propped, lamp) } else { 0 };
+                let props_mask = was(&propped, lamp);
                 frame_stats::add(Stat::LampFacesForMovers, u64::from(movers_mask.count_ones()));
                 frame_stats::add(Stat::LampFacesForProps, u64::from((props_mask & !movers_mask).count_ones()));
                 let mask = movers_mask | props_mask;
                 faces.extend((0..6u8).filter(|face| mask >> face & 1 != 0).map(|face| (lamp, face, tile)));
-            }
-            if changed.resting {
-                self.propped = propped;
             }
         }
         let budget = if self.frames <= CUBE_LOADING_FRAMES { u64::MAX } else { CUBE_TEXELS_A_FRAME };
@@ -906,6 +925,30 @@ impl CubeAtlasState {
             }
         }
     }
+}
+
+// Old and new footprints both count, so a removed prop cannot leave a cached shadow.
+fn changed_footprints(mut old: &[RestingProp], mut new: &[RestingProp]) -> Vec<RestingProp> {
+    let mut dirty = Vec::new();
+    while let (Some(a), Some(b)) = (old.first(), new.first()) {
+        if a != b {
+            if a.entity <= b.entity {
+                dirty.push(a.clone());
+            }
+            if b.entity <= a.entity {
+                dirty.push(b.clone());
+            }
+        }
+        if a.entity <= b.entity {
+            old = &old[1..];
+        }
+        if b.entity <= a.entity {
+            new = &new[1..];
+        }
+    }
+    dirty.extend_from_slice(old);
+    dirty.extend_from_slice(new);
+    dirty
 }
 
 fn mover_signatures(movers: &MoverCasts) -> FxHashMap<u32, u64> {
@@ -956,6 +999,7 @@ pub(super) fn draw_cube_atlas(
     let _timed = frame_stats::timed(Stat::AtlasCpuMicros);
     let cube = &mut *cube;
     // Before any early return: a change seen on a frame that draws nothing must still relist the resting bodies.
+    cube.props_dirty |= resting.is_changed();
     cube.bodies.resting_listed &= !resting.is_changed();
     let CasterShare { layouts, statics, waited, image_groups, empty_group, pipelines } = &mut *share;
     let layouts = &*layouts.get_or_insert_with(|| caster_layouts(&cache, &device));
@@ -986,16 +1030,34 @@ pub(super) fn draw_cube_atlas(
         cube.start(Arc::as_ptr(bake).addr(), band, atlas.largest_tile);
     }
     cube.frames += 1;
+    let planning = frame_stats::timed(Stat::AtlasPlanMicros);
     let shading: Vec<(u32, Vec3)> = movers.lit.iter().map(|lit| (lit.lamp, lit.center)).chain(resting.0.iter().filter_map(|prop| prop.light.lamp.map(|lamp| (lamp, prop.center)))).collect();
     cube.pick(bake, view, atlas.largest_tile, &shading, (&atlas.lamp_zones, seen_zones.map_or(WorldSeenZones::default().0, |seen| seen.0)));
     let eye = view.world_from_view.translation();
     cube.place_views(bake, &sun, eye);
-    let changed = Changed { movers: movers.is_changed(), resting: resting.is_changed() };
-    let faces = cube.faces_due(bake, &movers, &resting.0, changed);
-    let cold = warm_pipelines(movers.casters.iter().chain(resting.0.iter().map(|prop| &prop.caster)), &meshes, &cache, layouts, pipelines);
+    let dirty = if std::mem::take(&mut cube.props_dirty) {
+        for cached in &mut cube.square_props {
+            cached.key = None;
+        }
+        let dirty = changed_footprints(&cube.previous_props, &resting.0);
+        cube.previous_props.clone_from(&resting.0);
+        dirty
+    } else {
+        Vec::new()
+    };
+    let changed = Changed { movers: movers.is_changed(), resting: !dirty.is_empty() };
+    let faces = cube.faces_due(bake, &movers, &dirty, changed);
+    let loading = compiling.as_ref().is_some_and(|status| !status.shown());
+    let cold = if loading {
+        warm_pipelines(movers.casters.iter().chain(resting.0.iter().map(|prop| &prop.caster)), &meshes, &cache, layouts, pipelines)
+    } else {
+        0
+    };
     if faces.is_empty() && cube.sun_retry == 0 && !changed.any() && cube.squares.iter().zip(&cube.sun).all(|(now, drawn)| now == drawn) {
         return report(cold + cube.waiting.len() + cube.retry.len());
     }
+    drop(planning);
+    let listing = frame_stats::timed(Stat::AtlasListMicros);
     let sources = Sources { meshes: &meshes, allocator: &allocator, cache: &cache, images: &images, device: &device };
     let mut frame = TileDraws::new(movers.casters.len() + resting.0.len(), (size.width, size.height));
     let mut retry = Vec::new();
@@ -1080,19 +1142,28 @@ pub(super) fn draw_cube_atlas(
             Some(lamp) => movers.lit.iter().filter(|lit| lit.lamp == lamp && view.rect(0, lit.center, lit.half).is_some()).map(|lit| lit.mover).collect(),
             None => (0u32..).zip(&movers.boxes).filter(|&(mover, &(center, half))| movers.sunlit.get(mover as usize) == Some(&true) && view.rect(0, center, half).is_some()).map(|(mover, _)| mover).collect(),
         };
-        let props: Vec<usize> = resting.0.iter().enumerate().filter(|(_, prop)| giant.map_or(prop.light.sun, |lamp| prop.light.lamp == Some(lamp)) && view.rect(0, prop.center, prop.half).is_some()).map(|(at, _)| at).collect();
-        let holds = !shading.is_empty() || !props.is_empty();
         let before = cube.square_movers.get(&at).map_or(&[][..], Vec::as_slice);
         let shaded_changed = changed.movers && (before != shading.as_slice() || shading.iter().any(|mover| cube.moved.contains(mover)));
-        let propped_changed = changed.resting && (!props.is_empty() || cube.sun_movers & bit != 0);
+        let propped_changed = dirty.iter().any(|prop| touches_square(view, giant, prop));
         if !(moved || cube.sun_retry & bit != 0 || shaded_changed || propped_changed) {
             continue;
         }
-        let tile_at = if at > SKY_SQUARE { frame.add_tile(view, 0, giant_tile(at, sun_side, Tiled::Movers), sun_side) } else { frame.add_tile(view, 0, (at as u32 * sun_side / 2, 2 * sun_side), sun_side / 2) };
         cube.sun_retry &= !bit;
+        let cached = &mut cube.square_props[at];
+        let rebuilt = cached.update(view, giant, &resting.0);
+        frame_stats::add(if rebuilt { Stat::SquarePropMisses } else { Stat::SquarePropHits }, 1);
+        let props = &cached.indices;
+        if shading.is_empty() && props.is_empty() {
+            // The shader ignores the old contents until the renderer clears the tile on reuse.
+            cube.sun_movers &= !bit;
+            cube.square_movers.remove(&at);
+            continue;
+        }
+        let tile_at = if at > SKY_SQUARE { frame.add_tile(view, 0, giant_tile(at, sun_side, Tiled::Movers), sun_side) } else { frame.add_tile(view, 0, (at as u32 * sun_side / 2, 2 * sun_side), sun_side / 2) };
         frame_stats::add(Stat::SunMoverTiles, 1);
-        cube.square_movers.insert(at, shading.clone());
-        for mover in shading {
+        let texels = u64::from(frame.sides[tile_at as usize]).pow(2);
+        frame_stats::add(if giant.is_some() { Stat::GiantMoverKTexels } else { Stat::SunMoverKTexels }, texels / 1000);
+        for &mover in &shading {
             let first = by_mover.partition_point(|&caster| movers.casters[caster].mover < mover);
             let count = by_mover[first..].partition_point(|&caster| movers.casters[caster].mover == mover);
             for &caster in &by_mover[first..first + count] {
@@ -1103,8 +1174,12 @@ pub(super) fn draw_cube_atlas(
                 }
             }
         }
-        sun_props.extend(props.into_iter().map(|prop| (tile_at, at, prop)));
-        cube.sun_movers = if holds { cube.sun_movers | bit } else { cube.sun_movers & !bit };
+        sun_props.extend(props.iter().map(|&prop| (tile_at, at, prop)));
+        cube.square_movers.insert(at, shading);
+        cube.sun_movers |= bit;
+    }
+    if frame.views.is_empty() && faces.is_empty() {
+        return report(cold + cube.waiting.len() + cube.retry.len() + cube.sun_retry.count_ones() as usize);
     }
     let mover_casts = frame.casts.len();
     for &(tile_at, lamp, face, tile, view) in &lamp_tiles {
@@ -1140,6 +1215,8 @@ pub(super) fn draw_cube_atlas(
         }
         Placing::ClipDistances => group_casts(&casts, kinds.list.len(), &mut records, &mut runs),
     }
+    drop(listing);
+    let _submit = frame_stats::timed(Stat::AtlasSubmitMicros);
     let layout = cache.get_bind_group_layout(&layouts.caster);
     let group = upload_records((&device, &queue, &layout), (&mut cube.tile_records, &mut cube.body_records, &mut cube.cast_records, &mut cube.records_group), (&tile_list, &mut cube.bodies, resting.0.len()), &records);
     let joint_group = if kinds.list.iter().any(|draw| draw.skin == Skin::Skinned) {
@@ -1155,7 +1232,7 @@ pub(super) fn draw_cube_atlas(
     let empty = empty_group.get_or_insert_with(|| device.create_bind_group(None, &cache.get_bind_group_layout(&layouts.empty), &[]));
     let (encoder, recorder) = (stage.encoder(&device), recorder.as_deref());
     let span = recorder.time_span(encoder, LAMP_SHADOW_SPAN);
-    draw_tiles((encoder, recorder), &device, target, clear, (layouts.placing, &corners, &sides), (&kinds.list, &runs), group, joint_group, (empty, image_groups));
+    draw_tiles(encoder, &device, target, clear, (layouts.placing, &corners, &sides), (&kinds.list, &runs), group, joint_group, (empty, image_groups));
     span.end(encoder);
     cube.mark_drawn(&faces);
     report(cold + cube.waiting.len() + cube.retry.len() + cube.sun_retry.count_ones() as usize);
@@ -1200,6 +1277,51 @@ mod tests {
         assert_eq!(size_of_val(&body), BODY_SIZE as usize);
         assert_eq!(body[12..15], [4.0, 5.0, 6.0]);
         assert_eq!(body[16..18], [0.5, 3.0]);
+    }
+
+    #[test]
+    fn resting_membership_tracks_the_view_lamp_and_prop_indices() {
+        let mut cache = SquareProps::default();
+        let prop = RestingProp {
+            entity: bevy::ecs::prelude::Entity::PLACEHOLDER,
+            caster: MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::IDENTITY, joints: None, mover: 0, cut: None },
+            center: Vec3::ZERO, half: Vec3::ONE, light: super::super::resting::PropLight { lamp: Some(7), sun: false },
+        };
+        let props = [prop];
+        let view = TileView::Lamp { at: Vec3::ZERO, radius: 100.0 };
+        assert!(cache.update(view, Some(7), &props));
+        assert_eq!(cache.indices, [0]);
+        assert!(!cache.update(view, Some(7), &props));
+        let shifted = TileView::Lamp { at: Vec3::from(FACE_AXES[0][2]) * 10.0, radius: 100.0 };
+        assert!(cache.update(shifted, Some(7), &props));
+        assert!(cache.indices.is_empty());
+        assert!(cache.update(view, Some(7), &props));
+        assert!(cache.update(view, Some(8), &props));
+        assert!(cache.indices.is_empty());
+        assert!(cache.update(view, Some(7), &props));
+        cache.key = None;
+        assert!(cache.update(view, Some(7), &[]));
+        assert!(cache.indices.is_empty());
+    }
+
+    #[test]
+    fn only_changed_props_dirty_their_old_and_new_faces() {
+        let prop = |id| RestingProp {
+            entity: bevy::ecs::prelude::Entity::from_raw_u32(id).unwrap(),
+            caster: MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::IDENTITY, joints: None, mover: 0, cut: None },
+            center: Vec3::ZERO, half: Vec3::ONE, light: Default::default(),
+        };
+        let mut moved = prop(3);
+        moved.center = Vec3::X;
+        let mut old = [prop(1), prop(2), prop(3), prop(5)];
+        let mut new = [prop(2), moved.clone(), prop(4), prop(5)];
+        let mut expected = [prop(1), prop(3), moved, prop(4)];
+        for list in [&mut old, &mut new, &mut expected] {
+            list.sort_by_key(|prop| prop.entity);
+        }
+        assert!(changed_footprints(&old, &old).is_empty());
+        assert_eq!(changed_footprints(&old, &new), expected);
+        assert_eq!(changed_footprints(&new, &[]), new);
     }
 
     #[test]

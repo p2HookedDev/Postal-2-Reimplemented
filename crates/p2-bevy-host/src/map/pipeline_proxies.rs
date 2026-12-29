@@ -22,28 +22,26 @@ pub(super) fn follow_pipeline_proxies(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ActorMaterials,
     proxies: Query<Entity, (With<PipelineProxy>, With<MapScoped>)>,
-    mut made: Local<bool>,
+    mut made: Local<FxHashSet<spawned::ModelKey>>,
 ) {
     if !hold.0 {
         for root in &proxies {
             commands.entity(root).despawn();
         }
-        *made = false;
+        made.clear();
         return;
     }
-    let Some(shown) = shown.filter(|_| !*made && !spawned.spawn_models.is_empty()) else { return };
-    *made = true;
+    let Some(shown) = shown.filter(|_| made.len() < spawned.spawn_models.len()) else { return };
     let place = ActorFrame { place: Some(ActorPlace { location: Vector::new(0.0, 0.0, PROXY_DEPTH), rotation: Rotator::default(), glow: 0 }), base: None };
     let below = Transform::from_translation(shown.origin + Vec3::Y * PROXY_DEPTH);
-    for model in spawned.spawn_models.values().flatten() {
+    for (key, model) in &spawned.spawn_models {
+        if made.contains(key) {
+            continue;
+        }
+        made.insert(key.clone());
+        let Some(model) = model else { continue };
         let (sections, lit, skeletal) = match model {
-            SpawnModel::Static { mesh, sections } => {
-                let mut sections = relit_sections(&mut meshes, sections);
-                for section in &mut sections {
-                    section.no_scene_lights = true;
-                }
-                (sections, Some(ActorLit::static_mesh(PROXY_ACTOR, Arc::clone(mesh), UNIT_SCALE, Vector::ZERO)), None)
-            }
+            SpawnModel::Static { sections, .. } => (static_proxy_sections(&mut meshes, sections), None, None),
             SpawnModel::Skeletal { mesh, sections, .. } => {
                 let frame = (mesh.scale, mesh.origin, mesh.rot_origin);
                 (sections.clone(), ActorLit::mesh_points(PROXY_ACTOR, &mesh.positions, frame, UNIT_SCALE, &PROXY_LIGHTING), Some(frame))
@@ -59,5 +57,41 @@ pub(super) fn follow_pipeline_proxies(
         spawn_actor_sections(&mut commands, root, sections.clone(), Transform::default(), (PROXY_ACTOR, follow), look, lit.clone(), (PipelineProxy, place));
         let look = (&mut materials, ActorLook::Spawned);
         spawn_actor_sections(&mut commands, root, sections, Transform::default(), (PROXY_ACTOR, follow), look, lit, (PipelineProxy, place, PROXY_FADE));
+    }
+}
+
+fn static_proxy_sections(meshes: &mut Assets<Mesh>, sections: &[SectionView]) -> Vec<SectionView> {
+    let mut copies = relit_sections(meshes, sections);
+    for section in &mut copies {
+        section.no_scene_lights = true;
+        if let Some(mut mesh) = meshes.get_mut(&section.mesh) {
+            let count = mesh.count_vertices();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
+        }
+    }
+    copies
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_proxies_get_their_own_color_buffers_without_changing_spawn_meshes() {
+        let mut meshes = Assets::<Mesh>::default();
+        let originals = [713, 3380, 361].map(|count| {
+            let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::all());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; count]);
+            SectionView::textured(meshes.add(mesh), None)
+        });
+        let copies = static_proxy_sections(&mut meshes, &originals);
+        assert_eq!(copies.len(), originals.len());
+        for (original, copy) in originals.iter().zip(copies) {
+            let source = meshes.get(&original.mesh).expect("spawn mesh");
+            let proxy = meshes.get(&copy.mesh).expect("proxy mesh");
+            assert!(copy.no_scene_lights);
+            assert!(source.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+            assert_eq!(proxy.attribute(Mesh::ATTRIBUTE_COLOR).expect("lit layout").len(), source.count_vertices());
+        }
     }
 }

@@ -52,7 +52,7 @@ mod statics;
 
 use p2_unreal::Pointer;
 pub use reveal::SpawnsPending;
-pub(crate) use reveal::RevealHold;
+pub(crate) use reveal::{RevealHold, PREPARED_PROGRESS};
 pub use vm_thread::*;
 pub use world::*;
 use sound::{AUDIO_MAX_RADIUS_MULTIPLIER, ambient_gain, pitch_factor};

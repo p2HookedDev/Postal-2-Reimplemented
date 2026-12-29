@@ -411,3 +411,31 @@ fn rust_structs_match_the_shader_structs() {
     shader_layout!(SkinnedLighting as "Lighting" in crate::gpu::shaders::LAYER_TYPES_FILE, { ambient, count, lights });
     shader_layout!(HardwareLightUniform as "HardwareLight" in crate::gpu::shaders::LAYER_TYPES_FILE, { position, direction, kind, color, attenuation });
 }
+
+#[test]
+fn one_actor_with_different_lod_meshes_gets_colors_for_each_source() {
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_host::settings::MODERN_GRAPHICS;
+
+    for modern in ["False", "True"] {
+        let mut world = light_world(vec![[0.5; 3]; 3]);
+        world.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { modern.to_owned() } else { String::new() }));
+        let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: [0; 3].into(), glow: 0 };
+        let actor = ObjectId::from_index(1);
+        let mut targets = Vec::new();
+        for count in [713, 3380, 361] {
+            let source = StaticMesh { positions: vec![[0.0; 3]; count], normals: vec![[0.0, 0.0, 1.0]; count], ..Default::default() };
+            let lit = ActorLit::static_mesh(actor, Arc::new(source), [1.0; 3].into(), Vector::ZERO);
+            let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; count]);
+            let target = world.resource_mut::<Assets<Mesh>>().add(mesh);
+            world.spawn((lit, ActorFrame { place: Some(place), base: None }, Mesh3d(target.clone())));
+            targets.push((target, count));
+        }
+        world.run_system_once(light_actors).expect("relight the actor's sections");
+        for (target, count) in targets {
+            let mesh = world.resource::<Assets<Mesh>>().get(&target).expect("section");
+            assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).expect("vertex lighting").len(), count, "modern={modern}");
+        }
+    }
+}

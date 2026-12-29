@@ -88,6 +88,7 @@ impl Plugin for AirLiquidsPlugin {
         }
         app.add_plugins(MaterialPlugin::<LiquidAirMaterial>::default());
         follow_lamp_reads::<LiquidAirMaterial>(app);
+        app.add_systems(PostUpdate, prepare_air_layouts.before(bevy::asset::AssetEventSystems));
         app.init_resource::<AirLiquids>().add_systems(
             PostUpdate,
             (follow_air_lights.run_if(resource_exists::<FrameLights>).run_if(resource_exists::<GlowLights>), fly_liquids)
@@ -597,6 +598,25 @@ fn show_drops(assets: &mut AirAssets, commands: &mut Commands, records: &mut [[u
         mesh_written(MeshWrite::AirLiquid);
     }
     follow_textures(&mut assets.materials, &assets.textures, &material.0);
+}
+
+fn prepare_air_layouts(
+    mut commands: Commands,
+    hold: Option<Res<crate::gpu::compiling::LoadHold>>,
+    mut proxies: Local<crate::gpu::compiling::LoadProxies>,
+    textures: Res<LiquidTextures>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<LiquidAirMaterial>>,
+) {
+    if proxies.needed(&mut commands, hold.is_some_and(|hold| hold.0)) {
+        proxies.add(&mut commands, &mut meshes, sprite_grid(1), air_material(&mut materials, &textures, AirPass::Drops));
+        let mut ribbon = AirMesh::default();
+        ribbon.vertex(Vec3::ZERO, Vec3::Y, [0.0; 2], Vec4::ONE, [1.0; 4], Vec4::X);
+        ribbon.indices.extend([0; 3]);
+        if let Some(mesh) = ribbon.into_mesh() {
+            proxies.add(&mut commands, &mut meshes, mesh, air_material(&mut materials, &textures, AirPass::Ribbon));
+        }
+    }
 }
 
 fn air_material(materials: &mut Assets<LiquidAirMaterial>, textures: &LiquidTextures, pass: AirPass) -> Handle<LiquidAirMaterial> {

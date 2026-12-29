@@ -57,9 +57,9 @@ impl SpawnedActors {
     }
 }
 
-pub(super) fn count_pending(spawned: Res<SpawnedActors>, pending: Option<ResMut<crate::play::SpawnsPending>>) {
+pub(super) fn count_pending(spawned: Res<SpawnedActors>, particles: Res<Particles>, pending: Option<ResMut<crate::play::SpawnsPending>>) {
     if let Some(mut pending) = pending {
-        pending.set_if_neq(crate::play::SpawnsPending(spawned.pending()));
+        pending.set_if_neq(crate::play::SpawnsPending(spawned.pending() + particles.waiting_sprites.len() + particles.waiting_coronas.len()));
     }
 }
 
@@ -106,12 +106,6 @@ pub(super) fn actor_image(cache: &FxHashMap<String, Option<ActorTexture>>, build
     let image = build.image.clone();
     builds.push(build);
     Some(image)
-}
-
-pub(super) fn static_model(game: &mut Game, assets: &mut AssetStores, materials: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<SpawnModel> {
-    let model = build_static_model(game, assets, materials, path, skins);
-    keep_static_meshes(&mut assets.meshes, model.as_ref());
-    model
 }
 
 pub(super) fn build_static_model<S: SceneAssets>(game: &mut Game, t: &mut S, cache: &MaterialCache, path: &str, skins: &[Option<SkinMaterial>]) -> Option<SpawnModel> {
@@ -295,6 +289,7 @@ impl Session {
     pub(super) fn update_spawned(&mut self, t: &mut SpawnTargets) {
         self.retexture_particles(t);
         let Some(world) = t.play.world_mut() else { return };
+        let budget = if world.presented() { MODEL_TAKE_IN_BUDGET } else { std::time::Duration::from_millis(16) };
         let mut spawned = world.take_spawned();
         let restyled: FxHashSet<ObjectId> = spawned.iter().filter(|s| s.restyled).map(|s| s.actor).collect();
         if !restyled.is_empty() {
@@ -308,21 +303,16 @@ impl Session {
                     t.commands.entity(entity).despawn();
                 }
             }
-            t.hud.restyled_canvas.extend(t.hud.canvas_actors.iter().map(|shown| shown.actor).filter(|actor| restyled.contains(actor)));
-            t.hud.canvas_actors.retain(|shown| {
-                let keep = !restyled.contains(&shown.actor);
-                if !keep {
-                    t.commands.entity(shown.entity).despawn();
-                }
-                keep
-            });
+            for shown in &mut t.hud.canvas_actors {
+                shown.restyled |= restyled.contains(&shown.actor);
+            }
             t.animated.0.retain(|item| item.actor.is_none_or(|actor| !restyled.contains(&actor)));
             t.vertex_meshes.0.retain(|item| !restyled.contains(&item.actor));
             t.spawned.spawn_waiting.retain(|waiting| !restyled.contains(&waiting.actor));
             t.particles.waiting_sprites.retain(|sprite| !restyled.contains(&sprite.object));
             t.particles.waiting_coronas.retain(|corona| !restyled.contains(&corona.object));
         }
-        if spawned.is_empty() && t.spawned.spawn_builds.is_empty() && t.spawned.texture_builds.is_empty() {
+        if spawned.is_empty() && t.spawned.pending() == 0 && t.particles.waiting_sprites.is_empty() && t.particles.waiting_coronas.is_empty() {
             return;
         }
         let origin = world.origin();
@@ -361,7 +351,7 @@ impl Session {
         let coronas: Vec<_> = particles.waiting_coronas.extract_if(.., |corona| textures.actor_textures.contains_key(&corona.texture)).collect();
         t.times.add("spawned: textures", started);
         let started = std::time::Instant::now();
-        while started.elapsed() < MODEL_TAKE_IN_BUDGET {
+        while started.elapsed() < budget {
             let Some(at) = t.spawned.spawn_builds.iter().position(|build| build.task.is_finished()) else { break };
             let ModelBuild { key, task } = t.spawned.spawn_builds.remove(at);
             let model = match take_in(task, game, t.assets) {
@@ -634,19 +624,33 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
 }
 
 impl Session {
-    pub(super) fn spawn_canvas_static(&mut self, a: &MeshActor, origin: Vec3, call: usize, slot: usize, placed: impl Fn(FollowActor) -> Transform, t: &mut HudParams) -> Option<Entity> {
-        let game = open_game(&mut self.library, self.map_system.as_deref())?;
-        let model = t.spawned.spawn_models.entry(static_model_key(&a.static_mesh, &a.skins)).or_insert_with(|| static_model(game, &mut t.assets, &self.materials, &a.static_mesh, &a.skins));
+    pub(super) fn queue_canvas_model(&mut self, key: ModelKey, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
+        let builds = &mut t.spawned.spawn_builds;
+        if let Some(at) = builds.iter().position(|build| build.key == key) {
+            builds.swap(0, at);
+        } else if let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) {
+            builds.insert(0, ModelBuild::start(game, &t.assets, &self.vm_animations, &self.animations, key));
+        } else {
+            return std::task::Poll::Ready(None);
+        }
+        std::task::Poll::Pending
+    }
+
+    pub(super) fn spawn_canvas_static(&mut self, a: &MeshActor, origin: Vec3, call: usize, slot: usize, placed: impl Fn(FollowActor) -> Transform, t: &mut HudParams) -> std::task::Poll<Option<Entity>> {
+        let key = static_model_key(&a.static_mesh, &a.skins);
+        let Some(model) = t.spawned.spawn_models.get(&key) else {
+            return self.queue_canvas_model(key, t);
+        };
         let Some(SpawnModel::Static { mesh, sections }) = model else {
             bevy::log::warn_once!("HUD actor {:?}: static mesh {} not built", a.object, a.static_mesh);
-            return None;
+            return std::task::Poll::Ready(None);
         };
         let (sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, a);
         bevy::log::debug!("HUD actor {:?}: {}, skins {:?}, {} sections, overlay slot {slot}", a.object, a.static_mesh, a.skins, sections.len());
         let follow = FollowActor { actor: a.object, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: None };
         let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
         spawn_actor_sections(&mut t.commands, parent, sections, placed(follow), (a.object, follow), (&mut t.assets.actor_materials, ActorLook::Spawned), lit, (OverlaySlot(Some(slot)), CanvasDrawn(call)));
-        Some(parent)
+        std::task::Poll::Ready(Some(parent))
     }
 }
 

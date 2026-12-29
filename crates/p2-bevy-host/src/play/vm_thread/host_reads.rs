@@ -15,31 +15,38 @@ impl Simulation {
         self.actors.view_key = ViewKey { viewed: self.view.and_then(|view| view.actor), behind: self.view.is_some_and(|view| view.behind), hidden_pawn, ..self.actors.view_key };
     }
 
-    pub(in crate::play) fn pass_actor(&mut self, actor: ObjectId, frame: &mut VmFrame) {
+    // HUD scripts can write objects between batches. Within a batch pass_actor only reads the VM.
+    pub(super) fn prepare_actor_batch(&mut self) {
         let actors = &mut self.actors;
         actors.quiet.notice(&self.vm.store, actors.mark);
-        let key = (actors.view_key, actors.time_dilation, actors.cull_volume);
+        let key = (actors.view_key, actors.cull_volume);
         if actors.quiet.key != key {
             actors.quiet.key = key;
             actors.quiet.actors.clear();
         }
+    }
+
+    pub(super) fn pass_actor(&mut self, actor: ObjectId, frame: &mut VmFrame) {
+        let actors = &mut self.actors;
         if actors.quiet.actors.contains(&actor) {
             self.diagnostics.reads[0] += 1;
             return;
         }
         let (vm, store) = (&self.vm, &self.vm.store);
         let (time_dilation, view_key, cull_volume, mark) = (actors.time_dilation, actors.view_key, actors.cull_volume, actors.mark);
+        let distance_limited = store.read_or(actor, classes::Actor::CullDistance, 0.0) != 0.0;
+        let beyond = distance_limited && vm.beyond_cull_distance(actor, view_key.viewed);
+        let particle_scale = || if time_dilation == 1.0f32.to_bits() { 1.0 } else { vm.particle_time_scale(actor) };
         let undrawn = |sent: &Sent| {
             (sent.steady || sent.view == view_key)
                 && sent.view.hidden_pawn == view_key.hidden_pawn
-                && sent.time_dilation == time_dilation
                 && sent.cull_volume == cull_volume
-                && (store.read_or(actor, classes::Actor::CullDistance, 0.0) == 0.0 || vm.beyond_cull_distance(actor, view_key.viewed) == sent.beyond)
-                && (sent.frame.emitters_disabled.is_empty() || vm.particle_time_scale(actor) == sent.frame.time_scale)
+                && (!distance_limited || beyond == sent.beyond)
+                && (sent.frame.emitters_disabled.is_empty() || particle_scale() == sent.frame.time_scale)
                 && store.object(actor).drawn() <= sent.read_at
                 && sent.others.iter().all(|&other| store.object(other).drawn() <= sent.read_at)
         };
-        let quiet = |steady: bool, disabled: &[bool]| steady && disabled.is_empty() && store.read_or(actor, classes::Actor::CullDistance, 0.0) == 0.0;
+        let quiet = |steady: bool, disabled: &[bool]| steady && disabled.is_empty() && !distance_limited;
         let sent = actors.sent.get_mut(&actor);
         if sent.as_deref().is_some_and(undrawn) {
             self.diagnostics.reads[0] += 1;
@@ -72,17 +79,18 @@ impl Simulation {
             (owner_only, frame)
         });
         now.vertex_mesh_gated = crate::actors::vertex_mesh_gated(vm, actor);
-        now.time_scale = vm.particle_time_scale(actor);
+        if !now.emitters_disabled.is_empty() {
+            now.time_scale = particle_scale();
+        }
         let (read_at, steady) = (mark, now.attachment.is_none() && !owner_only);
         let vm = &self.vm;
-        let beyond = vm.beyond_cull_distance(actor, view_key.viewed);
         let others = || vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain(vm.store.objects_of(actor, classes::Actor::Skins).flatten()).chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten());
         if quiet(steady, &now.emitters_disabled) {
             actors.quiet.actors.insert(actor);
         }
         match sent {
             Some(sent) => {
-                (sent.read_at, sent.steady, sent.view, sent.time_dilation, sent.cull_volume, sent.beyond) = (read_at, steady, view_key, time_dilation, cull_volume, beyond);
+                (sent.read_at, sent.steady, sent.view, sent.cull_volume, sent.beyond) = (read_at, steady, view_key, cull_volume, beyond);
                 actors.quiet.keep_others(actor, &mut sent.others, others());
                 if sent.frame == now {
                     return;
@@ -104,7 +112,7 @@ impl Simulation {
             None => {
                 let mut others_now = Vec::new();
                 actors.quiet.keep_others(actor, &mut others_now, others());
-                actors.sent.insert(actor, Sent { frame: now.clone(), read_at, steady, view: view_key, time_dilation, cull_volume, beyond, others: others_now });
+                actors.sent.insert(actor, Sent { frame: now.clone(), read_at, steady, view: view_key, cull_volume, beyond, others: others_now });
                 frame.actor_changes.push((actor, now));
             }
         }
@@ -270,10 +278,12 @@ fn hangs_on(vm: &Vm<Arc<Loader>>, actor: ObjectId, pawn: ObjectId) -> bool {
 
 fn actor_frame(vm: &Vm<Arc<Loader>>, actor: ObjectId, view: Option<&p2_unreal::PlayerView>, hud_drawn: &[ObjectId], names: &mut FxHashMap<p2_unreal::NameId, Arc<str>>) -> ActorSnapshot {
     let (location, rotation) = location_rotation(vm, actor);
-    let seen = match [p2_unreal::ViewScene::Main, p2_unreal::ViewScene::Child].map(|scene| vm.filtered_from_view(actor, view, scene, hud_drawn)) {
-        [false, _] => Seen::Everywhere,
-        [true, false] => Seen::InChildScenes,
-        [true, true] => Seen::Nowhere,
+    let seen = if !vm.filtered_from_view(actor, view, p2_unreal::ViewScene::Main, hud_drawn) {
+        Seen::Everywhere
+    } else if vm.filtered_from_view(actor, view, p2_unreal::ViewScene::Child, hud_drawn) {
+        Seen::Nowhere
+    } else {
+        Seen::InChildScenes
     };
     ActorSnapshot {
         location,
@@ -364,6 +374,7 @@ mod tests {
 
     fn pass(sim: &mut Simulation, scan: Scan, list: &[ObjectId]) -> Window {
         let mut frame = VmFrame::default();
+        sim.prepare_actor_batch();
         for &actor in list {
             if matches!(scan, Scan::Full) {
                 sim.actors.quiet.actors.clear();
@@ -387,6 +398,23 @@ mod tests {
 
     fn quiet(fixtures: &[Fixture; 2], actor: ObjectId) -> bool {
         fixtures[1].sim.actors.quiet.actors.contains(&actor)
+    }
+
+    #[test]
+    fn changing_dilation_keeps_non_emitters_quiet() {
+        let Fixture { mut sim, class } = fixture("quiet-dilation");
+        let actor = sim.vm.new_object(class, None);
+        let photo = photo::PhotoMode::read(&mut sim.vm);
+        sim.begin_reads(photo);
+        pass(&mut sim, Scan::Reduced, &[actor]);
+        for scale in [0.25f32, 0.75, 1.0] {
+            sim.actors.time_dilation = scale.to_bits();
+            let before = sim.diagnostics.reads;
+            let window = pass(&mut sim, Scan::Reduced, &[actor]);
+            assert!(window.changes.is_empty());
+            assert!(sim.actors.quiet.actors.contains(&actor));
+            assert_eq!(sim.diagnostics.reads, [before[0] + 1, before[1], before[2]]);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import package::p2_render::modern_base::{LUMINANCE, LampLight, fresnel_five, ggx};
 import package::p2_render::shadow_common::SUN_FACING_FADE;
 import package::p2_render::lamp_falloff::{lamp_radial, spot_cone};
-import package::p2_render::lamp_book::{Book, lamp_brightness, lamp_color, lamp_fade, lamp_place, lamp_reaches, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_scale, list_word, states_eye};
+import package::p2_render::lamp_book::{Book, lamp_color, lamp_fade_brightness, lamp_place, lamp_reaches, lamp_shadow, lamp_source_size, lamp_spot, lamp_spot_scale, list_word, states_eye};
 import package::p2_render::lamp_tiles::cube_atlas_shadow;
 
 fn no_lamps() -> LampLight {
@@ -53,22 +53,27 @@ fn lamp_at(book: Book, lamp: u32, position: vec3<f32>, normal: vec3<f32>, eye_at
     if at.facing <= 0.0 {
         return at;
     }
-    var fade = 0.0;
-    if stored_fade {
-        fade = lamp_fade(book, lamp);
-    } else {
+    let state = lamp_fade_brightness(book, lamp);
+    if state.y == 0.0 {
+        return at;
+    }
+    var fade = state.x;
+    if !stored_fade {
         fade = 1.0 - smoothstep(LAMP_FADE_FROM, LAMP_FADE_TO, length(at.position - eye_at) * sqrt(inverse_range));
     }
     if fade <= 0.0 {
         return at;
     }
-    at.color = lamp_color(book, lamp) * lamp_brightness(book, lamp);
     var cone = 1.0;
     let spot_scale = lamp_spot_scale(book, lamp);
     if spot_scale > 0.0 {
         let spot = lamp_spot(book, lamp);
         cone = spot_cone(dot(-spot.xyz, at.to_lamp) * spot_scale + spot.w);
     }
+    if cone == 0.0 {
+        return at;
+    }
+    at.color = lamp_color(book, lamp) * state.y;
     at.cone = cone * fade;
     at.shown = lamp_shown(at.color, at.x2, at.cone);
     at.share = dot(at.shown, LUMINANCE) * at.facing;
@@ -86,6 +91,9 @@ fn lamp_sum(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position:
 }
 
 fn lamp_walk(book: Book, walk: vec2<u32>, lamps: u32, zones: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, ground: vec3<f32>, gloss: bool, rough: f32, flag: u32, eye_at: vec3<f32>, eye: vec3<f32>) -> LampLight {
+    if walk.y == 0u || lamps == 0u {
+        return no_lamps();
+    }
     var sum = no_lamps();
     let sized = min(f32((flag >> LAMP_SIZE_SHIFT) & 15u) / LAMP_SIZE_TOP, 1.0);
     let zoned = all(zones != vec2(0u));

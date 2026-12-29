@@ -32,7 +32,7 @@ use crate::actors::{
 };
 use crate::animation::{Animated, AnimatedMesh, VertexMeshItem, VertexMeshes};
 use p2_render::world::components::FollowBone;
-use p2_render::world::components::{LeftCanvasActor, MapScoped};
+use p2_render::world::components::MapScoped;
 use p2_bevy_assets::library::{Game, Library, LoadError, LoadProgress, Picture, export_reference};
 use hud::loading::read_progress_bar;
 use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn, FollowActor, MainView, MapModel, OverlaySlot, SceneView, OVERLAY_LAYERS, spawn_actor_sections};
@@ -99,7 +99,7 @@ pub struct MapCanvasPlugin;
 impl bevy::app::Plugin for MapCanvasPlugin {
     fn build(&self, app: &mut bevy::app::App) {
         use bevy::ecs::schedule::IntoScheduleConfigs;
-        app.init_resource::<CanvasArea>().add_systems(bevy::app::Startup, hud::canvas::spawn_hud_camera).add_systems(
+        app.init_resource::<CanvasArea>().init_resource::<p2_render::hud::loading::LoadingBackdrop>().add_systems(bevy::app::Startup, hud::canvas::spawn_hud_camera).add_systems(
             bevy_egui::EguiPrimaryContextPass,
             hud::canvas::paint_map_canvas
                 .in_set(MapSystems::Paint)
@@ -129,7 +129,6 @@ impl bevy::app::Plugin for MapPresentPlugin {
             .add_systems(
                 bevy::app::PostUpdate,
                 (
-                    hud::canvas_actors::drop_left_canvas_actors_when_presented,
                     spawned::present_spawned,
                     hud::canvas_actors::present_canvas_actors,
                     spawned::present_projections,
@@ -242,7 +241,6 @@ fn frustum_test(
 pub(crate) struct CanvasModels<'w, 's> {
     pub(crate) canvas_models: Query<'w, 's, (&'static FollowActor, &'static CanvasDrawn, &'static mut Transform), Without<SceneView>>,
     pub(crate) canvas_sections: Query<'w, 's, (Entity, &'static ChildOf), With<CanvasDrawn>>,
-    pub(crate) left: Query<'w, 's, (), With<LeftCanvasActor>>,
     pub(crate) attached: Query<
         'w,
         's,
@@ -258,6 +256,7 @@ pub(crate) struct ActorModels<'w, 's> {
 }
 
 struct CanvasActor {
+    restyled: bool,
     actor: ObjectId,
     call: usize,
     entity: Entity,
@@ -328,7 +327,7 @@ pub fn travel_map(url: &str) -> Option<String> {
 }
 
 fn despawn_map_scoped(world: &mut bevy::ecs::world::World) {
-    let scoped: Vec<Entity> = world.query_filtered::<Entity, bevy::ecs::query::Or<(With<MapScoped>, With<LeftCanvasActor>)>>().iter(world).collect();
+    let scoped: Vec<Entity> = world.query_filtered::<Entity, With<MapScoped>>().iter(world).collect();
     for entity in scoped {
         if let Ok(entity) = world.get_entity_mut(entity) {
             entity.despawn();
@@ -624,11 +623,8 @@ impl Session {
         if url.is_some()
             && let Some(world) = t.play.world_mut()
         {
-            for frame in 1..=TRAVEL_FRAMES {
-                let items = world.hud(canvas);
-                if frame < TRAVEL_FRAMES {
-                    t.hud.last_hud = items.into();
-                }
+            for _ in 0..TRAVEL_FRAMES {
+                world.hud(canvas);
             }
         }
         let left = url.as_ref().and_then(|_| t.play.world()).map(|world| (Arc::clone(world.loader()), world.origin()));
@@ -674,15 +670,8 @@ impl Session {
             Ok(Err(LoadFailed { error, left: None })) => return Some(Err(error)),
             Err(_) => return Some(Err(LoadError::Panicked { package })),
         };
-        let left: Vec<Entity> = t.hud.canvas_actors.drain(..).map(|shown| shown.entity).collect();
-        for &entity in &left {
-            t.commands.entity(entity).remove::<MapScoped>();
-        }
         let started = std::time::Instant::now();
         self.clear(t);
-        for entity in left {
-            t.commands.entity(entity).insert(LeftCanvasActor);
-        }
         let shown = self.show_scene(prepared, t);
         bevy::log::info!("load: scene shown in {} ms (main thread)", started.elapsed().as_millis());
         Some(shown)
@@ -701,7 +690,7 @@ impl Session {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{LeftCanvasActor, MENU_OVERLAYS, MapScoped, despawn_map_scoped, found_map, map_package, start_map};
+    use super::{MENU_OVERLAYS, MapScoped, despawn_map_scoped, found_map, map_package, start_map};
 
     #[test]
     fn map_names_become_package_paths() {
@@ -731,10 +720,10 @@ mod tests {
         let mut world = bevy::ecs::world::World::new();
         let root = world.spawn(MapScoped).id();
         let child = world.spawn(bevy::ecs::prelude::ChildOf(root)).id();
-        let left = world.spawn(LeftCanvasActor).id();
+        let overlay = world.spawn(MapScoped).id();
         let kept = world.spawn_empty().id();
         despawn_map_scoped(&mut world);
-        assert!([root, child, left].iter().all(|&entity| world.get_entity(entity).is_err()));
+        assert!([root, child, overlay].iter().all(|&entity| world.get_entity(entity).is_err()));
         assert!(world.get_entity(kept).is_ok());
     }
 

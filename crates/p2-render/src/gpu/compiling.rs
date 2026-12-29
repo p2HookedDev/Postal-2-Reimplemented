@@ -19,6 +19,7 @@ use crate::world::view::ChildCamera;
 pub struct CompilingPipelines {
     creating: Arc<AtomicUsize>,
     waiting: Arc<AtomicUsize>,
+    world_sections: Arc<AtomicUsize>,
     shadows: Arc<AtomicUsize>,
     bakes: Arc<AtomicUsize>,
     shown: Arc<AtomicBool>,
@@ -30,7 +31,11 @@ impl CompilingPipelines {
     }
 
     pub fn waiting_draws(&self) -> usize {
-        self.waiting.load(Ordering::Relaxed)
+        self.waiting.load(Ordering::Relaxed) + self.world_sections.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_world_pending(&self, sections: usize) {
+        self.world_sections.store(sections, Ordering::Relaxed);
     }
 
     pub fn shadows_pending(&self) -> usize {
@@ -56,6 +61,35 @@ impl CompilingPipelines {
 
 #[derive(Resource, Default, PartialEq)]
 pub struct LoadHold(pub bool);
+
+/// Zero-area draws that exercise the real mesh and material layouts during load.
+#[derive(Default)]
+pub(crate) struct LoadProxies(Vec<Entity>);
+
+impl LoadProxies {
+    pub(crate) fn needed(&mut self, commands: &mut Commands, holding: bool) -> bool {
+        if !holding {
+            for entity in self.0.drain(..) {
+                commands.entity(entity).despawn();
+            }
+        }
+        holding && self.0.is_empty()
+    }
+
+    pub(crate) fn add<M: bevy::pbr::Material>(
+        &mut self, commands: &mut Commands, meshes: &mut bevy::asset::Assets<bevy::mesh::Mesh>, mut mesh: bevy::mesh::Mesh, material: bevy::asset::Handle<M>,
+    ) -> Entity {
+        mesh.insert_indices(bevy::mesh::Indices::U32(vec![0; 3]));
+        let entity = commands.spawn((
+            bevy::mesh::Mesh3d(meshes.add(mesh)),
+            bevy::pbr::MeshMaterial3d(material),
+            bevy::camera::visibility::NoFrustumCulling,
+            bevy::light::NotShadowCaster,
+        )).id();
+        self.0.push(entity);
+        entity
+    }
+}
 
 pub(crate) struct CompilingPipelinesPlugin;
 
@@ -111,7 +145,7 @@ fn described(descriptor: &PipelineDescriptor) -> (&str, Vec<&ShaderDefVal>) {
 }
 
 fn count_compiling(cache: Res<PipelineCache>, shared: Res<CompilingPipelines>) {
-    let compiling = cache.pipelines().filter(|pipeline| matches!(pipeline.state, CachedPipelineState::Creating(_))).count();
+    let compiling = cache.pipelines().filter(|pipeline| matches!(pipeline.state, CachedPipelineState::Queued | CachedPipelineState::Creating(_))).count();
     shared.creating.store(compiling, Ordering::Relaxed);
 }
 
@@ -157,12 +191,16 @@ mod tests {
         world.insert_resource(queues);
         world.run_system_cached(count_waiting).expect("counting the skipped meshes");
         assert_eq!(shared.waiting_draws(), 3);
+        shared.set_world_pending(12);
+        assert_eq!(shared.waiting_draws(), 15);
         assert_eq!(shared.count(), 0);
 
         for view in world.resource_mut::<PendingMeshMaterialQueues>().0.values_mut() {
             view.current_frame.clear();
         }
         world.run_system_cached(count_waiting).expect("counting once they are drawn");
+        assert_eq!(shared.waiting_draws(), 12);
+        shared.set_world_pending(0);
         assert_eq!(shared.waiting_draws(), 0);
     }
 }

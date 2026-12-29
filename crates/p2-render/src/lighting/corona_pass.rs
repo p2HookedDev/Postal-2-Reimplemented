@@ -182,7 +182,15 @@ fn prepare_canvas(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     views: Query<(Entity, &ExtractedCamera, &ExtractedView, &CoronaQuads, Option<&CoronaCanvas>)>,
+    scene_views: Query<&ExtractedView, With<crate::world::world_pass::WorldCamera>>,
+    compiling: Option<Res<crate::gpu::compiling::CompilingPipelines>>,
 ) {
+    if compiling.is_some_and(|state| !state.shown()) {
+        for view in &scene_views {
+            pipelines.specialize(&pipeline_cache, &pipeline, None);
+            pipelines.specialize(&pipeline_cache, &pipeline, Some(view.target_format));
+        }
+    }
     for (entity, camera, view, coronas, prepared) in &views {
         let Some(size) = camera.physical_target_size else { continue };
         let canvas = cache.get(

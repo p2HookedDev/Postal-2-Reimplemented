@@ -338,6 +338,19 @@ pub(crate) struct WorldPass {
 #[derive(Resource, Default)]
 struct ModifiedMeshes(Vec<AssetId<Mesh>>);
 
+// These batched sections bypass Bevy's pending material queues.
+fn report_world_pending(
+    shared: Option<Res<crate::gpu::compiling::CompilingPipelines>>,
+    draws: Option<Res<WorldDraws>>,
+    pass: Res<WorldPass>,
+    cameras: Query<&ExtractedView, (With<WorldCamera>, bevy::ecs::query::Without<crate::world::view::ChildCamera>)>,
+) {
+    let Some(shared) = shared else { return };
+    let sections = draws.map_or(0, |draws| draws.sections.len());
+    let ready = sections == 0 || (pass.built.is_some() && cameras.iter().any(|camera| pass.queued.contains_key(&camera.retained_view_entity)));
+    shared.set_world_pending(if ready { 0 } else { sections });
+}
+
 pub struct WorldPassPlugin;
 
 impl Plugin for WorldPassPlugin {
@@ -367,6 +380,7 @@ impl Plugin for WorldPassPlugin {
             .add_render_command::<AlphaMask3dPrepass, DrawWorldPrepass>()
             .add_systems(ExtractSchedule, extract_modified_meshes)
             .add_systems(Render, queue_world.in_set(RenderSystems::QueueMeshes))
+            .add_systems(Render, report_world_pending.in_set(RenderSystems::Cleanup))
             .add_systems(Render, prepare_world_views.in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,

@@ -21,7 +21,6 @@ pub(super) struct Sent {
     pub(super) read_at: u64,
     pub(super) steady: bool,
     pub(super) view: ViewKey,
-    pub(super) time_dilation: u32,
     pub(super) cull_volume: Option<ObjectId>,
     pub(super) beyond: bool,
     pub(super) others: Vec<ObjectId>,
@@ -30,7 +29,7 @@ pub(super) struct Sent {
 #[derive(Default)]
 pub(super) struct Quiet {
     pub(super) actors: FxHashSet<ObjectId>,
-    pub(super) key: (ViewKey, u32, Option<ObjectId>),
+    pub(super) key: (ViewKey, Option<ObjectId>),
     pub(super) dependents: FxHashMap<ObjectId, Vec<ObjectId>>,
     pub(super) written: Vec<ObjectId>,
     pub(super) others: Vec<ObjectId>,
@@ -228,6 +227,7 @@ pub(super) struct MusicReads {
 pub(super) struct DiagnosticReads {
     logged: FxHashSet<String>,
     reads: [u32; 3],
+    slow_read_at: Option<Instant>,
     reads_by_class: FxHashMap<p2_unreal::ClassId, [u32; 2]>,
     work_since: Option<(Instant, u32)>,
     work_second: WorkSecond,

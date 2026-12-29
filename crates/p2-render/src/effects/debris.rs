@@ -4,7 +4,7 @@ use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Asset, AssetId, Assets, Handle, RenderAssetUsages, uuid_handle};
 use bevy::color::{Alpha, Color, ColorToComponents};
 use bevy::ecs::entity::Entity;
-use bevy::ecs::prelude::{Commands, Component, Query, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Commands, Component, Local, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::light::NotShadowCaster;
@@ -82,6 +82,7 @@ impl Plugin for DebrisPlugin {
         debris.loose.tints.upload(&mut app.world_mut().resource_mut::<Assets<ShaderBuffer>>());
         app.add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, DebrisTint>>::default());
         follow_lamp_reads::<ExtendedMaterial<StandardMaterial, DebrisTint>>(app);
+        app.add_systems(PostUpdate, prepare_debris_layouts.before(bevy::asset::AssetEventSystems));
         app.init_resource::<PieceBirths>().insert_resource(debris).add_systems(
             PostUpdate,
             (
@@ -137,6 +138,38 @@ pub(crate) enum PieceKind {
     Lump,
     Chunk,
     Spark,
+}
+
+fn piece_material(image: Handle<Image>, alpha_mode: AlphaMode) -> ExtendedMaterial<StandardMaterial, DebrisTint> {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            base_color_texture: Some(image),
+            alpha_mode,
+            unlit: true,
+            double_sided: true,
+            cull_mode: None,
+            ..Default::default()
+        },
+        extension: DebrisTint { tints: DEBRIS_TINTS, lamp_lists: Handle::default(), lamp_states: Handle::default() },
+    }
+}
+
+fn prepare_debris_layouts(
+    mut commands: Commands,
+    hold: Option<Res<crate::gpu::compiling::LoadHold>>,
+    settings: Option<Res<Settings>>,
+    mut proxies: Local<crate::gpu::compiling::LoadProxies>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
+) {
+    let enabled = settings.is_some_and(|settings| settings.modern_level(ModernLevel::GpuParticles) > 0);
+    if proxies.needed(&mut commands, enabled && hold.is_some_and(|hold| hold.0)) {
+        for kind in [PieceKind::Flat, PieceKind::Spark, PieceKind::Chunk] {
+            let traits = kind.traits();
+            let material = materials.add(piece_material(Handle::default(), traits.alpha_mode));
+            proxies.add(&mut commands, &mut meshes, (traits.mesh)([0.0, 0.0, 1.0, 1.0]), material);
+        }
+    }
 }
 
 struct PieceTraits {
@@ -438,7 +471,7 @@ struct Debris {
     loose: Loose,
     triangles: Option<LevelTriangles>,
     meshes: FxHashMap<(PieceKind, [u32; 4]), Handle<Mesh>>,
-    materials: FxHashMap<(AssetId<Image>, bool), Handle<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
+    materials: FxHashMap<(AssetId<Image>, PieceKind), Handle<ExtendedMaterial<StandardMaterial, DebrisTint>>>,
     origin: Vec3,
     eye: Vec3,
 }
@@ -480,19 +513,9 @@ impl Debris {
         });
         let age = groups[at].age;
         let material = held_materials
-            .entry((birth.image.id(), traits.alpha_mode == AlphaMode::Add))
+            .entry((birth.image.id(), birth.kind))
             .or_insert_with(|| {
-                materials.add(ExtendedMaterial {
-                    base: StandardMaterial {
-                        base_color_texture: Some(birth.image.clone()),
-                        alpha_mode: traits.alpha_mode,
-                        unlit: true,
-                        double_sided: true,
-                        cull_mode: None,
-                        ..Default::default()
-                    },
-                    extension: DebrisTint { tints: DEBRIS_TINTS, lamp_lists: Handle::default(), lamp_states: Handle::default() },
-                })
+                materials.add(piece_material(birth.image.clone(), traits.alpha_mode))
             })
             .clone();
         let rotation = if traits.tumbles { loose.random_rotation() } else { [0.0, 0.0, 0.0, 1.0] };

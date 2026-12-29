@@ -1,6 +1,7 @@
 use super::*;
 use super::animated_materials::{Moving, MovingParts, RowSink, write_moving};
 use bevy::asset::AssetId;
+use bevy::mesh::Mesh;
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::world::scene::SectionSource;
 use crate::effects::particle_material::ParticleMaterial;
@@ -206,6 +207,40 @@ material_kinds! {
 
 pub fn vertex_lit(section: &SectionView) -> bool {
     section.no_scene_lights && !section.fullbright && section.skin.is_none()
+}
+
+// A dropped pickup can acquire vertex colours, glow and distance fade only after play starts.
+pub(super) fn warm_pickups(
+    mut commands: Commands,
+    hold: Res<crate::gpu::compiling::LoadHold>,
+    mut proxies: bevy::ecs::system::Local<crate::gpu::compiling::LoadProxies>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<MeshLitMaterial>>,
+) {
+    use bevy::camera::visibility::VisibilityRange;
+    use crate::lighting::actor_light::ATTRIBUTE_ZONE_TINT;
+    if !proxies.needed(&mut commands, hold.0) {
+        return;
+    }
+    let section = SectionView::textured(Handle::default(), None);
+    for (alpha_mode, colored, glow) in [(AlphaMode::Opaque, true, false), (AlphaMode::Mask(0.5), false, false), (AlphaMode::Mask(0.5), true, true)] {
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]]);
+        if colored {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]]);
+        }
+        if glow {
+            mesh.insert_attribute(ATTRIBUTE_ZONE_TINT, vec![[0.0f32; 4]]);
+        }
+        let base = StandardMaterial { alpha_mode, ..section_standard(&section, SceneLights::Ignored) };
+        let material = materials.add(MeshLitMaterial { base: section.layers.lit(base), extension: DynamicLit::new(&section.layers) });
+        let entity = proxies.add(&mut commands, &mut meshes, mesh, material);
+        if glow {
+            commands.entity(entity).insert(VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false });
+        }
+    }
 }
 
 fn section_material(

@@ -39,14 +39,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     let base_uv = transformed_uv(in, pbr_input);
     pbr_input.material.base_color = combined_base(in, pbr_input, layers);
-    let ranges = cluster_ranges(pbr_input);
-    let decals = decal_list(in, pbr_input, ranges, true);
     var color = pbr_input.material.base_color;
     let texture = color.rgb;
     var pooled = layers.blend.x == 0.0;
     var mirror = 0.0;
     var light_fog = vec3(0.0);
-    let flag = modern_flag(in);
 @if(VERTEX_COLORS) {
     if layers.stage_count == 0u {
         color.a *= in.color.a;
@@ -59,12 +56,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         discard;
     }
 }
+    let ranges = cluster_ranges(pbr_input);
+    let decals = decal_list(in, pbr_input, ranges, true);
+    let flag = modern_flag(in);
 @if(VERTEX_COLORS) {
     var light = in.color.rgb;
     let normal = normalize(pbr_input.world_normal);
     let sun = sun_index();
     let darken = layers.blend.x != 0.0;
-    let glass = is_modern(flag) && sun_found(sun) && is_see_through(pbr_input.material.flags);
+    let modern = is_modern(flag) && sun_found(sun);
+    let glass = modern && is_see_through(pbr_input.material.flags);
     pooled = pooled && !glass;
     var pool = no_pool(normal);
     if !darken {
@@ -73,7 +74,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 @if(POOL_MIRROR)
     mirror = select(0.0, pool_mirror(pool), pooled);
     let wet = wet_color(color.rgb, pool);
-    if is_modern(flag) && sun_found(sun) {
+    if modern {
         var glow = vec3(0.0);
 @if(GLOW_LIFT)
         glow = vec3(max(tag_glow(in.instance_index), 0.0));

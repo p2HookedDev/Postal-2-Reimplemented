@@ -251,6 +251,10 @@ fn sun_tiles(book: Book) -> u32 {
     return state_quad(book, SERVED_QUAD).y;
 }
 
+fn has_movers(book: Book, square: u32) -> bool {
+    return (state_quad(book, SERVED_QUAD).w & (1u << square)) != 0u;
+}
+
 fn sun_tiles_drawn(book: Book) -> bool {
     return state_quad(book, SERVED_QUAD).x != 0u;
 }
@@ -259,8 +263,8 @@ fn square_local(square: SunSquare, position: vec3<f32>) -> vec2<f32> {
     return vec2(dot(position, square.right) - square.middle_x, dot(position, square.up) - square.middle_y);
 }
 
-fn lamp_fade(book: Book, lamp: u32) -> f32 {
-    return bitcast<f32>(state_quad(book, LAMP_STATES_QUAD + STATE_QUADS * lamp).x);
+fn lamp_fade_brightness(book: Book, lamp: u32) -> vec2<f32> {
+    return bitcast<vec2<f32>>(state_quad(book, LAMP_STATES_QUAD + STATE_QUADS * lamp).xy);
 }
 
 fn lamp_tile(book: Book, lamp: u32) -> vec3<u32> {

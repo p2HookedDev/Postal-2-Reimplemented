@@ -95,6 +95,7 @@ pub(super) struct StatesData {
     pub(crate) sun_served: bool,
     pub(crate) sun_tiles: u32,
     pub(crate) giants: u32,
+    pub(crate) sun_movers: u32,
     pub(crate) lamps: Vec<LampState>,
 }
 
@@ -103,10 +104,10 @@ impl StatesData {
         Self { lamps: vec![LampState { brightness: 1.0, ..LampState::default() }; lamps], ..Self::default() }
     }
 
-    pub(super) fn take_sun(&mut self, squares: [SquareRecord; ALL_SQUARES], sun_served: bool, (sun_tiles, giants): (u32, u32)) -> bool {
-        let now = (squares, sun_served, sun_tiles, giants);
-        let changed = now != (self.squares, self.sun_served, self.sun_tiles, self.giants);
-        (self.squares, self.sun_served, self.sun_tiles, self.giants) = now;
+    pub(super) fn take_sun(&mut self, squares: [SquareRecord; ALL_SQUARES], sun_served: bool, (sun_tiles, giants, sun_movers): (u32, u32, u32)) -> bool {
+        let now = (squares, sun_served, sun_tiles, giants, sun_movers);
+        let changed = now != (self.squares, self.sun_served, self.sun_tiles, self.giants, self.sun_movers);
+        (self.squares, self.sun_served, self.sun_tiles, self.giants, self.sun_movers) = now;
         changed
     }
 }
@@ -116,7 +117,7 @@ pub(super) const LAMPS_AT: u64 = 51 * 16;
 
 pub(super) fn squares_bytes(data: &StatesData) -> Vec<u8> {
     let mut bytes = shader_bytes(&data.squares);
-    bytes.extend_from_slice(bytemuck::cast_slice(&[u32::from(data.sun_served), data.sun_tiles, data.giants, 0]));
+    bytes.extend_from_slice(bytemuck::cast_slice(&[u32::from(data.sun_served), data.sun_tiles, data.giants, data.sun_movers]));
     bytes
 }
 
@@ -170,13 +171,13 @@ mod tests {
         assert_eq!(shader_const(shader, "STATE_QUADS"), quads(LampState::min_size().get()));
         assert_eq!(LampState::min_size().get(), 16);
         assert!(LAMPS_AT as usize + 16 <= SMALLEST_BUFFER, "a fallback binding holds the states' head and one lamp");
-        let data = StatesData { sun_served: true, sun_tiles: 7, lamps: vec![LampState { fade: 2.0, ..LampState::default() }; 3], ..StatesData::default() };
+        let data = StatesData { sun_served: true, sun_tiles: 7, sun_movers: 5, lamps: vec![LampState { fade: 2.0, ..LampState::default() }; 3], ..StatesData::default() };
         assert_eq!(StatesHead::min_size().get(), STATES_HEAD_BYTES);
         let head = StatesHead { eye: Vec4::ONE, light_scale: 3.0 };
         let bytes = states_bytes(&head, &data);
         assert_eq!(bytes[16..20], 3.0f32.to_le_bytes(), "the light size scale follows the eye");
         let served = 16 * shader_const(shader, "SERVED_QUAD") as usize;
-        assert_eq!(bytes[served..served + 12], [1u32, 7, 0].map(u32::to_le_bytes).concat());
+        assert_eq!(bytes[served..served + 16], [1u32, 7, 0, 5].map(u32::to_le_bytes).concat());
         assert_eq!(STATES_HEAD_BYTES as usize + squares_bytes(&data).len(), LAMPS_AT as usize, "the squares written alone end where the lamp states start");
         let lamp = |index: f64| 16 * (shader_const(shader, "LAMP_STATES_QUAD") + index * shader_const(shader, "STATE_QUADS")) as usize;
         assert_eq!(bytes[lamp(2.0)..lamp(2.0) + 4], 2.0f32.to_le_bytes());
@@ -184,13 +185,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sun_changes_the_states_only_when_it_moves_or_is_served() {
+    fn sun_states_track_square_and_mover_changes() {
         let mut data = StatesData::default();
         let square = SquareRecord { half_width: 512.0, levels: 1, ..SquareRecord::default() };
         let mut squares = [SquareRecord::default(); ALL_SQUARES];
-        assert!(!data.take_sun(squares, false, (0, 0)));
+        assert!(!data.take_sun(squares, false, (0, 0, 0)));
         squares[0] = square;
-        assert_eq!([(true, 1), (true, 1), (false, 1)].map(|(served, tiles)| data.take_sun(squares, served, (tiles, 0))), [true, false, true]);
+        assert_eq!([(true, 1), (true, 1), (false, 1)].map(|(served, tiles)| data.take_sun(squares, served, (tiles, 0, 0))), [true, false, true]);
+        assert_eq!([0, 1, 1, 0].map(|mask| data.take_sun(squares, true, (1, 0, mask))), [true, true, false, true]);
     }
 
     #[test]

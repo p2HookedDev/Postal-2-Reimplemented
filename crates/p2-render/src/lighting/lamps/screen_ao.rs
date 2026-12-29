@@ -351,10 +351,11 @@ pub(super) fn shade_ao(
             pass.set_pipeline(compute);
             pass.set_bind_group(0, group, offsets);
             pass.dispatch_workgroups(pixels.x.div_ceil(side), pixels.y.div_ceil(side), 1);
-    frame_stats::add(Stat::AoViews, 1);
-    frame_stats::add(Stat::AoKiloPixels, u64::from(pixels.x * pixels.y) / 1000);
+            frame_stats::add(Stat::AoDispatches, 1);
         };
         let (half, params_at) = (prepared.half, [prepared.params]);
+        frame_stats::add(Stat::AoViews, 1);
+        frame_stats::add(Stat::AoKiloPixels, u64::from(half.x) * u64::from(half.y) / 1000);
         run(pyramid, &groups.pyramid, &params_at, half, PYRAMID_SIDE * 2);
         run(occlusion, &groups.occlusion, &[view_offset.offset, prepared.params], half, GROUP_SIDE);
         run(pack, &groups.pack, &params_at, UVec2::new(half.x, half.y.div_ceil(AO_PIXELS)), GROUP_SIDE);

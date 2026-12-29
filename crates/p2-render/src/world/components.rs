@@ -134,9 +134,6 @@ pub struct BaseModel(pub Option<Entity>);
 #[derive(Component)]
 pub struct MapScoped;
 
-#[derive(Component)]
-pub struct LeftCanvasActor;
-
 #[cfg(test)]
 mod tests {
     use super::*;

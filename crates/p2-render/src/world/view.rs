@@ -138,6 +138,7 @@ impl Plugin for MainViewPlugin {
             .add_systems(Update, animate_materials.after(MainViewSystems::Camera))
             .add_systems(PostUpdate, sections::mirrored_winding.after(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, render_mode::show_wire)
+            .add_systems(PostUpdate, materials::warm_pickups.run_if(resource_exists::<crate::gpu::compiling::LoadHold>).before(bevy::asset::AssetEventSystems))
             .add_systems(
                 PostUpdate,
                 (
@@ -158,7 +159,7 @@ impl Plugin for MainViewPlugin {
                 Update,
                 (SceneViewSystems::Place, SceneViewSystems::Fog, SceneViewSystems::Zones, SceneViewSystems::Light).chain().in_set(MainViewSystems::Camera),
             )
-            .add_plugins((camera::ViewCameraPlugin, child_scenes::ChildScenePlugin, fog::FogPlugin, zone_culling::ZoneCullingPlugin, MoverSightPlugin, ExtractComponentPlugin::<OverlayCamera>::default()));
+            .add_plugins((crate::hud::loading::LoadingPlugin, camera::ViewCameraPlugin, child_scenes::ChildScenePlugin, fog::FogPlugin, zone_culling::ZoneCullingPlugin, MoverSightPlugin, ExtractComponentPlugin::<OverlayCamera>::default()));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<RenderMovingRows>()

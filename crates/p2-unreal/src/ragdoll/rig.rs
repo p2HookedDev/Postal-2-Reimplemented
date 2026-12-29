@@ -2,7 +2,7 @@ use p2_assets::pose::Frame;
 use p2_assets::{KaConeType, KaJointKind, KaShape, KaTwistType, KarmaAsset};
 use p2_physics::{JointLimit, JointParams, PartParams, Shape};
 use p2_math::Vector;
-use crate::bones::PosedMesh;
+use crate::collision::box_corners;
 use crate::natives::orthogonal_rotation;
 use p2_math::matrix_to_quat;
 use super::{Built, CONE_SCALE, CUT_SCALE, MAX_CONE, MIN_TWIST, TrackedJoint};
@@ -18,11 +18,11 @@ pub(super) fn cut_of(own: Option<&[f32]>, parents: &[usize]) -> Vec<bool> {
     effective.into_iter().map(|s| s.abs() < CUT_SCALE).collect()
 }
 
-pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velocity: Vector, cut: &[bool]) -> Option<Built> {
+pub(super) fn build(asset: &KarmaAsset, names: &[String], frames: &[Frame], velocity: Vector, cut: &[bool]) -> Option<Built> {
     let to_unreal = if asset.scale > 0.0 { 1.0 / asset.scale } else { 1.0 };
     let unreal = |v: Vector| v.map(|c| c * to_unreal);
     let mut parts = Vec::new();
-    let mut part_of_bone = vec![None; mesh.names.len()];
+    let mut part_of_bone = vec![None; names.len()];
     let mut part_bones: Vec<(&str, usize)> = Vec::new();
     let any_cut = cut.contains(&true);
     let dynamic = |name: &str| {
@@ -30,9 +30,9 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
         Some((part, asset.models.iter().find(|m| m.id == part.model).filter(|m| m.dynamic)?))
     };
     let bodied = |name: &str| {
-        mesh.names.iter().position(|n| n.eq_ignore_ascii_case(name)).is_some_and(|bone| !cut.get(bone).copied().unwrap_or(false)) && dynamic(name).is_some()
+        names.iter().position(|n| n.eq_ignore_ascii_case(name)).is_some_and(|bone| !cut.get(bone).copied().unwrap_or(false)) && dynamic(name).is_some()
     };
-    for (bone, name) in mesh.names.iter().enumerate() {
+    for (bone, name) in names.iter().enumerate() {
         if cut.get(bone).copied().unwrap_or(false) {
             continue;
         }
@@ -44,6 +44,14 @@ pub(super) fn build(asset: &KarmaAsset, mesh: &PosedMesh, frames: &[Frame], velo
                 .filter_map(|p| {
                     let origin = unreal([p.tm[12], p.tm[13], p.tm[14]].into());
                     match p.shape {
+                        KaShape::Box { dimensions } => {
+                            // Retail halves DIMS before applying the primitive's bone-local transform.
+                            let half = dimensions.map(|d| d * 0.5 * to_unreal);
+                            let corners = box_corners(half.map(|h| -h).into(), half.into());
+                            let axes = [0, 4, 8].map(|i| [p.tm[i], p.tm[i + 1], p.tm[i + 2]]);
+                            let frame = Frame { axes, origin: origin.into() };
+                            Some(Shape::Hull(corners.map(|c| frame.transform_point(c.into())).to_vec()))
+                        }
                         KaShape::Sphyl { radius, height } => {
                             let half = [p.tm[8], p.tm[9], p.tm[10]].map(|c| c * height * to_unreal / 2.0);
                             let (a, b) = ([0, 1, 2].map(|i| origin[i] - half[i]), [0, 1, 2].map(|i| origin[i] + half[i]));

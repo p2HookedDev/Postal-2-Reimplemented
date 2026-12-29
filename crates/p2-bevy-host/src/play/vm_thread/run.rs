@@ -64,8 +64,20 @@ impl Simulation {
         let mut recent = std::mem::take(&mut self.recent_read);
         recent.clear();
         recent.extend(self.recent.iter().flatten().copied().filter(|actor| !followed.contains(actor)));
+        self.prepare_actor_batch();
+        let before = self.diagnostics.reads;
+        let scan = Instant::now();
         for &actor in followed.iter().chain(&recent) {
             self.pass_actor(actor, &mut frame);
+        }
+        let elapsed = started.elapsed();
+        if elapsed.as_millis() >= 4 && self.diagnostics.slow_read_at.is_none_or(|last| last.elapsed().as_secs() >= 1) {
+            self.diagnostics.slow_read_at = Some(started);
+            let [cached, refreshed, dynamic] = std::array::from_fn(|i| self.diagnostics.reads[i] - before[i]);
+            bevy::log::info!(
+                "slow VM actor reads: {:.2?} total, {:.2?} setup, {} followed, {} recent, {} writes, {cached} cached, {refreshed} refreshed, {dynamic} dynamic, {} changed",
+                elapsed, scan.duration_since(started), followed.len(), recent.len(), self.actors.quiet.written.len(), frame.actor_changes.len()
+            );
         }
         frame.part("vm read actors", started);
         let started = Instant::now();

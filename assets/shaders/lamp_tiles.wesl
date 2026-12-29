@@ -2,7 +2,7 @@ import package::p2_render::shadow_common::{
     LAST_LEVEL_FADE_FROM, LAST_LEVEL_FADE_TO, LEVEL_FADE_FROM, LEVEL_USABLE, SHADOW_BIAS, SHADOW_NORMAL_OFFSET, SKY_FLAT_MOST, SKY_KERNEL_TEXELS, SKY_SLOPED_LEAST, SKY_WALL_ALONG, SKY_WALL_REACHES,
     shadow_tilt, vogel_tap,
 };
-import package::p2_render::lamp_book::{Book, SKY_SQUARE, SunSquare, giant_of, giant_window, lamp_place, lamp_shadow, lamp_tile, light_scale, square_local, states_eye, sun_square, sun_tiles};
+import package::p2_render::lamp_book::{Book, SKY_SQUARE, SunSquare, giant_of, giant_window, has_movers, lamp_place, lamp_shadow, lamp_tile, light_scale, square_local, states_eye, sun_square, sun_tiles};
 @if(LAMP_PASS_BINDINGS)
 import package::p2_render::lamp_book::{pass_atlas, pass_atlas_sampler};
 @if(P2_PARTICLE_LAMPS)
@@ -183,7 +183,7 @@ fn square_atlas_shadow(book: Book, at: u32, position: vec3<f32>, normal: vec3<f3
     if ((tiles >> at) & 1u) == 0u {
         return 1.0;
     }
-    let shadow = square_tiles_shadow(book, sun_square(book, at), level_tiles(book, at), position, normal, crisp, light_scale(book));
+    let shadow = square_tiles_shadow(book, at, sun_square(book, at), level_tiles(book, at), position, normal, crisp, light_scale(book));
     return select(shadow, 1.0, shadow < 0.0);
 }
 
@@ -263,7 +263,10 @@ fn giant_shadow(book: Book, giant: u32, from_owner: vec3<f32>, ground: vec3<f32>
         let corner = vec2(f32(slot % 4u), 2.5 + f32(slot / 4u)) * tile;
         let coord = uv * tile - 0.5;
         let grad = face_grad(moved_seen, face_view(ground, face), 2.0 * window.at.z / tile, window.depths.y);
-        let here = min(face_lit(book, coord, tile, corner, depth, grad, softness), face_lit(book, coord, tile, corner + vec2(tile, 0.0), depth, grad, softness));
+        var here = face_lit(book, coord, tile, corner, depth, grad, softness);
+        if here > 0.0 && has_movers(book, at) {
+            here = min(here, face_lit(book, coord, tile, corner + vec2(tile, 0.0), depth, grad, softness));
+        }
         let shadow = mix(here, finer, finer_share);
         let own = smoothstep(GIANT_EDGE, GIANT_FADE, inside);
         if own >= 1.0 {
@@ -279,12 +282,15 @@ struct SquareTiles {
     movers: vec3<f32>,
 }
 
-fn square_tiles_shadow(book: Book, square: SunSquare, tiled: SquareTiles, position: vec3<f32>, normal: vec3<f32>, crisp: f32, softness: f32) -> f32 {
+fn square_tiles_shadow(book: Book, at: u32, square: SunSquare, tiled: SquareTiles, position: vec3<f32>, normal: vec3<f32>, crisp: f32, softness: f32) -> f32 {
     let read = square_uv(square, tiled.still.z, position, normal);
     if read.coord.x < 0.0 {
         return -1.0;
     }
     let still = square_side_lit(book, square, tiled.still, read.coord, read.depth, normal, crisp, softness);
+    if still == 0.0 || !has_movers(book, at) {
+        return still;
+    }
     let moved = square_uv(square, tiled.movers.z, position, normal);
     if moved.coord.x < 0.0 {
         return still;

@@ -4,6 +4,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum Stat {
     AtlasDraws,
     AtlasCpuMicros,
+    AtlasPlanMicros,
+    AtlasListMicros,
+    AtlasSubmitMicros,
+    SquarePropHits,
+    SquarePropMisses,
+    SunMoverKTexels,
+    GiantMoverKTexels,
     LampFacesForMovers,
     LampFacesForProps,
     LampFacesNew,
@@ -23,6 +30,7 @@ pub enum Stat {
     BounceKiloPixels,
     BounceMips,
     AoViews,
+    AoDispatches,
     AoKiloPixels,
     SunScreenViews,
     SunScreenKiloPixels,
@@ -46,9 +54,16 @@ impl Group {
 }
 
 impl Stat {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 32] = [
         Self::AtlasDraws,
         Self::AtlasCpuMicros,
+        Self::AtlasPlanMicros,
+        Self::AtlasListMicros,
+        Self::AtlasSubmitMicros,
+        Self::SquarePropHits,
+        Self::SquarePropMisses,
+        Self::SunMoverKTexels,
+        Self::GiantMoverKTexels,
         Self::LampFacesForMovers,
         Self::LampFacesForProps,
         Self::LampFacesNew,
@@ -68,6 +83,7 @@ impl Stat {
         Self::BounceKiloPixels,
         Self::BounceMips,
         Self::AoViews,
+        Self::AoDispatches,
         Self::AoKiloPixels,
         Self::SunScreenViews,
         Self::SunScreenKiloPixels,
@@ -77,6 +93,13 @@ impl Stat {
         match self {
             Self::AtlasDraws => "atlas draws",
             Self::AtlasCpuMicros => "atlas cpu us",
+            Self::AtlasPlanMicros => "atlas planning us",
+            Self::AtlasListMicros => "atlas draw lists us",
+            Self::AtlasSubmitMicros => "atlas upload and encode us",
+            Self::SquarePropHits => "prop lists reused",
+            Self::SquarePropMisses => "prop lists rebuilt",
+            Self::SunMoverKTexels => "sun mover k texels",
+            Self::GiantMoverKTexels => "giant mover k texels",
             Self::LampFacesForMovers => "faces for movers",
             Self::LampFacesForProps => "faces for props",
             Self::LampFacesNew => "faces of new lamps",
@@ -96,7 +119,8 @@ impl Stat {
             Self::BounceKiloPixels => "bounce k pixels gathered",
             Self::BounceMips => "bounce mips",
             Self::AoViews => "ao views",
-            Self::AoKiloPixels => "ao k pixels",
+            Self::AoDispatches => "ao dispatches",
+            Self::AoKiloPixels => "ao k pixels shaded",
             Self::SunScreenViews => "screen sun views",
             Self::SunScreenKiloPixels => "screen sun k pixels",
         }
@@ -104,7 +128,7 @@ impl Stat {
 
     pub fn group(self) -> Group {
         match self {
-            Self::BounceViews | Self::BounceKiloPixels | Self::BounceMips | Self::AoViews | Self::AoKiloPixels | Self::SunScreenViews | Self::SunScreenKiloPixels => Group::ScreenPasses,
+            Self::BounceViews | Self::BounceKiloPixels | Self::BounceMips | Self::AoViews | Self::AoDispatches | Self::AoKiloPixels | Self::SunScreenViews | Self::SunScreenKiloPixels => Group::ScreenPasses,
             _ => Group::LampShadows,
         }
     }

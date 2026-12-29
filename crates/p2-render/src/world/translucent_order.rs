@@ -266,6 +266,8 @@ struct ListScratch {
     terrain: Vec<(u32, ItemKey)>,
     nodes: Vec<(usize, ItemKey, SortedBspNode)>,
     after: Vec<ItemKey>,
+    grouped: FxHashMap<Entity, (Vec3, Vec<(u32, ItemKey)>)>,
+    spare_parts: Vec<Vec<(u32, ItemKey)>>,
     actors: Vec<(f32, Vec3, Vec<(u32, ItemKey)>)>,
     list: Vec<Entry>,
     keys: Vec<Listed>,
@@ -339,8 +341,7 @@ fn engine_list(
     true_center: impl Fn(Vec3) -> Vec3,
     scratch: &mut ListScratch,
 ) {
-    let ListScratch { terrain, nodes, after, actors: sorted_actors, list, keys, out } = scratch;
-    let mut actors: FxHashMap<Entity, (Vec3, Vec<(u32, ItemKey)>)> = FxHashMap::default();
+    let ListScratch { terrain, nodes, after, grouped: actors, spare_parts, actors: sorted_actors, list, keys, out } = scratch;
     for (key, sorting) in items {
         let section = known.nodes.get(&key.1.id()).filter(|section| ranks.is_some_and(|ranks| ranks.contains_key(&section.node)));
         match (section, known.draws.get(&key.1.id()), sorting) {
@@ -352,13 +353,13 @@ fn engine_list(
                     Some(&TranslucentDraw::Part { actor, order }) => (actor, order),
                     _ => (key.1.id(), 0),
                 };
-                actors.entry(actor).or_insert_with(|| (true_center(mesh_center), Vec::new())).1.push((order, key));
+                actors.entry(actor).or_insert_with(|| (true_center(mesh_center), spare_parts.pop().unwrap_or_default())).1.push((order, key));
             }
         }
     }
     terrain.sort_by_key(|(layer, _)| *layer);
     nodes.sort_by_key(|(rank, ..)| *rank);
-    sorted_actors.extend(actors.into_values().map(|(center, parts)| (center.distance(eye), center, parts)));
+    sorted_actors.extend(actors.drain().map(|(_, (center, parts))| (center.distance(eye), center, parts)));
     sorted_actors.sort_by(|a, b| b.0.total_cmp(&a.0));
     list.extend(nodes.iter().map(|&(_, _, node)| Entry::Node(node)));
     keys.extend(nodes.drain(..).map(|(_, key, _)| Listed::Node(key)));
@@ -377,7 +378,10 @@ fn engine_list(
         }
     }
     out.append(after);
-    sorted_actors.clear();
+    for (_, _, mut parts) in sorted_actors.drain(..) {
+        parts.clear();
+        spare_parts.push(parts);
+    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use p2_assets::Blending;
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Asset, AssetApp, AssetEventSystems, AssetId, Assets, Handle, RenderAssetUsages, uuid_handle};
 use bevy::ecs::change_detection::DetectChanges;
-use bevy::ecs::prelude::{Local, Res, ResMut, Resource};
+use bevy::ecs::prelude::{Commands, Local, Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::world::World;
 use bevy::image::Image;
@@ -60,10 +60,26 @@ impl Plugin for ParticlePlugin {
         if let Err(error) = app.world_mut().resource_mut::<Assets<ShaderBuffer>>().insert(PARTICLE_SPRITES.id(), sprites) {
             bevy::log::error!("particle sprite buffer: {error}");
         }
-        app.add_plugins(MaterialPlugin::<ParticleMaterial>::default());
+        app.add_plugins(MaterialPlugin::<ParticleMaterial>::default())
+            .add_systems(PostUpdate, prepare_sprite_layout.before(AssetEventSystems));
         follow_lamp_reads::<ParticleMaterial>(app);
         app.sub_app_mut(RenderApp).add_systems(Render, warm_particles.in_set(RenderSystems::Queue));
         app.init_resource::<Settings>().add_systems(PostUpdate, (follow_modern_levels, follow_projector_textures).before(AssetEventSystems));
+    }
+}
+
+// Even a map with no live emitter needs an instanced sprite layout for the first shot.
+fn prepare_sprite_layout(
+    hold: Option<Res<crate::gpu::compiling::LoadHold>>,
+    mut commands: Commands,
+    mut proxy: Local<crate::gpu::compiling::LoadProxies>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ParticleMaterial>>,
+) {
+    if proxy.needed(&mut commands, hold.is_some_and(|hold| hold.0)) {
+        let grid = crate::effects::particle_draw::sprites::sprite_grid(1);
+        let material = ParticleMaterial::sprite(Handle::default(), SpriteBlend::Alpha);
+        proxy.add(&mut commands, &mut meshes, grid, materials.add(material));
     }
 }
 
@@ -372,19 +388,27 @@ pub fn want_particles<'a>(looks: impl IntoIterator<Item = &'a EmitterProperties>
     WANTED.lock().unwrap_or_else(PoisonError::into_inner).extend(keys);
 }
 
+// Keeping transmission here would specialize a third layout that neither view uses.
+fn plain_sprite_view(key: MeshPipelineKey) -> MeshPipelineKey {
+    key - (MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::MOTION_VECTOR_PREPASS
+        | MeshPipelineKey::DEFERRED_PREPASS | MeshPipelineKey::DISTANCE_FOG | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE)
+}
+
 fn warm_particles(
     world: &mut World,
     mut seen: Local<FxHashSet<SpecializedParticle>>,
+    mut was_holding: Local<bool>,
     mut bases: Local<Vec<(MeshPipelineKey, MeshVertexBufferLayoutRef)>>,
     mut wanted: Local<Vec<ParticleKey>>,
     mut waiting: Local<Vec<SpecializedParticle>>,
 ) {
     let fresh = std::mem::take(&mut *SPECIALIZED.lock().unwrap_or_else(PoisonError::into_inner));
-    let old_bases = bases.len();
     let holding = !world.get_resource::<CompilingPipelines>().is_some_and(CompilingPipelines::shown);
-    let plain = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::MOTION_VECTOR_PREPASS | MeshPipelineKey::DEFERRED_PREPASS | MeshPipelineKey::DISTANCE_FOG;
+    let entering = holding && !*was_holding;
+    *was_holding = holding;
+    let old_bases = if entering { 0 } else { bases.len() };
     for (mesh_key, layout, key) in &fresh {
-        let views = [*mesh_key, *mesh_key - plain];
+        let views = [*mesh_key, plain_sprite_view(*mesh_key)];
         for view_key in views.into_iter().take(if holding { 2 } else { 1 }) {
             if key.shape == ParticleShape::Sprites && !bases.iter().any(|(base_key, base_layout)| *base_key == view_key && base_layout == layout) {
                 bases.push((view_key, layout.clone()));
@@ -392,6 +416,11 @@ fn warm_particles(
         }
     }
     let old_wanted = wanted.len();
+    if entering && wanted.is_empty() {
+        for style in [DrawStyle::AlphaBlend, DrawStyle::Brighten, DrawStyle::Translucent] {
+            wanted.push(ParticleKey { style, depth: ParticleDepth::TESTED, sky: false, shape: ParticleShape::Sprites, light: sprite_light(style, "", DirectionUsage::None) });
+        }
+    }
     for key in std::mem::take(&mut *WANTED.lock().unwrap_or_else(PoisonError::into_inner)) {
         if !wanted.contains(&key) {
             wanted.push(key);
@@ -401,7 +430,7 @@ fn warm_particles(
     let new_wanted = bases[..old_bases].iter().flat_map(|base| wanted[old_wanted..].iter().map(move |&key| (base, key)));
     let looks: Vec<SpecializedParticle> = new_bases.chain(new_wanted).filter(|_| holding).map(|((mesh_key, layout), key)| (*mesh_key, layout.clone(), key)).collect();
     let siblings = fresh.into_iter().filter(|(_, _, key)| !light_siblings(*key).is_empty());
-    waiting.extend(siblings.chain(looks).filter(|(mesh_key, layout, key)| seen.insert((*mesh_key, layout.clone(), ParticleKey { light: SpriteLight::SelfLit, ..*key }))));
+    waiting.extend(siblings.chain(looks).filter(|entry| seen.insert(entry.clone())));
     if waiting.is_empty() {
         return;
     }
@@ -515,6 +544,15 @@ mod tests {
     use p2_particles::EmitterProperties;
 
     const SHADER_SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/particle.wesl"));
+
+    #[test]
+    fn plain_sprite_views_keep_blending_but_drop_scene_textures() {
+        use super::MeshPipelineKey as Key;
+        let plain = Key::BLEND_ALPHA;
+        let scene = plain | Key::VIEW_TRANSMISSION_TEXTURE | Key::NORMAL_PREPASS | Key::DEPTH_PREPASS | Key::DISTANCE_FOG;
+        assert_eq!(super::plain_sprite_view(scene), plain);
+        assert_eq!(super::plain_sprite_view(plain), plain);
+    }
 
     #[test]
     fn an_emitter_draws_with_its_own_depth_test_and_depth_write() {

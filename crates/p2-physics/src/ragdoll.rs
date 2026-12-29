@@ -184,6 +184,7 @@ impl World {
             part.shapes.iter().flat_map(move |shape| match shape {
                 Shape::Capsule(a, b, _) => vec![*a, *b],
                 Shape::Sphere(centre, _) => vec![*centre],
+                Shape::Hull(points) => points.iter().copied().map(Into::into).collect(),
                 _ => Vec::new(),
             })
             .map(move |end| to_rapier(part.location) + turn * to_rapier(end))

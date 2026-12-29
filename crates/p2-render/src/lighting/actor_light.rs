@@ -702,7 +702,11 @@ pub(crate) fn light_actors(
         if let Some((_, sphere)) = base {
             attach_to_hud_base(&mut lit, &mut cache, mesh, sphere, &mut assets.meshes);
         }
-        let vertices = matches!(lit.shading, Shading::Vertices { .. });
+        let vertex_key = match &lit.shading {
+            Shading::Vertices { mesh, .. } => Some((lit.actor, Arc::as_ptr(mesh).addr())),
+            Shading::Tint => None,
+        };
+        let vertices = vertex_key.is_some();
         let glowing = frame.glow == 255;
         let last = cache.lit.or(lit.baked.filter(|_| !(vertices && glowing)));
         if modern && !overlay && !cache.view_model && !glowing && last.is_some_and(|at| at.glow == frame.glow) && (vertices || fade.look.is_some()) {
@@ -724,16 +728,17 @@ pub(crate) fn light_actors(
             && cache.view_model == view_model
             && cache.mark == mark
             && last.is_some_and(|at| !moved((at.location, at.rotation), (frame.location, frame.rotation), vertices) && at.glow == frame.glow);
-        let still = unmoved && !colors.contains_key(&lit.actor);
+        let shared = vertex_key.is_some_and(|key| colors.contains_key(&key));
+        let still = unmoved && !shared;
         if still && !fade.settling {
             continue;
         }
-        if vertices {
-            if last.is_some() && !colors.contains_key(&lit.actor) && now - cache.vertices_lit_at < VERTEX_RELIGHT_PERIOD {
+        if let Some(key) = vertex_key {
+            if last.is_some() && !shared && now - cache.vertices_lit_at < VERTEX_RELIGHT_PERIOD {
                 continue;
             }
             cache.vertices_lit_at = now;
-            if !relight_vertices(&lit, frame, &mesh.0, &world, colors, &mut assets.meshes) {
+            if !relight_vertices(key, &lit, frame, &mesh.0, &world, colors, &mut assets.meshes) {
                 continue;
             }
         } else {
@@ -755,9 +760,11 @@ pub(crate) fn light_actors(
     }
 }
 
+type VertexKey = (ObjectId, usize);
+
 #[derive(Default)]
 pub(crate) struct LightActorBuffers {
-    colors: FxHashMap<ObjectId, VertexColors>,
+    colors: FxHashMap<VertexKey, VertexColors>,
     hud_bases: FxHashMap<ObjectId, (Option<ActorPlace>, (f32, usize, Option<[Vec3; 2]>))>,
     view_models: Vec<((Vector, u8), SkinnedLighting)>,
 }
@@ -781,9 +788,9 @@ struct VertexColors {
     zone_tint: Option<Vec<[f32; 4]>>,
 }
 
-fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, world: &RelightWorld, colors: &mut FxHashMap<ObjectId, VertexColors>, meshes: &mut Assets<Mesh>) -> bool {
+fn relight_vertices(key: VertexKey, lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, world: &RelightWorld, colors: &mut FxHashMap<VertexKey, VertexColors>, meshes: &mut Assets<Mesh>) -> bool {
     let Shading::Vertices { mesh: source, sphere, scale, pre_pivot } = &lit.shading else { return true };
-    if !colors.contains_key(&lit.actor) {
+    if !colors.contains_key(&key) {
         if colors.len() >= VERTEX_UPDATES_PER_FRAME {
             return false;
         }
@@ -795,9 +802,9 @@ fn relight_vertices(lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, wo
             let lighting = MeshLighting { placement, zone, glow: frame.glow, special_lit: false, baked: false };
             VertexColors { color: lighting_colors(&world.environment.mesh_colors(world.model, source, *sphere, None, &lighting, world.level_time)), zone_tint: None }
         };
-        colors.insert(lit.actor, vertices);
+        colors.insert(key, vertices);
     }
-    if let (Some(colors), Some(mut mesh)) = (colors.get(&lit.actor), meshes.get_mut(target)) {
+    if let (Some(colors), Some(mut mesh)) = (colors.get(&key), meshes.get_mut(target)) {
         p2_host::frame_times::mesh_written(p2_host::frame_times::MeshWrite::ActorLight);
         set_vertex_colors(&mut mesh, &lit.layers.vertex_colors(&colors.color, source));
         match &colors.zone_tint {

@@ -64,6 +64,7 @@ impl Plugin for SlotPassPlugin {
             .init_resource::<DepthOnlyPipelines>()
             .add_render_command::<OverlayItem, DrawOverlay>()
             .add_systems(ExtractSchedule, extract_carried_views)
+            .add_systems(Render, warm_carried_depth.in_set(RenderSystems::Queue))
             .add_systems(
                 Render,
                 (queue_overlay.in_set(RenderSystems::QueueMeshes), (take_hud_from_main_passes, sort_phase_system::<OverlayItem>).in_set(RenderSystems::PhaseSort)),
@@ -226,6 +227,52 @@ fn extract_carried_views(
         phases.prepare_for_new_frame(hud);
     }
     commands.entity(render).try_insert(CarriedViews(views));
+}
+
+fn warm_carried_depth(world: &mut World, mut pending: bevy::ecs::system::Local<Option<CachedRenderPipelineId>>, mut done: bevy::ecs::system::Local<bool>) {
+    use bevy::material::key::{ErasedMaterialPipelineKey, ErasedMeshPipelineKey};
+    use bevy::pbr::{MeshPipelineKey, StandardMaterial, ViewKeyCache, base_specialize};
+    use crate::gpu::compiling::CompilingPipelines;
+
+    if !world.get_resource::<CompilingPipelines>().is_some_and(|status| !status.shown()) {
+        *done = false;
+        *pending = None;
+        return;
+    }
+    if *done {
+        return;
+    }
+    if let Some(id) = *pending {
+        let cache = world.resource::<PipelineCache>();
+        if world.resource::<DepthOnlyPipelines>().0.contains_key(&id) {
+            *done = true;
+        } else if cache.get_render_pipeline(id).is_some() {
+            let depth = cache.queue_render_pipeline(depth_only_copy(cache.get_render_pipeline_descriptor(id)));
+            world.resource_mut::<DepthOnlyPipelines>().0.insert(id, depth);
+            *done = true;
+        }
+        return;
+    }
+    let Ok(hud) = world.query_filtered::<&ExtractedView, With<CarriedViews>>().single(world) else { return };
+    let Some(&view) = world.resource::<ViewKeyCache>().get(&hud.retained_view_entity) else { return };
+    let instances = world.resource::<RenderMeshInstances>();
+    let meshes = world.resource::<RenderAssets<RenderMesh>>();
+    let materials = world.resource::<ErasedRenderAssets<PreparedMaterial>>();
+    let standard = std::any::TypeId::of::<StandardMaterial>();
+    let Some((layout, bits, properties)) = world.resource::<RenderMaterialInstances>().instances.iter().find_map(|(&entity, instance)| {
+        if instance.asset_id.type_id() != standard {
+            return None;
+        }
+        let mesh = meshes.get(instances.render_mesh_queue_data(entity)?.mesh_asset_id())?;
+        if !mesh.layout.0.contains(bevy::mesh::Mesh::ATTRIBUTE_JOINT_INDEX) {
+            return None;
+        }
+        let properties = &materials.get(instance.asset_id)?.properties;
+        (properties.alpha_mode == AlphaMode::Opaque).then(|| (mesh.layout.clone(), mesh.key_bits.bits(), properties.clone()))
+    }) else { return };
+    let mesh_key = view | MeshPipelineKey::from_bits_retain(bits) | properties.mesh_pipeline_key_bits.downcast::<MeshPipelineKey>();
+    let key = ErasedMaterialPipelineKey { type_id: standard, mesh_key: ErasedMeshPipelineKey::new(mesh_key), material_key: properties.material_key.clone() };
+    *pending = base_specialize(world, key, &layout, &properties).ok();
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]

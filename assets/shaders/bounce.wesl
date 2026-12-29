@@ -172,13 +172,23 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
         let ortho = way - eye * dot(way, eye);
         let tilt = sign(dot(ortho, projected)) * acos(saturate(dot(projected, eye) / max(length(projected), 1e-4)));
         var occluded = 0u;
+        var previous = vec2<i32>(0);
         for (var k = 0u; k < STEPS; k++) {
+            if occluded == 0xffffffffu {
+                break;
+            }
             let t = (f32(k) + jitter) / f32(STEPS);
             let pixels = max(reach * t * t, 1.5);
+            // A repeated offset visits the same texels, whose sector bits are already set.
+            let offset = vec2<i32>(round(along * pixels * 0.5));
+            if all(offset == previous) {
+                continue;
+            }
+            previous = offset;
             let spread = clamp(2.0 * reach * t / f32(STEPS) * STEP_SPREAD, MIN_SPREAD, MAX_SPREAD);
             for (var j = 0u; j < 2u; j++) {
                 let side = select(-1.0, 1.0, j == 1u);
-                let half_at = vec2<i32>(pixel) + vec2<i32>(round(along * side * pixels * 0.5));
+                let half_at = vec2<i32>(pixel) + select(-offset, offset, j == 1u);
                 if any(half_at < vec2(0)) || any(half_at >= half_size) {
                     continue;
                 }
@@ -189,11 +199,11 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
                 }
                 let at = min(half_at * 2 + corner(), size - 1);
                 let delta = view_position(at, at_z) - here;
-                let gap = length(delta);
-                if gap > RADIUS || gap < 1e-3 {
+                let gap_squared = dot(delta, delta);
+                if gap_squared > RADIUS * RADIUS || gap_squared < 1e-6 {
                     continue;
                 }
-                let toward = delta / gap;
+                let toward = delta / sqrt(gap_squared);
                 let front = side * acos(clamp(dot(toward, eye), -1.0, 1.0));
                 let back = side * acos(clamp(dot(normalize(delta - eye * THICKNESS), eye), -1.0, 1.0));
                 let a = (front - tilt + HALF_PI) / PI;
@@ -205,6 +215,9 @@ fn gather(in: FullscreenOutput) -> @location(0) vec4<f32> {
                     continue;
                 }
                 let facing = saturate(dot(view_normal(unpack_normal(other.y)), -toward)) * saturate(dot(normal, toward));
+                if facing == 0.0 {
+                    continue;
+                }
                 light += light_around(at, spread) * (f32(countOneBits(fresh)) / SECTORS * facing);
             }
         }
