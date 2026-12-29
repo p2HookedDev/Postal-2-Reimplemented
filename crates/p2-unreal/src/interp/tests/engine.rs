@@ -348,3 +348,38 @@ fn trace_iterator_overwrites_aliases_only_for_matching_hits_and_clears_the_actor
         assert_eq!(vm.store.get(this, HIT), Some(last));
     }
 }
+
+#[test]
+fn viewport_cast_and_isa_distinguish_instances_across_warm_calls() {
+    const VIEW: &str = "Viewport";
+    const MOD: &str = "ModViewport";
+    const CAST: &str = "AsViewport";
+    let mut p = PackageBuilder::new(PACKAGE);
+    let player = p.class(PLAYER, None);
+    let view = p.class(VIEW, Some(player));
+    p.class(MOD, Some(view));
+    let caller = p.class(CLASS, None);
+    let cast = p.function(caller, CAST, 0);
+    let input = p.property(cast, "Candidate", PropertyType::Object, CPF_PARM);
+    p.script(cast, Script::new().token(Token::Return).token(Token::DynamicCast).object(view)
+        .token(Token::LocalVariable).object(input));
+    let (mut vm, class, this) = fixture(p, "viewport-identity");
+    let [first, second, child] = [PLAYER, PLAYER, MOD].map(|name| {
+        let class = vm.find_class(PACKAGE, name).unwrap();
+        vm.new_object(class, None)
+    });
+    let function = vm.find_function(class, CAST).unwrap().unwrap();
+    let name = vm.intern(VIEW);
+    for mode in [Off, On] {
+        vm.profile_functions(mode);
+        for host in [Some(first), Some(second), None] {
+            vm.host.client.viewport = host;
+            for candidate in [first, second, second, child, first] {
+                let matches = Some(candidate) == host || candidate == child;
+                let result = vm.call(&function, Some(this), class, [Object(Some(candidate))]).unwrap();
+                assert_eq!(result, Some(Object(matches.then_some(candidate))));
+                assert_eq!(vm.call_native("IsA", Some(candidate), &mut [Name(name)]).unwrap(), Some(Bool(matches)));
+            }
+        }
+    }
+}

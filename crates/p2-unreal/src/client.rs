@@ -33,6 +33,7 @@ pub(crate) struct Client {
 }
 
 const CINEMATICS_RATIO: f32 = 1.66;
+pub(crate) const VIEWPORT: &str = "Viewport";
 const GAME_ENGINE: &str = "GameEngine";
 const CANVAS: &str = "Canvas";
 const ENGINE: &str = "Engine";
@@ -82,6 +83,10 @@ impl<L: LoaderRef> Vm<L> {
             return Ok(false);
         }
         Ok(self.add_interaction(master, &format!("{package}.{class}"), Some(viewport))?.is_some())
+    }
+
+    pub(crate) fn is_viewport(&self, player: ObjectId) -> bool {
+        self.viewport() == Some(player) || self.store.is_a(player, crate::Kind::Viewport)
     }
 
     pub fn viewport(&self) -> Option<ObjectId> {

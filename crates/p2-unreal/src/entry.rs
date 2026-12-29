@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::{Error, LoaderRef, ObjectId, Vm, actors, hash, world};
+use crate::{Error, LoaderRef, ObjectId, TravelUrl, Vm, actors, hash, world};
 
 pub const ENTRY_MAP: &str = "Entry";
 
@@ -11,7 +11,8 @@ pub(crate) struct EntryLevel {
     dynamic_ids: actors::DynamicActors,
     world: world::World,
     hash: hash::CollisionHash,
-    map_name: String,
+    url: TravelUrl,
+    address: Option<crate::travel::LevelAddress>,
 }
 
 pub fn is_entry_map(map: &str) -> bool {
@@ -26,11 +27,33 @@ impl<L: LoaderRef> Vm<L> {
         std::mem::swap(&mut self.store.dynamic_ids, &mut entry.dynamic_ids);
         std::mem::swap(&mut self.world, &mut entry.world);
         std::mem::swap(&mut self.hash, &mut entry.hash);
-        std::mem::swap(&mut self.map_name, &mut entry.map_name);
+        std::mem::swap(&mut self.level_url, &mut entry.url);
+        std::mem::swap(&mut self.level_address, &mut entry.address);
     }
 
     pub fn entry_level(&self) -> Option<ObjectId> {
-        self.entry.level
+        if is_entry_map(&self.level_url.map) { self.level } else { self.entry.level }
+    }
+
+    fn receiver_url(&self, actor: Option<ObjectId>) -> (&TravelUrl, Option<&crate::travel::LevelAddress>) {
+        if actor.is_some_and(|id| Some(id) == self.entry.level || self.is_entry_actor(id)) {
+            (&self.entry.url, self.entry.address.as_ref())
+        } else {
+            (&self.level_url, self.level_address.as_ref())
+        }
+    }
+
+    pub(crate) fn receiver_map(&self, actor: Option<ObjectId>) -> &str {
+        &self.receiver_url(actor).0.map
+    }
+
+    pub(crate) fn address_url(&self, receiver: Option<ObjectId>) -> std::sync::Arc<str> {
+        self.receiver_url(receiver).1.map_or_else(|| self.parse_level_address("").host_port, |address| address.host_port.clone())
+    }
+
+    pub(crate) fn local_url(&self, receiver: Option<ObjectId>) -> String {
+        let (url, address) = self.receiver_url(receiver);
+        url.text_with_prefix(address.map_or("", |address| &address.prefix))
     }
 
     pub(crate) fn is_entry_actor(&self, actor: ObjectId) -> bool {
@@ -53,11 +76,12 @@ impl<L: LoaderRef> Vm<L> {
         self.load_package(ENTRY_MAP);
         let Some(map) = self.loader.loaded_id(ENTRY_MAP) else { return Ok(Vec::new()) };
         let game_class = self.find_class("Engine", "GameInfo")?;
-        let url = (std::mem::take(&mut self.url_options), std::mem::take(&mut self.url_portal), std::mem::take(&mut self.last_url_options));
         self.swap_entry();
-        let started = self.begin_play(map, game_class, "");
+        let started = self.begin_play(map, game_class, "").map(|mut errors| {
+            errors.extend(self.finish_load());
+            errors
+        });
         self.swap_entry();
-        (self.url_options, self.url_portal, self.last_url_options) = url;
         if started.is_err() {
             self.release_entry();
         }
@@ -88,6 +112,64 @@ mod tests {
         assert!(is_entry_map("entry.fuk"));
         assert!(!is_entry_map("Startup"));
         assert!(!is_entry_map("EntryHall"));
+    }
+
+    const ADDRESS: &str = "GetAddressURL";
+    const LOCAL: &str = "GetLocalURL";
+
+    #[test]
+    fn address_url_uses_configured_host_and_port() {
+        let loader = p2_package::Loader::default();
+        let mut vm = Vm::new(&loader);
+        vm.add_config(crate::config::SYSTEM, p2_package::Ini::parse("[URL]\nHost=local.test\nPort=9123\n"));
+        assert_eq!(vm.call_native(ADDRESS, None, &mut []).unwrap(), Some(crate::Value::Str("local.test:9123".into())));
+    }
+
+    #[test]
+    fn level_queries_keep_their_receiver_and_entry_identity_during_the_tick_swap() {
+        use crate::Value::{Object, Str};
+        const GET_ENTRY: &str = "GetEntryLevel";
+        const INFO: &str = "LevelInfo";
+        const DEFAULT: &str = ":7777";
+        let loader = p2_package::Loader::default();
+        let mut vm = Vm::new(&loader);
+        vm.add_config(crate::config::SYSTEM, p2_package::Ini::parse("[URL]\nProtocol=game\nPort=7777\nMapExt=fuk\n"));
+        let entry = vm.stub("Entry.Level", INFO);
+        let main = vm.stub("Play.Level", INFO);
+        let pc = vm.stub("Play.Controller", "PlayerController");
+        let entry_stats = vm.stub("Entry.Stats", "GameStats");
+        let main_stats = vm.stub("Play.Stats", "GameStats");
+        vm.store.actor_ids.insert(entry_stats);
+        vm.level = Some(entry);
+        vm.level_url = TravelUrl::parse("Entry?Menu=1");
+        vm.level_address = Some(vm.parse_level_address(ENTRY_MAP));
+        assert_eq!(vm.call_native(GET_ENTRY, Some(pc), &mut []).unwrap(), Some(Object(Some(entry))));
+        vm.swap_entry();
+        vm.level = Some(main);
+        vm.store.actor_ids.insert(main_stats);
+        vm.level_url = TravelUrl::parse("Arena?Team=2#Spawn");
+        vm.last_url = TravelUrl::parse("Previous?Name=Main#Door");
+        for (input, address, expected) in [
+            ("Arena.fuk", DEFAULT, "Arena?Team=2#Spawn"),
+            ("game://demo.test:7777/Arena", "demo.test:7777", "demo.test/Arena?Team=2#Spawn"),
+            ("other://demo.test:8800/Arena", "demo.test:8800", "other://demo.test:8800/Arena?Team=2#Spawn"),
+        ] {
+            vm.level_address = Some(vm.parse_level_address(input));
+            for _ in 0..2 {
+                assert_eq!(vm.call_native(GET_ENTRY, Some(pc), &mut []).unwrap(), Some(Object(Some(entry))));
+                for (id, host, text) in [(entry, DEFAULT, "Entry?Menu=1"), (main, address, expected)] {
+                    assert_eq!(vm.call_native(ADDRESS, Some(id), &mut []).unwrap(), Some(Str(host.into())));
+                    assert_eq!(vm.call_native(LOCAL, Some(id), &mut []).unwrap(), Some(Str(text.into())));
+                }
+                for (stats, map) in [(entry_stats, ENTRY_MAP), (main_stats, "Arena")] {
+                    assert_eq!(vm.call_native("GetURLMap", Some(stats), &mut []).unwrap(), Some(Str("Previous".into())));
+                    assert_eq!(vm.call_native("GetMapFileName", Some(stats), &mut []).unwrap(), Some(Str(map.into())));
+                }
+                vm.swap_entry();
+            }
+        }
+        vm.release_entry();
+        assert_eq!(vm.call_native(GET_ENTRY, Some(pc), &mut []).unwrap(), Some(Object(None)));
     }
 
     #[test]

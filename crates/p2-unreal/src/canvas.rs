@@ -81,10 +81,17 @@ impl<L: LoaderRef> Vm<L> {
         self.media.canvas.items.clear();
         self.media.canvas.clear_next = false;
         self.process_interactions("Process_PreRender", Value::Object(Some(canvas)), InteractionOrder::LocalFirst)?;
-        if let Some(hud) = self.store.read_or(controller, classes::PlayerController::myHUD, None) {
+        let current = |vm: &Self| match vm.viewport() {
+            Some(viewport) => vm.store.read_or(viewport, classes::Player::Actor, None),
+            None => Some(controller),
+        };
+        if let Some(player) = current(self)
+            && let Some(hud) = self.store.read_or(player, classes::PlayerController::myHUD, None)
+        {
             self.event(hud, crate::states::Event::WorldSpaceOverlays, Vec::new())?;
         }
-        if self.shows(controller, crate::show::SHOW_ACTORS)
+        if let Some(controller) = current(self)
+            && self.shows(controller, crate::show::SHOW_ACTORS)
             && let Some(hud) = self.store.read_or(controller, classes::PlayerController::myHUD, None)
         {
             let inset = self.media.canvas.hud_inset.clamp(0.0, width / 2.0).floor();
@@ -163,7 +170,7 @@ impl<L: LoaderRef> Vm<L> {
         self.media.canvas.fonts.insert(font, found);
     }
 
-    pub(crate) fn canvas_native(&mut self, native: group::Canvas, this: Option<ObjectId>, args: &mut [Value]) -> Result<Option<Value>, Error> {
+    pub(crate) fn canvas_native(&mut self, native: group::Canvas, this: Option<ObjectId>, args: &mut [Value], projection_player: Option<ObjectId>) -> Result<Option<Value>, Error> {
         if matches!(native, group::Canvas::StrLen | group::Canvas::TextSize | group::Canvas::DrawTextClipped | group::Canvas::DrawText)
             && let Some(canvas) = this
         {
@@ -191,7 +198,7 @@ impl<L: LoaderRef> Vm<L> {
         if matches!(native, group::Canvas::WorldToScreen)
             && let Some(this) = this
         {
-            let Some((eye, rotation, fov)) = self.projection_view(this, args)? else { return Ok(None) };
+            let Some((eye, rotation, fov)) = self.projection_view(this, args, projection_player)? else { return Ok(None) };
             return Ok(Some(Value::Vector(project_point(vec3(args.first()), eye, rotation, fov, self.media.canvas.size))));
         }
         if matches!(native, group::Canvas::DrawPortal) {
@@ -221,7 +228,7 @@ impl<L: LoaderRef> Vm<L> {
     fn draw_world_line(&mut self, hud: ObjectId, args: &[Value]) {
         let Some(owner) = self.store.read_or(hud, classes::HUD::PlayerOwner, None) else { return };
         let Some(player) = self.store.read_or(owner, classes::PlayerController::Player, None) else { return };
-        if self.viewport() != Some(player) && !self.store.is_a(player, Kind::Viewport) {
+        if !self.is_viewport(player) {
             return;
         }
         let color = match args.get(2) {
@@ -260,18 +267,22 @@ impl<L: LoaderRef> Vm<L> {
         self.store.read_or(viewport, classes::Player::Actor, None)
     }
 
-    pub(crate) fn projection_view(&mut self, this: ObjectId, args: &[Value]) -> Result<Option<(Vector, Rotator, f32)>, Error> {
-        let player = if self.store.is_a(this, Kind::Interaction) {
+    pub(crate) fn projection_player(&self, this: ObjectId) -> Option<ObjectId> {
+        if self.store.is_a(this, Kind::Interaction) {
             self.store.read_or(this, classes::Interaction::ViewportOwner, None).or_else(|| self.viewport())
                 .and_then(|viewport| self.store.read_or(viewport, classes::Player::Actor, None))
         } else {
-            let player = self.canvas_player(this);
-            if player.is_none() {
+            self.canvas_player(this)
+        }
+    }
+
+    pub(crate) fn projection_view(&mut self, this: ObjectId, args: &[Value], captured: Option<ObjectId>) -> Result<Option<(Vector, Rotator, f32)>, Error> {
+        let Some(player) = captured.or_else(|| self.projection_player(this)) else {
+            if !self.store.is_a(this, Kind::Interaction) {
                 self.diagnostics.log.push("Canvas projection has no viewport controller".to_owned());
             }
-            player
+            return Ok(None);
         };
-        let Some(player) = player else { return Ok(None) };
         let location = if given(args, 1) { vec3(args.get(1)) } else { self.store.vector(player, classes::Actor::Location) };
         let rotation = if given(args, 2) { rot3(args.get(2)) } else { self.store.rotator_of(player, classes::Actor::Rotation) };
         let start = (None, location, rotation);

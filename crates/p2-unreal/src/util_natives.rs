@@ -17,8 +17,7 @@ const INTERNATIONAL: &str = "int";
 const ENGINE_SECTION: &str = "Engine.Engine";
 const LANGUAGE_KEY: &str = "Language";
 const MAP_FILE_SUFFIX: &str = ".fuk";
-const DEFAULT_PLAYER_SECTION: &str = "DefaultPlayer";
-const DEFAULT_PORT: &str = "7777";
+pub(crate) const DEFAULT_PLAYER_SECTION: &str = "DefaultPlayer";
 const LINE_END: &[u8] = b"\r\n";
 const PUBLIC_SECTION: &str = "Public";
 const OBJECT_KEY: &str = "Object";
@@ -68,7 +67,7 @@ fn registry_entry(value: &str) -> RegistryEntry {
     RegistryEntry { name: field("Name="), class: field("Class="), meta_class: field("MetaClass="), description: field("Description=") }
 }
 
-pub(crate) fn subtitle_index(tags: Option<&Value>, tag: &str) -> Option<i32> {
+fn subtitle_index(tags: Option<&Value>, tag: &str) -> Option<i32> {
     let Some(Value::Array(tags)) = tags else { return None };
     if tag.is_empty() {
         return None;
@@ -381,14 +380,15 @@ impl<L: LoaderRef> Vm<L> {
                 self.script_error(this, str_arg(args, 0))?;
                 return Ok(None);
             }
-            group::Util::GetURLMap | group::Util::GetMapFileName => Value::Str(self.map_name.clone().into()),
+            group::Util::GetURLMap => Value::Str(self.last_url.map.as_str().into()),
+            group::Util::GetMapFileName => Value::Str(self.receiver_map(this).into()),
             group::Util::GetMapName => Value::Str(self.get_map_name(str_arg(args, 0), str_arg(args, 1), int_arg(args, 2)).into()),
             group::Util::DoesMapExist => Value::Bool(self.map_exists(str_arg(args, 0))),
-            group::Util::GetAddressURL => Value::Str(format!(":{}", self.config_value(ConfigFile::System, "URL", "Port").unwrap_or_else(|| DEFAULT_PORT.to_owned())).into()),
+            group::Util::GetAddressURL => Value::Str(self.address_url(this)),
             group::Util::GetNetworkNumber | group::Util::GetPlayerNetworkAddress => Value::Str(String::new().into()),
             group::Util::GetDefaultURL => Value::Str(self.config_value(ConfigFile::User, DEFAULT_PLAYER_SECTION, str_arg(args, 0)).unwrap_or_default().into()),
             group::Util::UpdateURL => {
-                crate::travel::add_option(&mut self.last_url_options, &format!("{}={}", str_arg(args, 0), str_arg(args, 1)));
+                crate::travel::add_option(&mut self.last_url.options, &format!("{}={}", str_arg(args, 0), str_arg(args, 1)));
                 if bool_arg(args, 2) {
                     self.save_setting(crate::config::USER, DEFAULT_PLAYER_SECTION, str_arg(args, 0), str_arg(args, 1));
                 }
@@ -578,20 +578,55 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
+    pub(crate) fn show_subtitle(&mut self, manager: ObjectId, tag: &str) -> Result<(), Error> {
+        let mut invalid = self.subtitle_array(manager, classes::SubtitleManager::InvalidSounds);
+        let before = invalid.len();
+        let valid = valid_sound(&mut invalid, None, self.subtitle_time());
+        if invalid.len() != before {
+            self.store.set(manager, classes::SubtitleManager::InvalidSounds, Value::Array(invalid));
+        }
+        if valid
+            && let Some(index) = subtitle_index(self.store.get(manager, classes::SubtitleManager::SubTag).as_ref(), tag)
+        {
+            self.call_subtitle([Value::Object(None), Value::Int(index), Value::Int(-1), Value::Object(None)])?;
+        }
+        Ok(())
+    }
+
+    fn call_subtitle(&mut self, args: [Value; 4]) -> Result<(), Error> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut start = Unbounded;
+        while let Some(controller) = self.store.actor_ids.range((start, Unbounded)).copied().find(|&actor| {
+            self.store.is_a(actor, crate::Kind::PlayerController)
+                && self.store.read_or(actor, classes::PlayerController::Player, None)
+                    .is_some_and(|player| self.is_viewport(player))
+        }) {
+            start = Excluded(controller);
+            self.event(controller, crate::states::Event::CallSubtitle, args.clone())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn subtitle_tick(&mut self) -> Result<(), Error> {
         const TIME: usize = 2;
-        let (Some(manager), Some(player)) = (self.subtitle_manager(), self.player()) else { return Ok(()) };
-        let now = self.subtitle_time();
-        let pending_at = |index| self.store.element_of(manager, classes::SubtitleManager::PendingSounds, index);
-        if !(0..).map_while(pending_at).any(|entry| has_expired(&entry, TIME, now)) {
-            return Ok(());
-        }
-        let mut pending = self.subtitle_array(manager, classes::SubtitleManager::PendingSounds);
-        let due = take_expired(&mut pending, TIME, now);
-        self.store.set(manager, classes::SubtitleManager::PendingSounds, Value::Array(pending));
-        for entry in due {
+        let Some(manager) = self.subtitle_manager() else { return Ok(()) };
+        let Some(field) = self.store.field(manager, classes::SubtitleManager::PendingSounds) else { return Ok(()) };
+        let (crate::memory::Shape::Array(elem), 1) = (field.shape, field.dim) else { return Ok(()) };
+        for index in 0.. {
+            let Some(entry) = self.store.element_of(manager, classes::SubtitleManager::PendingSounds, index) else { break };
+            if !has_expired(&entry, TIME, self.subtitle_time()) {
+                continue;
+            }
             let member = |member| subtitle_member(&entry, member).cloned().unwrap_or(Value::Object(None));
-            self.event(player, crate::states::Event::CallSubtitle, [member(0), member(3), member(4), member(1)])?;
+            self.call_subtitle([member(0), member(3), member(4), member(1)])?;
+            // Script may replace the queue. Consume the same slot and skip the entry shifted into it.
+            let span = crate::object::Span::of(&field);
+            let stamp = self.store.stamp_at(manager, span);
+            if let Some((memory, mem)) = self.store.mem_mut(manager, stamp)
+                && let Some(crate::memory::Heap::Array(array)) = mem.heap.get_mut(field.heap as usize)
+            {
+                memory.remove(elem, array, index, 1);
+            }
         }
         Ok(())
     }

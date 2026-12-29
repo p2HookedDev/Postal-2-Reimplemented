@@ -30,6 +30,7 @@ const MATERIAL: &str = "Material";
 const MARKER: &str = "Marker";
 const POST: &str = "PostRender";
 const DRAW: &str = "DrawHUD";
+const WORLD_OVERLAYS: &str = "WorldSpaceOverlays";
 const OVERLAY: &str = "RenderOverlays";
 const PARAM: &str = "C";
 
@@ -228,7 +229,7 @@ fn post_render_uses_the_hud_left_by_world_space_overlays() {
     let world = p.int_property(hud, WORLD, 0);
     let screen = p.int_property(hud, SCREEN, 0);
     let record = |field| Script::new().token(Token::Let).token(Token::InstanceVariable).object(field).token(Token::IntOne);
-    let overlays = p.function(hud, "WorldSpaceOverlays", 0);
+    let overlays = p.function(hud, WORLD_OVERLAYS, 0);
     p.script(overlays, record(world).token(Token::Let).context_field(owner, current, 4)
         .token(Token::InstanceVariable).object(replacement).return_void());
     let post = p.function(hud, POST, 0);
@@ -254,5 +255,47 @@ fn post_render_uses_the_hud_left_by_world_space_overlays() {
                 assert_eq!(vm.store.read_or(new, SCREEN, -1), 1);
             }
         }
+    }
+}
+
+#[test]
+fn post_render_follows_the_viewport_actor_after_an_overlay_switch() {
+    const VIEW: &str = "Viewport";
+    const SEEN: &str = "Seen";
+    let mut p = PackageBuilder::new(ENGINE);
+    p.class(CANVAS, None);
+    let pc = p.class(PLAYER, None);
+    p.property(pc, FLAGS, Ty::Int, 0);
+    p.property(pc, CURRENT, Ty::Object, 0);
+    let viewport = p.class(VIEW, None);
+    let actor = p.property(viewport, "Actor", Ty::Object, 0);
+    let hud = p.class(HUD, None);
+    let source = p.property(hud, VIEW, Ty::Object, 0);
+    let target = p.property(hud, REPLACEMENT, Ty::Object, 0);
+    let seen = p.int_property(hud, SEEN, 0);
+    let world = p.function(hud, WORLD_OVERLAYS, 0);
+    p.script(world, Script::new().token(Token::Let).context_field(source, actor, 4)
+        .token(Token::InstanceVariable).object(target).return_void());
+    let post = p.function(hud, POST, 0);
+    p.property(post, PARAM, Ty::Object, CPF_PARM);
+    p.script(post, Script::new().set_instance_int(seen, 1).return_void());
+    let mut vm = load_hud_package(p, "viewport-hud");
+    let [view, old, new, first, second] = [VIEW, PLAYER, PLAYER, HUD, HUD].map(|name| {
+        let class = vm.find_class(ENGINE, name).unwrap();
+        vm.new_object(class, None)
+    });
+    vm.host.client.viewport = Some(view);
+    for (pc, hud) in [(old, first), (new, second)] {
+        vm.store.set(pc, PlayerController::myHUD, Value::Object(Some(hud)));
+        vm.store.set(pc, PlayerController::ShowFlags, Value::Int(VISIBLE));
+    }
+    vm.store.set(first, VIEW, Value::Object(Some(view)));
+    for replacement in [Some(new), None] {
+        vm.store.set(view, crate::classes::Player::Actor, Value::Object(Some(old)));
+        vm.store.set(first, REPLACEMENT, Value::Object(replacement));
+        vm.store.set(second, SEEN, Value::Int(0));
+        vm.render_hud(old, 640.0, 480.0).unwrap();
+        assert_eq!(vm.store.read_or(first, SEEN, -1), 0);
+        assert_eq!(vm.store.read_or(second, SEEN, -1), i32::from(replacement.is_some()));
     }
 }

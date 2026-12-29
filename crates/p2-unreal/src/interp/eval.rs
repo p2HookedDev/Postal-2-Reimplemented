@@ -1,5 +1,5 @@
 use p2_package::PackageId;
-use crate::{ClassId, Error, Kind, NameId, LoaderRef, Value, Vm};
+use crate::{ClassId, Error, NameId, LoaderRef, Value, Vm};
 use super::{Frame, MAX_SCRIPT_DEPTH, cast_link, cast_of_link, linked, set_link};
 use crate::classes;
 
@@ -83,14 +83,20 @@ impl<L: LoaderRef> Vm<L> {
     pub(super) fn dynamic_cast(&mut self, frame: &Frame, link: Option<u32>, class: i32, value: Value) -> Value {
         let package = frame.function.package;
         let Value::Object(Some(object)) = value else { return Value::Object(None) };
+        // The host viewport shares its script class with remote players, so its exception cannot enter the class cache.
+        if self.viewport() == Some(object) {
+            let target = self.cast_target(package, class);
+            if self.store.name(target).eq_ignore_ascii_case(crate::client::VIEWPORT) {
+                return Value::Object(Some(object));
+            }
+        }
         let key = self.store.object(object).class.map(|of| (of, package, class, false));
         if let Some(keeps) = key.and_then(|key| self.known_cast(frame, link, key)) {
             return Value::Object(keeps.then_some(object));
         }
         let target = self.cast_target(package, class);
         let class_name = self.store.name(target);
-        let viewport = class_name.eq_ignore_ascii_case("Viewport") && self.store.is_a(object, Kind::Player);
-        let keeps = self.store.is_a(object, target) || self.stub_is_a(object, class_name) || viewport;
+        let keeps = self.store.is_a(object, target) || self.stub_is_a(object, class_name);
         if let Some(key) = key {
             self.script.lookups.casts.insert(key, keeps);
         }

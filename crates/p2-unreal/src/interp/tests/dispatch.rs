@@ -173,7 +173,7 @@ fn a_warm_object_literal_refreshes_after_leaving_its_map() {
     p.script(f, Script::new().token(Token::Return).token(Token::ObjectConst).object(placed));
     let (mut vm, class, owner) = fixture(p, "dispatch-literal");
     let package = vm.store.class(class).package;
-    vm.map_name = PACKAGE.into();
+    vm.level_url.map = PACKAGE.into();
     let old = vm.load_object(package, placed as usize - 1).unwrap();
     assert_eq!(result(&mut vm, owner, class, PICK), Object(Some(old)));
     assert_eq!(result(&mut vm, owner, class, PICK), Object(Some(old)));

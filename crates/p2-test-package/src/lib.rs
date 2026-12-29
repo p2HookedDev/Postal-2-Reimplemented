@@ -32,6 +32,15 @@ impl Script {
         self.byte(token as u8)
     }
 
+    pub fn ascii(self, text: &str) -> Self {
+        assert!(text.is_ascii() && !text.contains('\0'));
+        text.bytes().fold(self.token(Token::StringConst), Self::byte).byte(0)
+    }
+
+    pub fn set_instance_int(self, field: i32, value: i32) -> Self {
+        self.token(Token::Let).token(Token::InstanceVariable).object(field).token(Token::IntConst).int(value)
+    }
+
     pub fn return_void(self) -> Self {
         self.token(Token::Return).token(Token::Nothing)
     }
@@ -213,6 +222,12 @@ impl PackageBuilder {
         };
         let class = self.core_class(property_class_name(Some(kind)));
         self.declare(class, 0, owner, name, Kind::Property { flags, reference, dim: 1 })
+    }
+
+    pub fn property_flags(&mut self, property: i32, flags: u32) {
+        if let Kind::Property { flags: declared, .. } = &mut self.exports[property as usize - 1].kind {
+            *declared = flags;
+        }
     }
 
     pub fn array_dim(&mut self, property: i32, dim: i32) {

@@ -222,7 +222,11 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
             Value::Object(vm.find_object_by_path(path, filter))
         }
         group::Reflect::DynamicLoadObject => {
-            let (Some(class), Some(path)) = (object_arg(args, 1), vm.resolve_name(str_arg(args, 0))) else { return Ok(Some(Value::Object(None))) };
+            let Some(class) = object_arg(args, 1) else {
+                vm.diagnostics.log.push("DynamicLoadObject: missing object class".to_owned());
+                return Ok(Some(Value::Object(None)));
+            };
+            let Some(path) = vm.resolve_name(str_arg(args, 0)) else { return Ok(Some(Value::Object(None))) };
             let class_name = vm.store.name(vm.store.object(class).name).to_owned();
             let found = vm.static_load_object(&path, &class_name, TargetFailure::Skipped)?;
             if found.is_none() && !bool_arg(args, 2) {
@@ -232,7 +236,8 @@ pub(super) fn reflect_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Reflec
         }
         group::Reflect::IsA => {
             let class = name_arg(args, 0);
-            Value::Bool(this.is_some_and(|this| vm.store.is_a(this, class)))
+            Value::Bool(this.is_some_and(|this| vm.store.is_a(this, class)
+                || (vm.viewport() == Some(this) && vm.store.name(class).eq_ignore_ascii_case(crate::client::VIEWPORT))))
         }
         group::Reflect::ClassIsChildOf => {
             let class = |vm: &mut Vm<L>, n: usize| match args.get(n) {
@@ -576,6 +581,18 @@ mod tests {
             user.set("Options", "Chosen", &path);
             vm.add_config("User", user);
             assert_eq!(find(&mut vm, "USR:Options.Chosen", &base), Some(Value::Object(Some(expected))));
+        }
+    }
+
+    #[test]
+    fn may_fail_only_silences_a_missing_load_target() {
+        let mut vm = Vm::new(Arc::new(p2_package::Loader::default()));
+        let class = vm.stub("Core.Class", "Class");
+        for (requested, quiet, warned) in [(Some(class), true, false), (Some(class), false, true), (None, true, true)] {
+            let before = vm.diagnostics.log.len();
+            let mut args = [s("MissingPackage.Absent"), Value::Object(requested), Value::Bool(quiet)];
+            assert_eq!(vm.call_native("DynamicLoadObject", None, &mut args).unwrap(), Some(Value::Object(None)));
+            assert_eq!(vm.diagnostics.log.len() - before, usize::from(warned));
         }
     }
 

@@ -74,7 +74,6 @@ pub use scene::projector_box;
 
 const P2_MODERN: &str = "P2Modern";
 const SHELL: &str = "Shell";
-const DETAIL_CHANGE: &str = "DetailChange";
 const MENU_OVERLAYS: [((&str, &str), &str); 2] = [(("ShellMenuCW", "AddHelpItem"), "ModernMenuGraft"), (("MenuMain", "AddSocialIcons"), "ModernMenuMain")];
 
 pub struct MapPlugin;
@@ -469,12 +468,11 @@ fn start_vm(
             let key = map.split('.').next().unwrap_or_default();
             let steps = load::level_loading_steps(vm.config_value(p2_unreal::ConfigFile::System, p2_unreal::LEVEL_LOADING_DATA, key).as_deref(), loader.system_dir(), key);
             vm.options.level_loading = Some(level_loading(steps));
-            let game_options = p2_unreal::TravelUrl::parse(options).options_text();
             let game_class = match url.and_then(|url| vm.url_game_class(url)).or_else(|| vm.default_game_class()) {
                 Some(class) => Ok(class),
                 None => vm.find_class("Engine", "GameInfo"),
             };
-            let started = match game_class.map(|class| vm.begin_play(id, class, &game_options)) {
+            let started = match game_class.map(|class| vm.begin_play(id, class, url.unwrap_or_default())) {
                 Ok(Ok(errors)) => errors.len(),
                 _ => 1,
             };
@@ -485,29 +483,36 @@ fn start_vm(
         }
     };
     progress.set(VM_ACTORS_READ);
-    if fresh && let Err(error) = vm.init_client().and_then(|()| vm.add_viewport_interaction(P2_MODERN, "ModernPhotoMode")) {
-        bevy::log::warn!("client: {error}");
+    let player = start_player(&mut vm, options, fresh);
+    if save.is_some() {
+        let path = |object: Option<ObjectId>| object.map(|o| vm.store.object(o).path.clone());
+        bevy::log::info!("load: login gave controller {:?}, pawn {:?}", path(player.map(|p| p.0)), path(player.and_then(|p| p.1)));
     }
-    if fresh && let Some(level) = vm.level() {
-        vm.store.set(level, p2_unreal::classes::LevelInfo::bHighDetailMode, p2_unreal::Value::Bool(p2_unreal::HIGH_DETAIL_ACTORS));
-        if let Some(game) = vm.store.read_or(level, p2_unreal::classes::LevelInfo::Game, None) {
-            vm.event(game, DETAIL_CHANGE, Vec::new()).ok();
+    vm.prewarm();
+    progress.set(scene::SCENE_START);
+    StartedVm { vm, loader, id, script_errors, player, entry_failure: None }
+}
+
+fn start_player(vm: &mut Vm<Arc<Loader>>, options: &str, fresh: bool) -> Option<(ObjectId, Option<ObjectId>)> {
+    let report = |(actor, event, error)| bevy::log::warn!("{event} {actor}: {error}");
+    if fresh {
+        vm.finish_load().into_iter().for_each(report);
+        if let Err(error) = vm.init_client().and_then(|()| vm.add_viewport_interaction(P2_MODERN, "ModernPhotoMode")) {
+            bevy::log::warn!("client: {error}");
         }
     }
     let player = vm.login(options).unwrap_or_else(|error| {
         bevy::log::warn!("login: {error}");
         None
     });
-    if save.is_some() {
-        let path = |object: Option<ObjectId>| object.map(|o| vm.store.object(o).path.clone());
-        bevy::log::info!("load: login gave controller {:?}, pawn {:?}", path(player.map(|p| p.0)), path(player.and_then(|p| p.1)));
-        for (actor, error) in vm.post_load_game() {
-            bevy::log::warn!("PostLoadGame {actor}: {error}");
+    if fresh {
+        if let Err(error) = vm.detail_change() {
+            report(error);
         }
+    } else {
+        vm.finish_load().into_iter().for_each(report);
     }
-    vm.prewarm();
-    progress.set(scene::SCENE_START);
-    StartedVm { vm, loader, id, script_errors, player, entry_failure: None }
+    player
 }
 
 fn load_entry(vm: &mut Vm<Arc<Loader>>) -> Result<usize, p2_host::inis::EntryFailure> {

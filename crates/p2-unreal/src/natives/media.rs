@@ -71,11 +71,8 @@ pub(super) fn presentation_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::P
             return Ok(None);
         }
         group::Presentation::ShowSubtitle => {
-            if let Some(this) = this
-                && let Some(index) = crate::util_natives::subtitle_index(vm.store.get(this, classes::SubtitleManager::SubTag).as_ref(), str_arg(args, 0))
-                && let Some(player) = vm.player()
-            {
-                vm.event(player, crate::states::Event::CallSubtitle, vec![Value::Object(None), Value::Int(index), Value::Int(-1), Value::Object(None)])?;
+            if let Some(this) = this {
+                vm.show_subtitle(this, str_arg(args, 0))?;
             }
             return Ok(None);
         }
@@ -196,6 +193,9 @@ fn actor_float<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, property: crate
 
 #[cfg(test)]
 mod results;
+
+#[cfg(test)]
+mod presentation;
 
 #[cfg(test)]
 mod tests {

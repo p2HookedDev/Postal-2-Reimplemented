@@ -10,6 +10,7 @@ use super::{Caller, Frame, Function, Place, Target, linked, set_link, site_key};
 pub(crate) struct NativeOutputs<'a> {
     frame: Option<&'a mut Frame>,
     places: &'a [(usize, Place)],
+    pub(crate) projection_player: Option<ObjectId>,
 }
 
 impl NativeOutputs<'_> {
@@ -127,12 +128,29 @@ impl<L: LoaderRef> Vm<L> {
             Some(id) if function.fast.is_some() || matches!(id.group(), NativeGroup::VectorOut(_)) => OutRead::AtInvocation,
             _ => OutRead::AtArgument,
         };
-        for (position, &param) in function.params.iter().take(count).enumerate() {
-            let (value, place) = self.arg_value(frame, args, position, function.is_out(param), read)?.unwrap_or((Value::Map, None));
-            if let Some(place) = place {
-                outs.push((position, place));
+        let mut projection_player = None;
+        if count > 1 && matches!(function.native_id, Some(Native::WorldToScreen | Native::ScreenToWorld)) {
+            values.push(args.value(self, frame, 0)?.unwrap_or(Value::Map));
+            projection_player = context.and_then(|this| self.projection_player(this));
+            if let Some(player) = projection_player {
+                let eye = args.value(self, frame, 1)?.unwrap_or(Value::Map);
+                values.push(if matches!(eye, Value::Map) {
+                    Value::Vector(self.store.vector(player, crate::classes::Actor::Location))
+                } else {
+                    eye
+                });
+                if count > 2 {
+                    values.push(args.value(self, frame, 2)?.unwrap_or(Value::Map));
+                }
             }
-            values.push(value);
+        } else {
+            for (position, &param) in function.params.iter().take(count).enumerate() {
+                let (value, place) = self.arg_value(frame, args, position, function.is_out(param), read)?.unwrap_or((Value::Map, None));
+                if let Some(place) = place {
+                    outs.push((position, place));
+                }
+                values.push(value);
+            }
         }
         if matches!(read, OutRead::AtInvocation) {
             for (position, place) in &outs {
@@ -149,7 +167,7 @@ impl<L: LoaderRef> Vm<L> {
                 if Some(id) != context || self.store.is_a(id, crate::Kind::PlayerController))),
             _ => false,
         };
-        let outputs = NativeOutputs { frame: live.then_some(frame), places: &outs };
+        let outputs = NativeOutputs { frame: live.then_some(frame), places: &outs, projection_player };
         let result = self.run(function, context, class, values, outputs);
         self.script_caller = outer;
         let (value, mut params) = result?;

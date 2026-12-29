@@ -1,12 +1,19 @@
 //! Host order: [`Vm::leave_level`], [`Vm::set_loader`] (a clone of this one, so package ids stay the same),
-//! [`Vm::begin_play`], [`Vm::login`].
+//! [`Vm::begin_play`], [`Vm::login`], [`Vm::finish_load`].
 
 use std::sync::Arc;
 
 use p2_script::flags::CPF_TRAVEL;
+use p2_script::Type;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::config::atoi;
+mod url;
+
+pub use url::{ETravelType, TravelUrl};
+pub(crate) use url::{LevelAddress, RESTART, TravelSource, UrlParts, add_option};
+use url::{PLAYER_DEFAULTS, game_option, split_protocol};
+
+use crate::config::Port;
 use crate::object::Stamp;
 use crate::{ClassId, Error, HostCommand, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
@@ -14,13 +21,6 @@ use crate::classes;
 const DEFAULT_GAME: &str = "Engine.Engine.DefaultGame";
 const ENGINE: &str = "Engine";
 const GAME_INFO: &str = "GameInfo";
-const GAME_OPTION: &str = "Game=";
-const LOAD: &str = "load";
-const QUIET: &str = "quiet";
-const PUSH: &str = "push";
-const POP: &str = "pop";
-const PEER: &str = "peer";
-pub(crate) const RESTART: &str = "restart";
 pub(crate) const DISCONNECT: &str = "disconnect";
 const PLAYER_CONTROLLER: &str = "PlayerController";
 const CORE: &str = "Core";
@@ -30,224 +30,6 @@ const PACKAGE_NOT_FOUND: &str = "PackageNotFound";
 const DISCONNECTED: &str = "Disconnected";
 const CONNECT_LOST: &str = "ConnectLost";
 const MENU_ERROR: &str = "menu:error";
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TravelUrl {
-    pub map: String,
-    pub options: Vec<String>,
-    pub portal: String,
-}
-
-impl TravelUrl {
-    pub fn parse(url: &str) -> Self {
-        let url = url.trim_start();
-        let split = url.find(['?', '#']).unwrap_or(url.len());
-        let mut parsed = Self { map: url[..split].to_owned(), ..Self::default() };
-        let mut rest = &url[split..];
-        while let Some(kind) = rest.chars().next() {
-            let end = rest[1..].find(['?', '#']).map_or(rest.len(), |i| i + 1);
-            let part = &rest[1..end];
-            if kind == '?' {
-                if !part.is_empty() {
-                    parsed.options.push(part.to_owned());
-                }
-            } else {
-                part.clone_into(&mut parsed.portal);
-            }
-            rest = &rest[end..];
-        }
-        parsed
-    }
-
-    pub fn options_text(&self) -> String {
-        self.options.iter().fold(String::new(), |mut text, option| {
-            text.push('?');
-            text.push_str(option);
-            text
-        })
-    }
-
-    pub fn has_option(&self, key: &str) -> bool {
-        self.options.iter().any(|option| option.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(key)))
-    }
-
-    pub(crate) fn hub_stack_level(&self, left: i32, own: i32) -> i32 {
-        if self.has_option(LOAD) {
-            own
-        } else if self.has_option(PUSH) {
-            left + 1
-        } else if self.has_option(POP) {
-            (left - 1).max(0)
-        } else if self.has_option(PEER) {
-            left
-        } else {
-            0
-        }
-    }
-
-    pub fn text(&self) -> String {
-        let portal = if self.portal.is_empty() { String::new() } else { format!("#{}", self.portal) };
-        format!("{}{}{portal}", self.map, self.options_text())
-    }
-
-    pub fn resolve(&self, base: &[String], travel_type: ETravelType) -> Self {
-        let key = |option: &str| option.split('=').next().unwrap_or(option).to_ascii_lowercase();
-        let mut options: Vec<String> = Vec::new();
-        if travel_type == ETravelType::Absolute {
-            options.clone_from(&self.options);
-            if !self.map.is_empty() {
-                const DEFAULTS: [&str; 7] = ["name", "team", "class", "skin", "face", "voice", "overrideclass"];
-                for option in base {
-                    let k = key(option);
-                    if option.contains('=') && DEFAULTS.contains(&k.as_str()) && !options.iter().any(|o| key(o) == k) {
-                        options.push(option.clone());
-                    }
-                }
-            }
-        } else {
-            const DROPPED: [&str; 5] = [PUSH, POP, PEER, LOAD, QUIET];
-            options.extend(base.iter().filter(|option| !DROPPED.contains(&option.to_ascii_lowercase().as_str())).cloned());
-            for option in &self.options {
-                add_option(&mut options, option);
-            }
-        }
-        Self { map: self.map.clone(), options, portal: self.portal.clone() }
-    }
-}
-
-fn game_option(option: &str) -> Option<&str> {
-    option.get(..GAME_OPTION.len()).filter(|key| key.eq_ignore_ascii_case(GAME_OPTION)).map(|_| &option[GAME_OPTION.len()..])
-}
-
-pub(crate) fn add_option(options: &mut Vec<String>, option: &str) {
-    let key = |option: &str| option.split('=').next().unwrap_or(option).to_ascii_lowercase();
-    match options.iter_mut().find(|o| key(o) == key(option)) {
-        Some(old) => option.clone_into(old),
-        None => options.push(option.to_owned()),
-    }
-}
-
-const URL_SECTION: &str = "URL";
-const URL_PROTOCOL: &str = "Protocol";
-const URL_HOST: &str = "Host";
-const URL_PORT: &str = "Port";
-const URL_MAP: &str = "Map";
-const URL_PORTAL: &str = "Portal";
-const URL_MAP_EXT: &str = "MapExt";
-const URL_SAVE_EXT: &str = "SaveExt";
-const HOST_START: &str = "//";
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct UrlParts {
-    pub(crate) host: String,
-    pub(crate) port: i32,
-    pub(crate) map: String,
-    pub(crate) portal: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct UrlDefaults {
-    pub(crate) parts: UrlParts,
-    pub(crate) protocol: String,
-    pub(crate) extensions: [String; 2],
-}
-
-impl UrlParts {
-    pub(crate) fn parse(url: &str, defaults: &UrlDefaults) -> Self {
-        Self::parse_valid(url, defaults).unwrap_or_else(|| defaults.parts.clone())
-    }
-
-    fn parse_valid(url: &str, defaults: &UrlDefaults) -> Option<Self> {
-        let mut parts = defaults.parts.clone();
-        let url = url.trim_start_matches(' ');
-        let (text, tail) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
-        if tail.contains(' ') {
-            return None;
-        }
-        if tail.contains('#') {
-            TravelUrl::parse(url).portal.clone_into(&mut parts.portal);
-        }
-        let mut protocol = defaults.protocol.as_str();
-        let mut far = false;
-        let rest = if text.chars().count() > 2 && text.chars().nth(1) == Some(':') {
-            text.clone_into(&mut parts.map);
-            parts.host.clear();
-            defaults.parts.portal.clone_into(&mut parts.portal);
-            far = true;
-            None
-        } else {
-            let mut text = text;
-            if let Some(colon) = text.find(':').filter(|&colon| colon > 1 && text.find('.').is_none_or(|dot| colon < dot)) {
-                protocol = &text[..colon];
-                text = &text[colon + 1..];
-            }
-            if let Some(after) = text.strip_prefix(HOST_START) {
-                text = after;
-                parts.host.clear();
-                far = true;
-            }
-            if text.find('.').is_some_and(|dot| dot > 0 && !defaults.extensions.iter().any(|extension| names_extension(&text[dot + 1..], extension))) {
-                let (host, after) = text.split_once('/').map_or((text, None), |(host, after)| (host, Some(after)));
-                let host = match host.split_once(':') {
-                    Some((host, port)) => {
-                        parts.port = atoi(port);
-                        host
-                    }
-                    None => host,
-                };
-                host.clone_into(&mut parts.host);
-                parts.map = if protocol.eq_ignore_ascii_case(&defaults.protocol) { defaults.parts.map.clone() } else { String::new() };
-                far = true;
-                after
-            } else {
-                Some(text)
-            }
-        };
-        if let Some(mut map) = rest.filter(|rest| !rest.is_empty()) {
-            if protocol.eq_ignore_ascii_case(&defaults.protocol) {
-                far = true;
-                if let Some((before, portal)) = map.split_once('/') {
-                    let (portal, extra) = portal.split_once('/').unwrap_or((portal, ""));
-                    if !extra.is_empty() {
-                        return None;
-                    }
-                    if !portal.is_empty() {
-                        portal.clone_into(&mut parts.portal);
-                    }
-                    map = before;
-                }
-            }
-            map.clone_into(&mut parts.map);
-        }
-        let valid = ![protocol, parts.host.as_str(), parts.portal.as_str()].iter().any(|text| text.contains(' '));
-        (valid && (far || tail.contains('?'))).then_some(parts)
-    }
-}
-
-fn names_extension(after_dot: &str, extension: &str) -> bool {
-    after_dot.get(..extension.len()).is_some_and(|head| head.eq_ignore_ascii_case(extension))
-        && !after_dot[extension.len()..].chars().next().is_some_and(char::is_alphanumeric)
-}
-
-impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn url_defaults(&self) -> UrlDefaults {
-        let value = |key: &str| self.config_value(crate::config::ConfigFile::System, URL_SECTION, key).unwrap_or_default();
-        UrlDefaults {
-            parts: UrlParts { host: value(URL_HOST), port: atoi(&value(URL_PORT)), map: value(URL_MAP), portal: value(URL_PORTAL) },
-            protocol: value(URL_PROTOCOL),
-            extensions: [value(URL_MAP_EXT), value(URL_SAVE_EXT)],
-        }
-    }
-}
-
-p2_math::retail_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ETravelType or Self::Relative {
-        Absolute = 0,
-        Partial = 1,
-        Relative = 2,
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum TravelItems {
@@ -263,6 +45,66 @@ impl TravelItems {
     }
 }
 
+pub(crate) enum PendingLoad {
+    New(TravelUrl),
+    Begun,
+    Save(TravelUrl),
+}
+
+impl<L: LoaderRef> Vm<L> {
+    /// Finish before creating the first viewport, or after logging an existing viewport back in.
+    pub fn finish_load(&mut self) -> Vec<(String, &'static str, Error)> {
+        let Some(load) = self.pending_load.take() else { return Vec::new() };
+        let mut errors = Vec::new();
+        if !matches!(load, PendingLoad::New(_)) {
+            let event = crate::states::Event::PostLoadGame;
+            errors.extend(self.save_callback_errors(event).map(|(actor, error)| (actor, crate::states::EVENT_NAMES[event as usize], error)));
+        }
+        if let Err(error) = self.detail_change() {
+            errors.push(error);
+        }
+        // A slot load saves defaults from the temporary URL before restoring the level URL.
+        let restoring = matches!(load, PendingLoad::Save(_));
+        let url = match load {
+            PendingLoad::New(url) | PendingLoad::Save(url) => url,
+            PendingLoad::Begun => self.level_url.clone(),
+        };
+        let game = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::Game, None));
+        if !crate::is_entry_map(&url.map) && !game.is_some_and(|game| self.store.read_or(game, classes::GameInfo::bIsSingleplayer, false)) {
+            for option in &url.options {
+                if let Some((key, value)) = option.split_once('=')
+                    && PLAYER_DEFAULTS.iter().any(|name| name.eq_ignore_ascii_case(key))
+                {
+                    self.set_config_string(crate::config::USER, crate::util_natives::DEFAULT_PLAYER_SECTION, key, value);
+                }
+            }
+        }
+        self.last_url = if restoring { self.level_url.clone() } else { url };
+        errors
+    }
+
+    pub(crate) fn queue_travel(&mut self, url: &str, source: TravelSource, items: TravelItems) {
+        if matches!(self.host.pending_travel, Some((TravelSource::Server, _))) && matches!(source, TravelSource::Client(_)) {
+            return;
+        }
+        if self.host.pending_travel.take().is_some() {
+            self.host.commands.retain(|command| !matches!(command, HostCommand::Travel(_)));
+        }
+        if !url.is_empty() {
+            let source = if matches!(source, TravelSource::Client(ETravelType::Absolute))
+                && let Some((protocol, _)) = split_protocol(url.trim_start())
+                && !protocol.eq_ignore_ascii_case(&self.url_defaults().protocol)
+            {
+                TravelSource::Verbatim
+            } else {
+                source
+            };
+            self.host.pending_travel = Some((source, items.for_url(url)));
+            self.host.commands.push(HostCommand::Travel(url.to_owned()));
+        }
+    }
+}
+
 impl From<bool> for TravelItems {
     fn from(carried: bool) -> Self {
         if carried { Self::Carried } else { Self::Nothing }
@@ -271,16 +113,36 @@ impl From<bool> for TravelItems {
 
 #[derive(Debug, Clone)]
 pub(crate) struct TravelActor {
-    old: ObjectId,
+    name: crate::NameId,
     class: ClassId,
     properties: Vec<TravelValue>,
 }
 
 #[derive(Debug, Clone)]
 struct TravelValue {
-    name: Arc<str>,
+    index: usize,
     element: usize,
-    value: Value,
+    data: TravelData,
+}
+
+#[derive(Debug, Clone)]
+enum TravelData {
+    Actor(crate::NameId),
+    Direct(Value),
+    Text(Arc<str>),
+}
+
+fn array_needs_text(ty: &Type, value: &Value) -> bool {
+    match (ty, value) {
+        (Type::Object | Type::Class, _) => true,
+        (Type::Delegate, Value::Delegate { object, function }) => object.is_some() || *function != crate::NameId::NONE,
+        (Type::Struct(layout), Value::Struct(members)) => layout.properties.iter().zip(members).any(|(field, member)| {
+            !crate::config::ported(field) || array_needs_text(&field.ty, member)
+        }),
+        (Type::Array(inner), Value::Array(items)) => items.iter().any(|item| array_needs_text(inner, item)),
+        (_, Value::Array(items)) => items.iter().any(|item| array_needs_text(ty, item)),
+        _ => false,
+    }
 }
 
 impl<L: LoaderRef> Vm<L> {
@@ -318,7 +180,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn leave_level(&mut self, url: &str) -> Result<(), Error> {
-        if TravelUrl::parse(url).has_option(LOAD) {
+        if TravelUrl::parse(url).loads_save() {
             self.each_live_actor(crate::states::Event::PreLoadGame)?;
         }
         let pawn = self.player().and_then(|player| self.store.read_or(player, classes::Controller::Pawn, None));
@@ -333,19 +195,32 @@ impl<L: LoaderRef> Vm<L> {
                     chain.push(item);
                     next = self.store.read_or(item, classes::Actor::Inventory, None);
                 }
-                chain.retain(|&a| !self.store.is_deleted(a) && self.store.read_or(a, classes::Actor::bTravel, false));
+                chain.retain(|&a| self.store.read_or(a, classes::Actor::bTravel, false));
                 for actor in chain {
                     let Some(class) = self.store.object(actor).class else { continue };
                     let class_ref = self.store.class(class);
+                    let layout = &class_ref.layout;
                     let mut properties = Vec::new();
-                    for (index, field) in class_ref.layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_TRAVEL != 0) {
+                    for (index, field) in layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_TRAVEL != 0) {
                         let (Some(value), Some(slot)) = (self.store.property_at(actor, index), self.store.memory.get(class_ref.mem).fields.get(index)) else { continue };
+                        let default = self.store.memory.read_field(slot, &class_ref.defaults);
                         let mut differs = |element: usize, value: Value, default: Value| {
-                            if value != default {
-                                properties.push(TravelValue { name: field.name.clone(), element, value });
+                            if value == default {
+                                return;
                             }
+                            // Struct members matching the departure defaults must stay absent even after a restart.
+                            let data = if let Value::Object(object) = &value && layout.object_class(index).is_some_and(|c| c.travel_actor) {
+                                TravelData::Actor(object.map_or(crate::NameId::NONE, |id| self.store.object(id).name))
+                            } else if matches!(field.ty, Type::Struct(_) | Type::Object | Type::Class)
+                                || matches!(&default, Value::Array(items) if !items.is_empty() || array_needs_text(&field.ty, &value))
+                            {
+                                TravelData::Text(self.item_text(&field.ty, layout.enum_names(index), &value, Port::Plain, Some(&default)).into())
+                            } else {
+                                TravelData::Direct(value)
+                            };
+                            properties.push(TravelValue { index, element, data });
                         };
-                        match (value, self.store.memory.read_field(slot, &class_ref.defaults)) {
+                        match (value, default) {
                             (Value::Array(items), Value::Array(defaults)) if field.array_dim > 1 => {
                                 for (element, (item, default)) in items.into_iter().zip(defaults).enumerate() {
                                     differs(element, item, default);
@@ -354,14 +229,14 @@ impl<L: LoaderRef> Vm<L> {
                             (value, default) => differs(0, value, default),
                         }
                     }
-                    self.travelling.push(TravelActor { old: actor, class, properties });
+                    self.travelling.push(TravelActor { name: self.store.object(actor).name, class, properties });
                 }
             }
         }
         if crate::is_entry_map(&TravelUrl::parse(url).map) {
             self.release_entry();
         }
-        let map_prefix = format!("{}.", self.map_name.to_ascii_lowercase());
+        let map_prefix = format!("{}.", self.level_url.map.to_ascii_lowercase());
         let gone: FxHashSet<ObjectId> = self
             .object_ids()
             .filter(|&o| (self.store.is_a(o, Kind::Actor) && !self.is_entry_actor(o)) || self.store.object(o).path.to_ascii_lowercase().starts_with(&map_prefix))
@@ -429,7 +304,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         match self.store.get(level, classes::LevelInfo::DefaultGameType) {
             Some(Value::Str(path)) if !path.is_empty() => self.static_load_class(&path),
-            _ if crate::is_entry_map(&self.map_name) => self.find_class(ENGINE, GAME_INFO).ok(),
+            _ if crate::is_entry_map(&self.level_url.map) => self.find_class(ENGINE, GAME_INFO).ok(),
             _ => None,
         }
     }
@@ -442,108 +317,76 @@ impl<L: LoaderRef> Vm<L> {
         self.diagnostics.failed_imports.clear();
     }
 
-    pub(crate) fn arrive(&mut self, pawn: ObjectId) -> Result<Vec<ObjectId>, Error> {
-        let travelling = self.travelling.clone();
-        let mut map: FxHashMap<ObjectId, ObjectId> = FxHashMap::default();
-        let mut targets = Vec::with_capacity(travelling.len());
-        let placement = [self.store.get(pawn, classes::Actor::Location), self.store.get(pawn, classes::Actor::Rotation)];
-        for travel in &travelling {
-            let actor = if self.class_is_a(travel.class, Kind::Pawn) { Some(pawn) } else { self.spawn(travel.class, Some(pawn), placement.clone())? };
-            let Some(actor) = actor else { continue };
-            map.insert(travel.old, actor);
-            targets.push((actor, travel));
+    pub(crate) fn arrive(&mut self, player: ObjectId) -> Result<Vec<ObjectId>, Error> {
+        let mut map = FxHashMap::default();
+        let mut targets = Vec::with_capacity(self.travelling.len());
+        for i in 0..self.travelling.len() {
+            let Some(pawn) = self.store.read_or(player, classes::Controller::Pawn, None) else { break };
+            let TravelActor { name, class, .. } = self.travelling[i];
+            let actor = if self.class_is_a(class, Kind::Pawn) {
+                pawn
+            } else {
+                let placement = [self.store.get(pawn, classes::Actor::Location), self.store.get(pawn, classes::Actor::Rotation)];
+                let Some(item) = self.spawn(class, Some(pawn), placement)? else { continue };
+                item
+            };
+            map.entry(name).or_insert(actor);
+            targets.push((actor, i));
         }
-        for &(actor, travel) in &targets {
+        for &(actor, i) in &targets {
             let Some(class) = self.store.object(actor).class else { continue };
-            for property in &travel.properties {
-                let Some(index) = self.store.property_index(class, &property.name) else { continue };
+            let source = self.travelling[i].class;
+            for j in 0..self.travelling[i].properties.len() {
+                let TravelValue { index: slot, element, ref data } = self.travelling[i].properties[j];
+                let layout = &self.store.class(source).layout;
+                let original = &layout.properties[slot];
+                let Some(index) = self.store.property_index(class, &original.name) else { continue };
                 let field = &self.store.class(class).layout.properties[index];
-                let (travels, dim) = (field.flags & CPF_TRAVEL != 0, field.array_dim as usize);
-                if !travels || property.element >= dim {
+                let dim = field.array_dim as usize;
+                if field.flags & CPF_TRAVEL == 0 || element >= dim || matches!(field.ty, Type::Delegate) {
                     continue;
                 }
-                let value = match property.value {
-                    Value::Object(Some(old)) if self.store.is_a(old, Kind::Actor) => match map.get(&old) {
-                        Some(&new) => Value::Object(Some(new)),
-                        None => continue,
-                    },
-                    ref other => self.remap(other, &map),
-                };
-                let value = match self.store.property_at(actor, index) {
-                    Some(Value::Array(mut items)) if dim > 1 => {
-                        if let Some(item) = items.get_mut(property.element) {
-                            *item = value;
-                        }
-                        Value::Array(items)
+                let actor_ref = self.store.class(class).layout.object_class(index).is_some_and(|c| c.travel_actor);
+                let text = || -> Arc<str> {
+                    match data {
+                        TravelData::Actor(name) => self.store.name(*name).into(),
+                        TravelData::Text(text) => Arc::clone(text),
+                        TravelData::Direct(value) => self.item_text(&original.ty, layout.enum_names(slot), value, Port::Plain, None).into(),
                     }
-                    _ => value,
                 };
+                let value = match data {
+                    TravelData::Direct(value) if source == class => value.clone(),
+                    _ if actor_ref => {
+                        let name = match data {
+                            TravelData::Actor(name) | TravelData::Direct(Value::Name(name)) => Some(*name),
+                            _ => crate::lower_lookup(&self.store.name_ids, &text()),
+                        };
+                        let Some(&new) = name.and_then(|name| map.get(&name)) else { continue };
+                        Value::Object(Some(new))
+                    }
+                    _ => {
+                        self.import_element_text(actor, class, index, element, &text());
+                        continue;
+                    }
+                };
+                if dim > 1 {
+                    let name = Arc::clone(&original.name);
+                    self.store.set_element(actor, &*name, element, value);
+                    continue;
+                }
                 self.store.set_property_at(actor, index, value);
             }
         }
         Ok(targets.into_iter().map(|(actor, _)| actor).collect())
     }
-
-    fn remap(&self, value: &Value, map: &FxHashMap<ObjectId, ObjectId>) -> Value {
-        match value {
-            &Value::Object(Some(old)) => match map.get(&old) {
-                Some(&new) => Value::Object(Some(new)),
-                None if self.store.is_a(old, Kind::Actor) => Value::Object(None),
-                None => Value::Object(Some(old)),
-            },
-            Value::Struct(members) => Value::Struct(members.iter().map(|m| self.remap(m, map)).collect()),
-            Value::Array(items) => Value::Array(items.iter().map(|i| self.remap(i, map)).collect()),
-            other => other.clone(),
-        }
-    }
 }
+
+#[cfg(test)]
+mod acceptance;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_url_reads_host_port_map_and_portal_or_falls_back_to_the_defaults() {
-        let defaults = UrlDefaults {
-            parts: UrlParts { host: String::new(), port: 7777, map: "Index.fuk".into(), portal: String::new() },
-            protocol: "postal2".into(),
-            extensions: ["fuk".into(), "usa".into()],
-        };
-        let parts = |host: &str, port, map: &str, portal: &str| UrlParts { host: host.into(), port, map: map.into(), portal: portal.into() };
-        assert_eq!(UrlParts::parse("unreal://1.2.3.4:7778/suburbs-1/Door?Name=Dude", &defaults), parts("1.2.3.4", 7778, "suburbs-1/Door", ""));
-        assert_eq!(UrlParts::parse("1.2.3.4:7778/suburbs-1/Door", &defaults), parts("1.2.3.4", 7778, "suburbs-1", "Door"));
-        assert_eq!(UrlParts::parse("server.example.com", &defaults), parts("server.example.com", 7777, "Index.fuk", ""));
-        assert_eq!(UrlParts::parse("suburbs-1.fuk#Front", &defaults), parts("", 7777, "suburbs-1.fuk", "Front"));
-        assert_eq!(UrlParts::parse("C:\\Maps\\x.fuk", &defaults), parts("", 7777, "C:\\Maps\\x.fuk", ""));
-        assert_eq!(UrlParts::parse("map/portal/extra", &defaults), defaults.parts);
-        assert_eq!(UrlParts::parse("", &defaults), defaults.parts);
-        assert_eq!(UrlParts::parse("host.com?bad option", &defaults), defaults.parts);
-    }
-
-    #[test]
-    fn travel_keeps_the_level_options() {
-        let base = ["Game=GameTypes.GameSinglePlayer", "Mutator=", "Workshop=0", "LOAD", "peer", "Name=Player"].map(String::from);
-        let url = TravelUrl::parse("homeatnight#").resolve(&base, ETravelType::Relative);
-        assert_eq!(url.text(), "homeatnight?Game=GameTypes.GameSinglePlayer?Mutator=?Workshop=0?Name=Player");
-        let url = TravelUrl::parse("suburbs-1#FromHouse?peer?Workshop=1").resolve(&base, ETravelType::Partial);
-        assert_eq!(url.options, ["Game=GameTypes.GameSinglePlayer", "Mutator=", "Workshop=1", "Name=Player", "peer"]);
-        let url = TravelUrl::parse("startup?Game=Engine.GameInfo").resolve(&base, ETravelType::Absolute);
-        assert_eq!(url.options, ["Game=Engine.GameInfo", "Name=Player"]);
-    }
-
-    #[test]
-    fn game_option_gives_the_class_path_of_a_game_option_only() {
-        assert_eq!(game_option("game=GameTypes.AWPGameInfo"), Some("GameTypes.AWPGameInfo"));
-        assert_eq!(game_option("Game="), Some(""));
-        assert_eq!([game_option("Gam"), game_option("Name=Dude")], [None, None]);
-    }
-
-    #[test]
-    fn hub_depth_follows_the_travel_options() {
-        let depth = |url: &str| TravelUrl::parse(url).hub_stack_level(2, 7);
-        assert_eq!([depth("a?load"), depth("a?push"), depth("a?pop"), depth("a?peer"), depth("a")], [7, 3, 1, 2, 0]);
-        assert_eq!(TravelUrl::parse("a?pop").hub_stack_level(0, 7), 0);
-    }
 
     #[test]
     fn only_a_bare_restart_url_gives_back_what_the_level_arrived_with() {
@@ -556,11 +399,12 @@ mod tests {
     fn a_restart_or_a_carry_without_a_pawn_keeps_the_arrival_records() {
         let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
         let mut vm = Vm::new(&loader);
-        vm.travelling = vec![TravelActor { old: ObjectId(7), class: ClassId(0), properties: Vec::new() }];
+        let name = vm.intern("Carried");
+        vm.travelling = vec![TravelActor { name, class: ClassId(0), properties: Vec::new() }];
         for items in [TravelItems::ArrivedWith, TravelItems::Carried] {
             vm.travel_items = items;
             vm.leave_level("Suburbs-1").unwrap();
-            assert_eq!(vm.travelling.iter().map(|travel| travel.old).collect::<Vec<_>>(), [ObjectId(7)]);
+            assert_eq!(vm.travelling.iter().map(|travel| travel.name).collect::<Vec<_>>(), [name]);
         }
         vm.leave_level("Suburbs-1").unwrap();
         assert!(vm.travelling.is_empty());
@@ -610,16 +454,5 @@ mod tests {
         loader.load_scripts().unwrap();
         let mut vm = Vm::new(Arc::new(loader));
         assert_eq!(vm.package_not_found_text("Extras"), "Can't find file for package 'Extras'");
-    }
-
-    #[test]
-    fn url_portal_before_options() {
-        let url = TravelUrl::parse("suburbs-1#FromHouse?peer?Game=GameTypes.GameSinglePlayer");
-        assert_eq!((url.map.as_str(), url.portal.as_str()), ("suburbs-1", "FromHouse"));
-        assert_eq!(url.options_text(), "?peer?Game=GameTypes.GameSinglePlayer");
-        let url = TravelUrl::parse("intro.fuk?Game=X?Mutator=?Workshop=0#");
-        assert_eq!((url.map.as_str(), url.portal.as_str()), ("intro.fuk", ""));
-        assert_eq!(url.options, ["Game=X", "Mutator=", "Workshop=0"]);
-        assert_eq!(TravelUrl::parse("?Name=Dude#Start").portal, "Start");
     }
 }

@@ -22,12 +22,8 @@ fn save_string_reads_the_source_after_evaluating_the_path() {
     let path = p.function(class, "ChoosePath", 0);
     p.property(path, RESULT, Ty::Str, RETURN);
     let file = "note.txt";
-    let mut code = Script::new().token(Token::Let).token(Token::InstanceVariable).object(field)
-        .token(Token::StringConst).byte(b'B').byte(0).token(Token::Return).token(Token::StringConst);
-    for byte in file.bytes() {
-        code = code.byte(byte);
-    }
-    p.script(path, code.byte(0));
+    p.script(path, Script::new().token(Token::Let).token(Token::InstanceVariable).object(field)
+        .ascii("B").token(Token::Return).ascii(file));
     let probe = p.function(class, PROBE, 0);
     p.script(probe, Script::new().token(Token::Return).token(Token::FinalFunction).object(save)
         .token(Token::InstanceVariable).object(field).token(Token::FinalFunction).object(path)

@@ -1,10 +1,13 @@
-use crate::enums::{ENetMode, EPhysics};
+use crate::enums::{ENetMode, ENetRole, EPhysics};
 use crate::states::{EVENT_NAMES, Event};
-use crate::travel::{DISCONNECT, ETravelType, RESTART, TravelItems, TravelUrl, add_option};
+use crate::travel::{DISCONNECT, PendingLoad, TravelItems, TravelSource, TravelUrl, add_option};
 use crate::volumes::{OldZone, ZoneEvents};
-use crate::{ClassId, Error, HostCommand, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Value, Vm};
+use crate::{ClassId, Error, InteractionOrder, Kind, NameId, ObjectId, LoaderRef, Value, Vm};
 use super::{MAX_TICK, MIN_TICK, add_time};
 use crate::classes;
+
+#[cfg(test)]
+mod login;
 
 const INTERACTIONS: &str = "interactions";
 
@@ -32,44 +35,74 @@ impl PendingTicks {
 }
 
 impl<L: LoaderRef> Vm<L> {
+    pub fn detail_change(&mut self) -> Result<(), (String, &'static str, Error)> {
+        const DETAIL_CHANGE: &str = "DetailChange";
+        let Some(level) = self.level else { return Ok(()) };
+        self.store.set(level, classes::LevelInfo::bHighDetailMode, Value::Bool(crate::HIGH_DETAIL_ACTORS));
+        if let Some(game) = self.store.read_or(level, classes::LevelInfo::Game, None) {
+            self.event(game, DETAIL_CHANGE, []).map_err(|error| (self.store.object(game).path.clone(), DETAIL_CHANGE, error))?;
+        }
+        Ok(())
+    }
+
     pub fn login(&mut self, options: &str) -> Result<Option<(ObjectId, Option<ObjectId>)>, Error> {
         let Some(level) = self.level() else { return Ok(None) };
         let Some(game) = self.store.read_or(level, classes::LevelInfo::Game, None) else { return Ok(None) };
         let Some(class) = self.store.object(game).class else { return Ok(None) };
         let Some(login) = self.find_object_function(game, "Login")? else { return Ok(None) };
-        let mut url = TravelUrl::parse(options);
-        for option in &self.url_options {
-            add_option(&mut url.options, option);
-        }
-        self.add_default_player_options(&mut url);
-        let options = url.options_text();
-        let args = vec![Value::Str(url.portal.clone().into()), Value::Str(options.clone().into()), Value::Str(String::new().into())];
+        let mut request = TravelUrl::parse(options);
+        let url = match &self.pending_load {
+            Some(PendingLoad::New(url) | PendingLoad::Save(url)) => url,
+            Some(PendingLoad::Begun) => &self.level_url,
+            None if request.loads_save() => {
+                self.add_default_player_options(&mut request);
+                &request
+            }
+            None if request.options.is_empty() && request.portal.is_empty() => &self.level_url,
+            None => {
+                for option in &self.level_url.options {
+                    add_option(&mut request.options, option);
+                }
+                &request
+            }
+        };
+        let options = Value::Str(url.options_text().into());
+        let args = [Value::Str(url.portal.as_str().into()), options.clone(), Value::Str("".into())];
         let Some(Value::Object(Some(player))) = self.call(&login, Some(game), class, args)? else { return Ok(None) };
         self.set_player(player)?;
+        self.store.set(player, classes::Actor::Role, Value::Byte(ENetRole::Authority as u8));
+        self.store.set(player, classes::Actor::RemoteRole, Value::Byte(ENetRole::SimulatedProxy as u8));
+        self.store.set(player, classes::PlayerController::ShowFlags, Value::Int(crate::show::PLAYER_SHOW_FLAGS.cast_signed()));
+        self.store.set(player, classes::PlayerController::RendMap, Value::Int(crate::show::PLAYER_REND_MAP));
         if let Some(post_login) = self.find_object_function(game, "PostLogin")? {
-            self.call(&post_login, Some(game), class, [Value::Object(Some(player)), Value::Str(options.into())])?;
+            self.call(&post_login, Some(game), class, [Value::Object(Some(player)), options])?;
         }
-        let pawn = self.store.read_or(player, classes::Controller::Pawn, None);
-        if let Some(pawn) = pawn {
-            self.event(player, Event::TravelPreAccept, Vec::new())?;
-            self.event(pawn, Event::TravelPreAccept, Vec::new())?;
-            let accepted = self.arrive(pawn)?;
+        let pawn = |vm: &Self| vm.store.read_or(player, classes::Controller::Pawn, None);
+        if pawn(self).is_some() {
+            self.event(player, Event::TravelPreAccept, [])?;
+            if let Some(current) = pawn(self) {
+                self.event(current, Event::TravelPreAccept, [])?;
+            }
+            let accepted = self.arrive(player)?;
             for &actor in accepted.iter().rev() {
                 self.event(actor, Event::TravelPreAccept, Vec::new())?;
             }
-            self.event(game, Event::AcceptInventory, [Value::Object(Some(pawn))])?;
+            if let Some(current_game) = self.store.read_or(level, classes::LevelInfo::Game, None) {
+                self.event(current_game, Event::AcceptInventory, [Value::Object(pawn(self))])?;
+            }
             for &actor in accepted.iter().rev() {
                 self.event(actor, Event::TravelPostAccept, Vec::new())?;
             }
             self.event(player, Event::TravelPostAccept, Vec::new())?;
         }
-        if url.has_option(DISCONNECT) {
+        if request.has_option(DISCONNECT) {
             self.disconnected()?;
         }
-        Ok(Some((player, pawn)))
+        Ok(Some((player, pawn(self))))
     }
 
     pub(crate) fn load_level(&mut self, map: p2_package::PackageId) -> Result<Vec<ObjectId>, Error> {
+        self.pending_load = None;
         let mut actors = Vec::new();
         for export in 0..self.loader.package(map).package.exports.len() {
             let object = self.load_object(map, export)?;
@@ -88,7 +121,7 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.build_world(map);
-        self.map_name = self.loader.package(map).name.clone();
+        self.level_url.map = self.loader.package(map).name.clone();
         Ok(actors)
     }
 
@@ -102,20 +135,22 @@ impl<L: LoaderRef> Vm<L> {
         let loading = self.options.level_loading.take();
         let mut actors = loaded?;
         if let Some(loading) = loading {
-            let map_name = self.map_name.clone();
+            let map_name = self.level_url.map.clone();
             self.set_config_string(crate::config::SYSTEM, crate::config::LEVEL_LOADING_DATA, &map_name, &loading.actors.to_string());
         }
         self.diagnostics.retail_gaps = Some(self.retail_gaps(&actors));
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         let mut url = TravelUrl::parse(options);
         url.options.retain(|option| !option.eq_ignore_ascii_case(DISCONNECT));
+        if self.viewport().is_none() && !crate::is_entry_map(&self.level_url.map) {
+            self.add_default_player_options(&mut url);
+        }
         let game_class = self.level_game_class(level, &url).unwrap_or(game_class);
         let own_depth = self.store.read_or(level, classes::LevelInfo::HubStackLevel, 0);
         self.store.set(level, classes::LevelInfo::HubStackLevel, Value::Int(url.hub_stack_level(self.left_hub_stack_level, own_depth)));
-        let options = url.options_text();
-        self.url_options.clone_from(&url.options);
-        self.last_url_options = url.options;
-        self.url_portal = url.portal;
+        self.level_address = Some(self.parse_level_address(options));
+        url.map = std::mem::take(&mut self.level_url.map);
+        self.level_url = url.clone();
         crate::natives::update_time(self, level);
         let default_volume = self.default_physics_volume()?;
         if let Some(volume) = default_volume.filter(|volume| !actors.contains(volume)) {
@@ -134,8 +169,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         self.store.set(level, classes::LevelInfo::Game, Value::Object(game));
         if self.store.read_or(level, classes::LevelInfo::bBegunPlay, false) {
-            let begun = self.post_load_game().into_iter().map(|(path, e)| (path, EVENT_NAMES[Event::PostLoadGame as usize], e));
-            errors.extend(begun);
+            self.pending_load = Some(PendingLoad::Begun);
             return Ok(errors);
         }
         if let Some(game) = game.filter(|game| !actors.contains(game)) {
@@ -147,7 +181,7 @@ impl<L: LoaderRef> Vm<L> {
         self.store.set(level, classes::LevelInfo::bBegunPlay, Value::Bool(true));
         self.store.set(level, classes::LevelInfo::bStartup, Value::Bool(true));
         if let Some(game) = game {
-            errors.extend(self.init_game(game, options, &actors));
+            errors.extend(self.init_game(game, &mut url, &actors));
         }
         let starts = |vm: &Self, actor: ObjectId| !vm.store.is_deleted(actor) && !vm.store.read_or(actor, classes::Actor::bScriptInitialized, false);
         for event in [Event::PreBeginPlay, Event::BeginPlay, Event::PostBeginPlay, Event::PostNetBeginPlay, Event::SetInitialState] {
@@ -204,12 +238,13 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.store.set(level, classes::LevelInfo::bStartup, Value::Bool(false));
+        self.pending_load = Some(PendingLoad::New(url));
         Ok(errors)
     }
 
-    fn init_game(&mut self, game: ObjectId, options: String, actors: &[ObjectId]) -> Vec<(String, &'static str, Error)> {
+    fn init_game(&mut self, game: ObjectId, url: &mut TravelUrl, actors: &[ObjectId]) -> Vec<(String, &'static str, Error)> {
         let mut errors = Vec::new();
-        let rewritten = match self.event_outs(game, Event::InitGame, vec![Value::Str(options.into()), Value::Str(String::new().into())]) {
+        let rewritten = match self.event_outs(game, Event::InitGame, vec![Value::Str(url.options_text().into()), Value::Str(String::new().into())]) {
             Ok(outs) => outs.and_then(|outs| outs.into_iter().next()),
             Err(e) => {
                 errors.push((self.store.object(game).path.clone(), EVENT_NAMES[Event::InitGame as usize], e));
@@ -218,8 +253,7 @@ impl<L: LoaderRef> Vm<L> {
         };
         if let Some(Value::Str(rewritten)) = rewritten {
             for option in TravelUrl::parse(&rewritten).options {
-                add_option(&mut self.url_options, &option);
-                add_option(&mut self.last_url_options, &option);
+                add_option(&mut url.options, &option);
             }
         }
         if self.net_mode() != Some(ENetMode::Standalone) || self.store.read_or(game, classes::GameInfo::bGameHighDetail, true) {
@@ -293,9 +327,8 @@ impl<L: LoaderRef> Vm<L> {
                 };
                 self.store.set(level, classes::LevelInfo::NextSwitchCountdown, Value::Float(countdown));
                 if countdown <= 0.0 {
-                    let current = TravelUrl { map: self.map_name.clone(), options: self.last_url_options.clone(), portal: self.url_portal.clone() };
-                    self.travel_items = TravelItems::from(self.store.read_or(level, classes::LevelInfo::bNextItems, false)).for_url(&url);
-                    self.host.commands.push(HostCommand::Travel(server_travel_url(&url, &current).text()));
+                    let items = TravelItems::from(self.store.read_or(level, classes::LevelInfo::bNextItems, false));
+                    self.queue_travel(&url, TravelSource::Server, items);
                     self.store.set(level, classes::LevelInfo::NextURL, Value::Str(String::new().into()));
                 }
             }
@@ -393,15 +426,6 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
-fn server_travel_url(next: &str, current: &TravelUrl) -> TravelUrl {
-    let next = TravelUrl::parse(next);
-    let mut target = if next.has_option(RESTART) { current.clone() } else { next.resolve(&current.options, ETravelType::Relative) };
-    if target.map.is_empty() {
-        target.map.clone_from(&current.map);
-    }
-    target
-}
-
 fn attach_target(wanted: NameId, actors: &[ObjectId], tags: &[NameId]) -> Option<ObjectId> {
     if wanted == NameId::NONE {
         return None;
@@ -411,8 +435,9 @@ fn attach_target(wanted: NameId, actors: &[ObjectId], tags: &[NameId]) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{attach_target, server_travel_url};
+    use super::attach_target;
     use crate::{NameId, ObjectId, TravelUrl};
+    use crate::travel::TravelSource;
 
     #[test]
     fn pending_ticks_preserve_finished_owners_when_new_actors_join() {
@@ -432,10 +457,11 @@ mod tests {
     fn server_travel_keeps_the_level_url_and_restart_reloads_it() {
         let options = ["Game=GameTypes.GameSinglePlayer", "peer", "Name=Player"].map(String::from).to_vec();
         let current = TravelUrl { map: "suburbs-1".to_owned(), options, portal: String::new() };
-        assert_eq!(server_travel_url("suburbs-2#FromSuburbs1", &current).text(), "suburbs-2?Game=GameTypes.GameSinglePlayer?Name=Player#FromSuburbs1");
-        assert_eq!(server_travel_url("?Game=Extra.Game", &current).text(), "suburbs-1?Game=Extra.Game?Name=Player");
-        assert_eq!(server_travel_url("?Restart", &current), current);
-        assert_eq!(server_travel_url("suburbs-2?restart", &current), current);
+        let next = |url| TravelSource::Server.browse(url, &current).unwrap();
+        assert_eq!(next("suburbs-2#FromSuburbs1").text(), "suburbs-2?Game=GameTypes.GameSinglePlayer?Name=Player#FromSuburbs1");
+        assert_eq!(next("?Game=Extra.Game").text(), "suburbs-1?Game=Extra.Game?Name=Player");
+        assert_eq!(next("?Restart"), current);
+        assert_eq!(next("suburbs-2?restart"), current);
     }
 
     #[test]

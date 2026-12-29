@@ -88,6 +88,11 @@ impl ObjectFilter<'_> {
             Self::Class(None) => "",
         }
     }
+
+    fn matches(self, vm: &Vm<impl LoaderRef>, object: ObjectId) -> bool {
+        let class = self.name(&vm.store);
+        class.is_empty() || vm.store.name(vm.store.object(object).class_name).eq_ignore_ascii_case(class) || vm.store.is_a(object, class) || vm.stub_is_a(object, class)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -577,7 +582,7 @@ impl<L: LoaderRef> Vm<L> {
             Value::Array(items) if field.array_dim > 1 => items.into_iter().next(),
             value => Some(value),
         };
-        first.map_or_else(String::new, |value| self.item_text(&field.ty, class.layout.enum_names(index), &value, Port::Plain))
+        first.map_or_else(String::new, |value| self.item_text(&field.ty, class.layout.enum_names(index), &value, Port::Plain, None))
     }
 
     pub(crate) fn value_text(&self, value: &Value) -> String {
@@ -593,16 +598,31 @@ impl<L: LoaderRef> Vm<L> {
         }
     }
 
-    fn export_text(&self, layout: &StructLayout, value: &Value) -> String {
+    fn export_text(&self, layout: &StructLayout, value: &Value, default: Option<&Value>) -> String {
         let members = struct_members(layout, value);
+        let defaults = default.map(|value| struct_members(layout, value)).unwrap_or_default();
         let mut texts = Vec::new();
         for (index, (field, member)) in layout.properties.iter().zip(&members).enumerate().filter(|(_, (field, _))| ported(field)) {
             let names = layout.enum_names(index);
+            let default = defaults.get(index);
             match member {
                 Value::Array(items) if field.array_dim > 1 => {
-                    texts.extend(items.iter().enumerate().map(|(i, item)| format!("{}[{i}]={}", field.name, self.item_text(&field.ty, names, item, Port::Delimited))));
+                    for (i, item) in items.iter().enumerate() {
+                        let base = match default {
+                            Some(Value::Array(values)) => values.get(i),
+                            _ => None,
+                        };
+                        if base != Some(item) {
+                            let text = self.item_text(&field.ty, names, item, Port::Delimited, base);
+                            texts.push(format!("{}[{i}]={text}", field.name));
+                        }
+                    }
                 }
-                member => texts.push(format!("{}={}", field.name, self.item_text(&field.ty, names, member, Port::Delimited))),
+                member if default != Some(member) => {
+                    let text = self.item_text(&field.ty, names, member, Port::Delimited, default);
+                    texts.push(format!("{}={text}", field.name));
+                }
+                _ => {}
             }
         }
         format!("({})", texts.join(","))
@@ -620,10 +640,10 @@ impl<L: LoaderRef> Vm<L> {
         let field = &layout.properties[index];
         let value = if field.array_dim > 1 { self.store.element_of(object, name, 0) } else { self.store.get(object, name) };
         let Some(value) = value else { return String::new() };
-        self.item_text(&field.ty, layout.enum_names(index), &value, Port::Plain)
+        self.item_text(&field.ty, layout.enum_names(index), &value, Port::Plain, None)
     }
 
-    fn item_text(&self, ty: &Type, enum_names: Option<&[String]>, value: &Value, port: Port) -> String {
+    pub(crate) fn item_text(&self, ty: &Type, enum_names: Option<&[String]>, value: &Value, port: Port, default: Option<&Value>) -> String {
         match (ty, value) {
             (Type::Byte, &Value::Byte(byte)) if enum_names.is_some() => {
                 enum_names.and_then(|names| names.get(usize::from(byte))).map_or_else(|| INVALID_ENUM.to_owned(), Clone::clone)
@@ -631,9 +651,13 @@ impl<L: LoaderRef> Vm<L> {
             (Type::Object | Type::Class, &Value::Object(Some(object))) => self.object_export_text(object),
             (Type::Str | Type::String, Value::Str(text)) if port == Port::Delimited => format!("\"{text}\""),
             (Type::Name, &Value::Name(name)) if port == Port::Delimited => format!("\"{}\"", self.store.name(name)),
-            (Type::Struct(layout), _) => self.export_text(layout, value),
+            (Type::Struct(layout), _) => self.export_text(layout, value, default),
             (Type::Array(inner), Value::Array(items)) => {
-                let items: Vec<String> = items.iter().map(|item| self.item_text(inner, enum_names, item, Port::Delimited)).collect();
+                let defaults = match default {
+                    Some(Value::Array(values)) => values.as_slice(),
+                    _ => &[],
+                };
+                let items: Vec<String> = items.iter().enumerate().map(|(i, item)| self.item_text(inner, enum_names, item, Port::Delimited, defaults.get(i))).collect();
                 format!("({})", items.join(","))
             }
             _ => self.value_text(value),
@@ -643,16 +667,20 @@ impl<L: LoaderRef> Vm<L> {
     pub(crate) fn import_property_text(&mut self, object: ObjectId, name: &str, text: &str) {
         let Some(class) = self.store.object(object).class else { return };
         let Some(index) = self.store.property_index(class, name) else { return };
+        self.import_element_text(object, class, index, 0, text);
+    }
+
+    pub(crate) fn import_element_text(&mut self, object: ObjectId, class: ClassId, index: usize, element: usize, text: &str) {
         let layout = Arc::clone(&self.store.class(class).layout);
         let field = &layout.properties[index];
-        let element = field.array_dim > 1;
-        let current = if element { self.store.element_of(object, name, 0) } else { self.store.get(object, name) };
+        let fixed = field.array_dim > 1;
+        let current = if fixed { self.store.element_of(object, &*field.name, element) } else { self.store.property_at(object, index) };
         let Some(mut value) = current else { return };
         self.import_text(&field.ty, TypeDetail::of(&layout, index), text, Port::Plain, &mut value);
-        if element {
-            self.store.set_element(object, name, 0, value);
+        if fixed {
+            self.store.set_element(object, &*field.name, element, value);
         } else {
-            self.store.set(object, name, value);
+            self.store.set_property_at(object, index, value);
         }
     }
 
@@ -847,16 +875,17 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn find_in_any_package(&mut self, path: &str, class: &str) -> Option<ObjectId> {
+        let filter = ObjectFilter::Named(class);
         if path.contains('.') {
-            return self.find_object_by_path(ObjectPath::Literal(path), ObjectFilter::Named(class));
+            return self.find_object_by_path(ObjectPath::Literal(path), filter);
         }
-        let packages: Vec<String> = self.loader.package_names().filter_map(|package| self.loader.loaded_id(package)).map(|id| self.loader.package(id).name.clone()).collect();
-        for package in packages {
-            if let Some(found) = self.find_object_by_path(ObjectPath::Literal(&format!("{package}.{path}")), ObjectFilter::Named(class)) {
-                return Some(found);
-            }
-        }
-        None
+        let name = crate::lower_lookup(&self.store.name_ids, path)?;
+        self.newest_registered(filter, |object| object.name == name)
+    }
+
+    fn newest_registered(&self, filter: ObjectFilter<'_>, matches: impl Fn(&crate::Object) -> bool) -> Option<ObjectId> {
+        // Registrations go to the head of the name chain. Departed objects still have slots.
+        self.store.object_ids.values().copied().filter(|&id| matches(self.store.object(id)) && filter.matches(self, id)).max()
     }
 
     pub(crate) fn set_property_text(&mut self, object: ObjectId, name: &str, text: &str) {
@@ -889,33 +918,15 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn find_object_by_path(&mut self, name: ObjectPath<'_>, filter: ObjectFilter<'_>) -> Option<ObjectId> {
         let path = name.read(&self.host.configs)?;
-        let same_path = |vm: &Self, o: ObjectId| vm.store.object(o).path.eq_ignore_ascii_case(path);
-        let of_class = |vm: &Self, o: ObjectId| {
-            let class = filter.name(&vm.store);
-            class.is_empty() || vm.store.name(vm.store.object(o).class_name).eq_ignore_ascii_case(class) || vm.store.is_a(o, class) || vm.stub_is_a(o, class)
-        };
         let key = &mut self.script.lookups.object_path_key;
         key.clear();
         key.push_str(path);
         key.make_ascii_lowercase();
-        if let Some(&first) = self.store.object_ids.get(key.as_str()) {
-            if of_class(self, first) {
-                return Some(first);
-            }
-            if let Some(found) = self.object_ids().find(|&o| same_path(self, o) && of_class(self, o)) {
-                return Some(found);
-            }
+        let &first = self.store.object_ids.get(key.as_str())?;
+        if filter.matches(self, first) {
+            return Some(first);
         }
-        match self.export_class(path, filter.name(&self.store)) {
-            Some(Some(export_class)) => {
-                let path = match name {
-                    ObjectPath::Literal(path) => Cow::Borrowed(path),
-                    ObjectPath::Setting(..) => Cow::Owned(path.to_owned()),
-                };
-                Some(self.stub(&path, &export_class)).filter(|&found| of_class(self, found))
-            }
-            _ => None,
-        }
+        self.newest_registered(filter, |object| object.path.eq_ignore_ascii_case(path))
     }
 
     pub(crate) fn resolve_name<'a>(&self, name: &'a str) -> Option<Cow<'a, str>> {
@@ -1263,17 +1274,17 @@ impl<L: LoaderRef> Vm<L> {
             let names = layout.enum_names(index);
             match (&field.ty, self.store.memory.read_field(&slot, &mem)) {
                 (Type::Array(inner), Value::Array(items)) => {
-                    let texts: Vec<String> = items.iter().map(|item| self.item_text(inner, names, item, Port::Plain)).collect();
+                    let texts: Vec<String> = items.iter().map(|item| self.item_text(inner, names, item, Port::Plain, None)).collect();
                     self.write_config(&file, &section, &field.name, &texts);
                 }
                 (ty, Value::Array(items)) if field.array_dim > 1 => {
                     for (i, item) in items.iter().enumerate() {
-                        let text = self.item_text(ty, names, item, Port::Plain);
+                        let text = self.item_text(ty, names, item, Port::Plain, None);
                         self.set_config_string(&file, &section, &format!("{}[{i}]", field.name), &text);
                     }
                 }
                 (ty, value) => {
-                    let text = self.item_text(ty, names, &value, Port::Plain);
+                    let text = self.item_text(ty, names, &value, Port::Plain, None);
                     self.set_config_string(&file, &section, &field.name, &text);
                 }
             }
@@ -1339,7 +1350,7 @@ pub(crate) fn unquote(value: &str) -> &str {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Port {
+pub(crate) enum Port {
     Plain,
     Delimited,
 }
@@ -1356,7 +1367,7 @@ impl<'a> TypeDetail<'a> {
     }
 }
 
-fn ported(field: &FieldLayout) -> bool {
+pub(crate) fn ported(field: &FieldLayout) -> bool {
     field.array_dim > 0 && (field.flags & CPF_EDIT != 0 || field.flags & (CPF_NATIVE | CPF_TRANSIENT) == 0) && !field.name.eq_ignore_ascii_case(UNEXPORTED_MEMBER)
 }
 
@@ -1499,6 +1510,8 @@ fn viewport_size_keys(fullscreen: bool) -> [String; 2] {
 
 #[cfg(test)]
 mod tests {
+    mod calls;
+
     use p2_package::{Ini, Loader, NAME_CLASS, NAME_CORE};
     use p2_script::flags::CLASS_CONFIG;
 
@@ -1899,13 +1912,13 @@ Slots=(Name=\"A\")
         let loader = Loader::new(&empty, &[]).unwrap();
         let vm = Vm::new(&loader);
         let layout = item_layout();
-        assert_eq!(vm.export_text(&layout, &item(1, 2, ["a", "b", "c"], 5, 6)), "(R=1,G=2,Text[0]=\"a\",Text[1]=\"b\",Text[2]=\"c\",Shown=6)");
+        assert_eq!(vm.export_text(&layout, &item(1, 2, ["a", "b", "c"], 5, 6), None), "(R=1,G=2,Text[0]=\"a\",Text[1]=\"b\",Text[2]=\"c\",Shown=6)");
         let names: Vec<String> = ["MRL_Low", "MRL_High"].map(str::to_owned).into();
-        assert_eq!(vm.item_text(&Type::Byte, Some(&names), &Value::Byte(1), Port::Plain), "MRL_High");
-        assert_eq!(vm.item_text(&Type::Byte, Some(&names), &Value::Byte(5), Port::Plain), "(INVALID)");
+        assert_eq!(vm.item_text(&Type::Byte, Some(&names), &Value::Byte(1), Port::Plain, None), "MRL_High");
+        assert_eq!(vm.item_text(&Type::Byte, Some(&names), &Value::Byte(5), Port::Plain, None), "(INVALID)");
         let list = Value::Array(vec![Value::Byte(0), Value::Byte(1)]);
-        assert_eq!(vm.item_text(&Type::Array(Box::new(Type::Byte)), Some(&names), &list, Port::Plain), "(MRL_Low,MRL_High)");
-        assert_eq!(vm.item_text(&Type::Str, None, &Value::Str("a b".into()), Port::Plain), "a b");
+        assert_eq!(vm.item_text(&Type::Array(Box::new(Type::Byte)), Some(&names), &list, Port::Plain, None), "(MRL_Low,MRL_High)");
+        assert_eq!(vm.item_text(&Type::Str, None, &Value::Str("a b".into()), Port::Plain, None), "a b");
     }
 
     #[test]
@@ -1917,14 +1930,14 @@ Slots=(Name=\"A\")
         let mut vm = fixture_vm(&package, "config-class-import");
         let pawn = vm.find_class("Fixture", "Pawn").unwrap();
         let pawn = Value::Object(Some(vm.class_object(pawn)));
-        let actors = ObjectClass { class: NAME_CLASS.into(), meta_class: Some("Actor".into()) };
+        let actors = ObjectClass { class: NAME_CLASS.into(), meta_class: Some("Actor".into()), travel_actor: false };
         let classes = TypeDetail { enum_names: None, class: Some(&actors) };
         let mut import = |text: &str, start: Value| imported(&mut vm, &Type::Class, classes, text, Port::Plain, start);
         assert_eq!(import("Class'Fixture.Pawn'", Value::Object(None)), (pawn.clone(), Some("".into())));
         assert_eq!(import("Fixture.Pawn)x", Value::Object(None)), (pawn.clone(), Some("x".into())));
         assert_eq!(import("Class'Fixture.Other'", pawn.clone()), (Value::Object(None), Some("".into())));
         assert_eq!(import("Nowhere'Fixture.Pawn'", pawn.clone()), (pawn.clone(), None));
-        let textures = ObjectClass { class: "Texture".into(), meta_class: None };
+        let textures = ObjectClass { class: "Texture".into(), meta_class: None, travel_actor: false };
         let detail = TypeDetail { enum_names: None, class: Some(&textures) };
         assert_eq!(imported(&mut vm, &Type::Object, detail, "Fixture.Pawn", Port::Plain, pawn.clone()), (Value::Object(None), None));
         let field = |name: &str, ty: Type| FieldLayout { name: name.into(), array_dim: 1, flags: 0, ty };

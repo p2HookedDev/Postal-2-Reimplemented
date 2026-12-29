@@ -14,6 +14,9 @@ const EYE: &str = "SeenLocation";
 const ANGLE: &str = "SeenRotation";
 const WORLD: &str = "WorldToScreen";
 const SCREEN: &str = "ScreenToWorld";
+const SELECTED: &str = "Selected";
+const MOVED: &str = "MovedController";
+const LATER: &str = "Later";
 const PORTAL: &str = "DrawPortal";
 const PORTAL_CALL: &str = "ShowPortal";
 const ORIGIN: Vector = Vector::new(1.0, 2.0, 3.0);
@@ -37,9 +40,9 @@ fn scene(tag: &str) -> Scene {
         p.property(r, name, Ty::Int, 0);
     }
     let canvas = p.class(CANVAS, None);
-    p.property(canvas, VIEWPORT, Ty::Object, 0);
+    let canvas_view = p.property(canvas, VIEWPORT, Ty::Object, 0);
     let interaction = p.class(INTERACTION, None);
-    p.property(interaction, "ViewportOwner", Ty::Object, 0);
+    let owner_view = p.property(interaction, "ViewportOwner", Ty::Object, 0);
     let portal = p.native_function(canvas, PORTAL, 480);
     for (index, ty) in [Ty::Int, Ty::Int, Ty::Int, Ty::Int, Ty::Object, Ty::Struct(v), Ty::Struct(r), Ty::Int, Ty::Bool].into_iter().enumerate() {
         let flags = if index < 7 { CPF_PARM } else { CPF_PARM | CPF_OPTIONAL_PARM };
@@ -53,25 +56,43 @@ fn scene(tag: &str) -> Scene {
     p.script(show, code.token(Token::NoObject).token(Token::VectorConst).int(0).int(0).int(0)
         .token(Token::RotationConst).int(0).int(0).int(0).token(Token::Nothing).token(Token::False)
         .token(Token::EndFunctionParms).return_void());
-    for owner in [canvas, interaction] {
+    let pc = p.class(CONTROLLER, None);
+    let location = p.property(pc, "Location", Ty::Struct(v), 0);
+    p.property(pc, "Rotation", Ty::Struct(r), 0);
+    for (owner, slot) in [(canvas, canvas_view), (interaction, owner_view)] {
+        let moved = p.property(owner, MOVED, Ty::Object, 0);
+        let turn = p.function(owner, "Turn", 0);
+        p.script(turn, Script::new().token(Token::Let).context_field(moved, location, 12)
+            .token(Token::VectorConst).int(0).int(0).int(0)
+            .token(Token::Return).token(Token::RotationConst).int(4).int(5).int(6));
+        let [point, eye] = [SELECTED, LATER].map(|field| {
+            let other = p.property(owner, field, Ty::Object, 0);
+            let f = p.function(owner, &format!("Select{field}"), 0);
+            p.script(f, Script::new().token(Token::Let).token(Token::InstanceVariable).object(slot)
+                .token(Token::InstanceVariable).object(other).token(Token::Return)
+                .token(Token::VectorConst).int(0).int(0).int(0));
+            f
+        });
         for name in [SCREEN, WORLD] {
             let native = p.native_function(owner, name, 0);
             p.property(native, "Point", Ty::Struct(v), CPF_PARM);
             p.property(native, "CameraLocation", Ty::Struct(v), CPF_PARM | CPF_OPTIONAL_PARM);
             p.property(native, "CameraRotation", Ty::Struct(r), CPF_PARM | CPF_OPTIONAL_PARM);
             p.property(native, "ReturnValue", Ty::Struct(v), CPF_PARM | CPF_RETURN_PARM);
+            let switch = p.function(owner, &format!("Switch{name}"), 0);
+            p.script(switch, Script::new().token(Token::Return).token(Token::FinalFunction).object(native)
+                .token(Token::FinalFunction).object(point).token(Token::EndFunctionParms)
+                .token(Token::FinalFunction).object(eye).token(Token::EndFunctionParms)
+                .token(Token::Nothing).token(Token::EndFunctionParms));
             let caller = p.function(owner, &format!("Call{name}"), 0);
             let point = p.property(caller, "Input", Ty::Struct(v), CPF_PARM);
             p.script(caller, Script::new().token(Token::Return).token(Token::FinalFunction).object(native)
                 .token(Token::LocalVariable).object(point).token(Token::Nothing)
-                .token(Token::RotationConst).int(4).int(5).int(6).token(Token::EndFunctionParms));
+                .token(Token::FinalFunction).object(turn).token(Token::EndFunctionParms).token(Token::EndFunctionParms));
         }
     }
     let viewport = p.class(VIEWPORT, None);
     p.property(viewport, "Actor", Ty::Object, 0);
-    let pc = p.class(CONTROLLER, None);
-    p.property(pc, "Location", Ty::Struct(v), 0);
-    p.property(pc, "Rotation", Ty::Struct(r), 0);
     let fov = p.property(pc, "FovAngle", Ty::Float, 0);
     let event = p.function(pc, "PlayerCalcView", FUNC_EVENT);
     let mut code = Script::new();
@@ -141,14 +162,48 @@ fn bytecode_preserves_a_skipped_eye_and_returns_the_projected_vector() {
         ] {
             vm.store.set(player, EYE, Value::Vector(Vector::ZERO));
             vm.store.set(player, ANGLE, Value::Rotator(Rotator::ZERO));
+            vm.store.set(receiver, MOVED, Object(Some(player)));
+            vm.store.set(player, classes::Actor::Location, Value::Vector(ORIGIN));
             let f = vm.find_function(class, &format!("Call{name}")).unwrap().unwrap();
             let Some(Value::Vector(result)) = vm.call(&f, Some(receiver), class, [Value::Vector(point.into())]).unwrap() else { panic!() };
             assert_eq!(vm.store.get(player, EYE), Some(Value::Vector(ORIGIN)));
+            assert_eq!(vm.store.get(player, classes::Actor::Location), Some(Value::Vector(Vector::ZERO)));
             assert_eq!(vm.store.get(player, ANGLE), Some(Value::Rotator([4, 5, 6].into())));
             assert!((result - Vector::from(expected)).size() < 0.001, "{name} {result:?}");
         }
     }
     assert!(vm.diagnostics.missing_natives.is_empty());
+}
+
+#[test]
+fn projection_selects_the_controller_between_point_and_eye_expressions() {
+    let Scene { mut vm, canvas, interaction, player, local } = scene("projection-evaluation");
+    let owned = vm.store.read_or(canvas, classes::Canvas::Viewport, None).unwrap();
+    let host = vm.viewport().unwrap();
+    for mode in [crate::FunctionProfiling::Off, crate::FunctionProfiling::On] {
+        vm.profile_functions(mode);
+        for receiver in [canvas, interaction] {
+            let class = vm.store.object(receiver).class.unwrap();
+            for name in [SCREEN, WORLD] {
+                let f = vm.find_function(class, &format!("Switch{name}")).unwrap().unwrap();
+                for (first, second, selected, skipped) in [(owned, host, player, local), (host, owned, local, player)] {
+                    vm.store.set(receiver, SELECTED, Object(Some(first)));
+                    vm.store.set(receiver, LATER, Object(Some(second)));
+                    for pc in [player, local] {
+                        vm.store.set(pc, EYE, Value::Vector(ORIGIN));
+                    }
+                    vm.call(&f, Some(receiver), class, []).unwrap();
+                    assert_eq!(vm.store.get(selected, EYE), Some(Value::Vector(Vector::ZERO)));
+                    assert_eq!(vm.store.get(skipped, EYE), Some(Value::Vector(ORIGIN)));
+                }
+            }
+        }
+    }
+    vm.store.set(canvas, SELECTED, Object(None));
+    let class = vm.store.object(canvas).class.unwrap();
+    let f = vm.find_function(class, &format!("Switch{WORLD}")).unwrap().unwrap();
+    vm.call(&f, Some(canvas), class, []).unwrap();
+    assert_eq!(vm.store.get(canvas, classes::Canvas::Viewport), Some(Object(None)));
 }
 
 #[test]

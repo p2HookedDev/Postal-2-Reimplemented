@@ -76,6 +76,8 @@ impl<L: LoaderRef> Vm<L> {
         let tags = read_properties(source.package, &mut r, &layout)?;
         self.apply(source.package, package, &layout, mem_layout, &mut defaults, tags.values);
         let class_path = format!("{}.{}", loaded.name, source.package.name(entry.object_name));
+        // Config and localized defaults can refer to the class being loaded.
+        let class_object = self.stub(&class_path, CLASS);
         let config_file = config_file_name(source.package.name(class.config_name));
         let config = class.flags & CLASS_CONFIG != 0;
         if config {
@@ -90,7 +92,6 @@ impl<L: LoaderRef> Vm<L> {
         }
 
         let name = self.intern(source.package.name(entry.object_name));
-        let class_object = self.stub(&class_path, CLASS);
         let id = ClassId(self.store.classes.len() as u32);
         let mut index = FxHashMap::default();
         for (i, field) in layout.properties.iter().enumerate() {

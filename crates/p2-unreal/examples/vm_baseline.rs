@@ -283,8 +283,31 @@ fn measure<F: FnMut(usize) -> i64>(work: impl Copy + std::fmt::Debug, prepare: i
     report(work, "warm", BATCH, samples, warm);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Suite {
+    All,
+    Radius,
+    Dispatch,
+}
+
+impl Suite {
+    fn includes(self, work: Work) -> bool {
+        match self {
+            Self::All => true,
+            Self::Radius => matches!(work, Work::CollidingActors),
+            Self::Dispatch => matches!(work, Work::Property | Work::Virtual | Work::Output | Work::Alternating
+                | Work::Overflow | Work::StringWide | Work::PickTarget),
+        }
+    }
+}
+
 fn main() {
-    let radius_only = std::env::args().skip(1).any(|arg| arg == "--radius");
+    let suite = match std::env::args().nth(1).as_deref() {
+        Some("--radius") => Suite::Radius,
+        Some("--dispatch") => Suite::Dispatch,
+        None => Suite::All,
+        Some(other) => panic!("unknown suite {other}, expected --radius or --dispatch"),
+    };
     let (standard, dispatch) = loaders();
     let lookups = lookup_loader();
     let controllers = targets::loader();
@@ -294,7 +317,7 @@ fn main() {
         Work::Alternating, Work::Overflow, Work::Delegate, Work::StringWrite, Work::ObjectPath, Work::Fields, Work::Collisions,
         Work::ObjectMiss, Work::UserPath, Work::StringLong, Work::StringWide, Work::LoadedMiss, Work::PickTarget, Work::PickShared,
         Work::CollidingActors] {
-        if radius_only && !matches!(work, Work::CollidingActors) {
+        if !suite.includes(work) {
             continue;
         }
         let loader = match work {
@@ -331,8 +354,10 @@ fn main() {
         };
         measure(work, || prepare(loader.clone(), work), initial, expected);
     }
-    radius::measure_movement(moving);
-    if !radius_only {
+    if suite != Suite::Dispatch {
+        radius::measure_movement(moving);
+    }
+    if suite != Suite::Radius {
         targets::verify(controllers);
     }
 }

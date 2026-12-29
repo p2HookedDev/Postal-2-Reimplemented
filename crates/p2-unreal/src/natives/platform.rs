@@ -4,7 +4,7 @@ use crate::{Error, HostCommand, Kind, LoaderRef, NameId, ObjectId, Value, Vm};
 use super::{Source, bool_arg, int_arg, milliseconds_since_2000, name_arg, str_arg};
 use crate::classes;
 use crate::config::{ConfigFile, ConfigOf, ENGINE_SECTION};
-use crate::travel::TravelItems;
+use crate::travel::{TravelItems, TravelSource};
 
 const FIRST_RUN: &str = "FirstRun";
 const RENDER_DEVICE_KEY: &str = "RenderDevice";
@@ -261,19 +261,19 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
             let country = system_folder_ini(vm, "Version.ini").and_then(|ini| ini.get("Shell.ShellRootWindow", "InstalledCountry").map(str::to_owned));
             Value::Str(country.unwrap_or_else(|| "None".to_owned()).into())
         }
-        group::Platform::SaveConfig | group::Platform::StaticSaveConfig => {
+        group::Platform::SaveConfig => {
             if let Some(this) = this {
-                let of = match vm.store.object(this).class {
-                    Some(class) if native == group::Platform::StaticSaveConfig => ConfigOf::Defaults(class),
-                    _ => ConfigOf::Object(this),
-                };
-                vm.save_config(of);
+                vm.save_config(ConfigOf::Object(this));
             }
             return Ok(None);
         }
-        group::Platform::ResetConfig => {
-            if let Some(class) = this.and_then(|this| vm.store.object(this).class) {
-                vm.reset_config(class)?;
+        group::Platform::StaticSaveConfig | group::Platform::ResetConfig => {
+            if let Some(class) = vm.context_class(this)? {
+                if native == group::Platform::StaticSaveConfig {
+                    vm.save_config(ConfigOf::Defaults(class));
+                } else {
+                    vm.reset_config(class)?;
+                }
             }
             return Ok(None);
         }
@@ -281,23 +281,27 @@ pub(super) fn platform_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Platf
             let path = vm.resolve_path(str_arg(args, 0));
             Value::Int(std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).map_or(-1, |m| m.len() as i32))
         }
-        group::Platform::GetEntryLevel => Value::Object(vm.entry_level().or(vm.level())),
-        group::Platform::GetLocalURL => Value::Str(crate::TravelUrl { map: vm.map_name.clone(), options: vm.url_options.clone(), portal: vm.url_portal.clone() }.text().into()),
+        group::Platform::GetEntryLevel => Value::Object(vm.entry_level()),
+        group::Platform::GetLocalURL => Value::Str(vm.local_url(this).into()),
         group::Platform::GetMillisecondsFrom => Value::Vector(milliseconds_since_2000(vm, this).into()),
         group::Platform::ClientTravel => {
-            vm.diagnostics.log.push(format!("ClientTravel {}", str_arg(args, 0)));
             let Some(this) = this.filter(|&this| vm.store.read_or(this, classes::PlayerController::Player, None).is_some()) else { return Ok(None) };
-            vm.event(this, crate::states::Event::PreClientTravel, Vec::new())?;
-            let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.last_url_options, crate::ETravelType::from_byte(int_arg(args, 1) as u8)).text();
-            vm.host.commands.push(HostCommand::Travel(url));
-            vm.travel_items = TravelItems::from(bool_arg(args, 2)).for_url(str_arg(args, 0));
+            vm.event(this, crate::states::Event::PreClientTravel, [])?;
+            // The callback can change Player. Skip invalid viewport casts instead of aborting.
+            if !vm.store.read_or(this, classes::PlayerController::Player, None).is_some_and(|player| vm.is_viewport(player)) {
+                return Ok(None);
+            }
+            vm.diagnostics.log.push(format!("ClientTravel {}", str_arg(args, 0)));
+            let kind = crate::ETravelType::from_byte(int_arg(args, 1) as u8);
+            vm.queue_travel(str_arg(args, 0), TravelSource::Client(kind), TravelItems::from(bool_arg(args, 2)));
             return Ok(None);
         }
         group::Platform::Travel => {
+            if this.is_none() || this != vm.host.client.master || vm.viewport().is_none() {
+                return Ok(None);
+            }
             vm.diagnostics.log.push(format!("Travel {}", str_arg(args, 0)));
-            let url = crate::TravelUrl::parse(str_arg(args, 0)).resolve(&vm.last_url_options, crate::ETravelType::Absolute).text();
-            vm.host.commands.push(HostCommand::Travel(url));
-            vm.travel_items = TravelItems::Nothing.for_url(str_arg(args, 0));
+            vm.queue_travel(str_arg(args, 0), TravelSource::Client(crate::ETravelType::Absolute), TravelItems::Nothing);
             return Ok(None);
         }
         group::Platform::Log => {
@@ -431,7 +435,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain
             String::new()
         }
         Command::Disconnect => {
-            vm.host.commands.push(HostCommand::Travel(format!("{}?{}", crate::entry::ENTRY_MAP, crate::travel::DISCONNECT)));
+            vm.queue_travel(&format!("{}?{}", crate::entry::ENTRY_MAP, crate::travel::DISCONNECT), TravelSource::Verbatim, TravelItems::Nothing);
             String::new()
         }
         Command::ShowMouse | Command::HideMouse => {
@@ -449,8 +453,7 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain
             String::new()
         }
         Command::Open => {
-            vm.host.commands.push(HostCommand::Travel(rest.trim().to_owned()));
-            vm.travel_items = TravelItems::Nothing.for_url(rest.trim());
+            vm.queue_travel(rest.trim(), TravelSource::Verbatim, TravelItems::Nothing);
             String::new()
         }
         Command::SaveGame => {
@@ -488,6 +491,9 @@ fn console_command<L: LoaderRef>(vm: &mut Vm<L>, command: &str, chain: ExecChain
     };
     Ok((answer, true))
 }
+
+#[cfg(test)]
+mod travel_results;
 
 #[cfg(test)]
 mod tests {
@@ -593,17 +599,16 @@ mod tests {
         assert_eq!(vm.call_native("GetBuildDate", None, &mut []).unwrap(), text("Apr 17 2023 17:33:07"));
         assert_eq!(vm.call_native("GetCountryCode", None, &mut []).unwrap(), text("None"));
         assert_eq!(vm.call_native("FileSize", None, &mut [Value::Str("NoSuchDir\\NoSuchFile.u".to_owned().into())]).unwrap(), Some(Value::Int(-1)));
-        vm.map_name = "Suburbs-3".to_owned();
-        vm.url_options = vec!["Name=Dude".to_owned(), "load=2".to_owned()];
-        vm.url_portal = "FromHouse".to_owned();
-        assert_eq!(vm.call_native("GetLocalURL", None, &mut []).unwrap(), text("Suburbs-3?Name=Dude?load=2#FromHouse"));
-        vm.last_url_options = vec!["Name=Dude".to_owned()];
+        let local = "Suburbs-3?Name=Dude?load=2#FromHouse";
+        vm.level_url = crate::TravelUrl::parse(local);
+        assert_eq!(vm.call_native("GetLocalURL", None, &mut []).unwrap(), text(local));
+        vm.last_url.options = vec!["Name=Dude".to_owned()];
         let mut args = [Value::Str("name".to_owned().into()), Value::Str("Bob".to_owned().into()), Value::Bool(false)];
         vm.call_native("UpdateURL", None, &mut args).unwrap();
         let mut args = [Value::Str("Team".to_owned().into()), Value::Str("1".to_owned().into()), Value::Bool(false)];
         vm.call_native("UpdateURL", None, &mut args).unwrap();
-        assert_eq!(vm.last_url_options, ["name=Bob", "Team=1"]);
-        assert_eq!(vm.url_options, ["Name=Dude", "load=2"]);
+        assert_eq!(vm.last_url.options, ["name=Bob", "Team=1"]);
+        assert_eq!(vm.level_url.options, ["Name=Dude", "load=2"]);
     }
 
     #[test]

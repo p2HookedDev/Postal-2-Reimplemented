@@ -184,7 +184,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn total_scene_time(&self, scene: ObjectId) -> f32 {
-        self.store.object_list(scene, classes::SceneManager::Actions).into_iter().map(|action| self.store.read_or(action, classes::MatAction::Duration, 0.0)).sum()
+        self.store.object_list(scene, classes::SceneManager::Actions).into_iter()
+            .fold(0.0, |time, action| time + self.store.read_or(action, classes::MatAction::Duration, 0.0))
     }
 
     fn prev_action(&self, scene: ObjectId, action: ObjectId) -> Option<ObjectId> {

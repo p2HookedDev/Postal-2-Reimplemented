@@ -337,8 +337,9 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn set_movie_status(&mut self, movie: ObjectId, width: i32, height: i32, playing: bool) {
-        let state = self.actor_fx.movies.entry(movie).or_default();
-        (state.width, state.height, state.playing) = (width, height, playing);
+        if let Some(state) = self.actor_fx.movies.get_mut(&movie) {
+            (state.width, state.height, state.playing) = (width, height, playing);
+        }
     }
 
     pub fn movie_textures(&self) -> impl Iterator<Item = (ObjectId, ObjectId)> + '_ {
@@ -406,7 +407,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Actor::ScreenToWorld => {
                 let Vector { x, y, .. } = vec3(args.first());
-                let Some((_, rotation, fov)) = self.projection_view(this, args)? else { return Ok(None) };
+                let Some((_, rotation, fov)) = self.projection_view(this, args, outputs.projection_player)? else { return Ok(None) };
                 Value::Vector(screen_to_near_plane([x, y], self.media.canvas.size, fov, rotation))
             }
             group::Actor::PlayFlashbangSound => {
@@ -553,21 +554,17 @@ impl<L: LoaderRef> Vm<L> {
         }
         let value = match native {
             group::Movie::Play => {
-                let previous = self.actor_fx.movies.get(&this).map_or((0, 0, 0), |m| (m.width, m.height, m.plays));
-                let state = MovieState {
+                let player = self.actor_fx.movies.entry(this).or_default();
+                *player = MovieState {
                     file: text_arg(args, 0),
                     use_sound: bool_arg(args, 1),
                     looping: bool_arg(args, 2),
                     playing: true,
-                    paused: false,
-                    width: previous.0,
-                    height: previous.1,
-                    plays: previous.2.wrapping_add(1),
+                    plays: player.plays.wrapping_add(1),
                     frame_rate: if given(args, 3) { int_arg(args, 3) } else { DEFAULT_MOVIE_FRAME_RATE },
-                    needs_power_of_two: false,
+                    ..MovieState::default()
                 };
-                self.actor_fx.movies.insert(this, state);
-                return Ok(None);
+                None
             }
             group::Movie::StopNow | group::Movie::StopAtEnd | group::Movie::Pause => {
                 if let Some(movie) = self.actor_fx.movies.get_mut(&this) {
@@ -577,12 +574,12 @@ impl<L: LoaderRef> Vm<L> {
                         _ => movie.paused = bool_arg(args, 0),
                     }
                 }
-                return Ok(None);
+                None
             }
-            group::Movie::IsPlaying => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.playing)),
-            group::Movie::IsPaused => Value::Bool(self.actor_fx.movies.get(&this).is_some_and(|m| m.paused)),
-            group::Movie::GetWidth => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.width)),
-            group::Movie::GetHeight => Value::Int(self.actor_fx.movies.get(&this).map_or(0, |m| m.height)),
+            group::Movie::IsPlaying => self.actor_fx.movies.get(&this).map(|m| Value::Bool(m.playing)),
+            group::Movie::IsPaused => self.actor_fx.movies.get(&this).map(|m| Value::Bool(m.paused)),
+            group::Movie::GetWidth => self.actor_fx.movies.get(&this).map(|m| Value::Int(m.width)),
+            group::Movie::GetHeight => self.actor_fx.movies.get(&this).map(|m| Value::Int(m.height)),
             group::Movie::InitializeMovie => {
                 let movie = match self.store.read_or(this, classes::MovieTexture::Movie, None) {
                     Some(movie) => movie,
@@ -603,10 +600,10 @@ impl<L: LoaderRef> Vm<L> {
                 let frame_rate = self.store.read_or(this, classes::MovieTexture::FrameRate, 0);
                 self.actor_fx.movies.insert(movie, MovieState { file, looping: true, playing, plays, frame_rate, needs_power_of_two: true, ..MovieState::default() });
                 self.actor_fx.movie_textures.insert(this, movie);
-                return Ok(None);
+                None
             }
         };
-        Ok(Some(value))
+        Ok(value)
     }
 }
 
@@ -630,6 +627,9 @@ fn screen_to_near_plane(pixel: [f32; 2], size: [f32; 2], fov: f32, rotation: Rot
     };
     [0, 1, 2].map(|i| (forward[i] + right[i] * nx + up[i] * ny) * NEAR_CLIPPING_PLANE).into()
 }
+
+#[cfg(test)]
+mod movie_results;
 
 #[cfg(test)]
 mod tests {

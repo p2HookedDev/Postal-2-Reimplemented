@@ -19,6 +19,7 @@ fn church_saves_and_loads() {
     vm.add_config("User", ini(&dir, "User.ini"));
     let game = vm.find_class("GameTypes", "AWPGameInfo").unwrap();
     assert!(vm.begin_play(map, game, "").unwrap().is_empty());
+    assert!(vm.finish_load().is_empty());
     vm.init_client().unwrap();
     let (_, pawn) = vm.login("").unwrap().unwrap();
     let pawn = pawn.expect("pawn");
@@ -38,11 +39,11 @@ fn church_saves_and_loads() {
     let mut loaded = Vm::new(&loader);
     loaded.add_config("User", ini(&dir, "User.ini"));
     loaded.restore(map, &save).unwrap();
+    let errors = loaded.finish_load();
+    assert!(errors.is_empty(), "{errors:?}");
     loaded.init_client().unwrap();
     let (_, loaded_pawn) = loaded.login("").unwrap().unwrap();
     let loaded_pawn = loaded_pawn.expect("saved pawn found by Login");
-    let errors = loaded.post_load_game();
-    assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(loaded.store.object(loaded_pawn).path, vm.store.object(pawn).path);
     for property in ["Location", "Health"] {
         assert_eq!(loaded.store.get(loaded_pawn, property), vm.store.get(pawn, property), "{property}");

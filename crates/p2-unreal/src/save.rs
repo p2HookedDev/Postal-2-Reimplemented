@@ -125,36 +125,39 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn each_live_actor(&mut self, event: crate::states::Event) -> Result<(), Error> {
-        let actors: Vec<ObjectId> = self.actors().collect();
-        for actor in actors {
-            if !self.store.is_deleted(actor) {
-                self.event(actor, event, Vec::new())?;
-            }
+        match self.save_callback_errors(event).next() {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    pub fn post_load_game(&mut self) -> Vec<(String, Error)> {
-        let actors: Vec<ObjectId> = self.actors().collect();
-        let mut errors = Vec::new();
-        for actor in actors {
-            if !self.store.is_deleted(actor)
-                && let Err(e) = self.event(actor, crate::states::Event::PostLoadGame, Vec::new())
-            {
-                errors.push((self.store.object(actor).path.clone(), e));
+    pub(crate) fn save_callback_errors(&mut self, event: crate::states::Event) -> impl Iterator<Item = (String, Error)> + '_ {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut start = Unbounded;
+        std::iter::from_fn(move || loop {
+            // Callbacks can append actors to this pass or destroy a later receiver.
+            let actor = *self.store.actor_ids.range((start, Unbounded)).next()?;
+            start = Excluded(actor);
+            if let Err(error) = self.event(actor, event, []) {
+                return Some((self.store.object(actor).path.clone(), error));
             }
-        }
-        errors
+        })
     }
 
-    fn reset_transient_properties(&mut self, object: ObjectId, class: ClassId) {
-        let transient: Vec<usize> =
-            self.store.class(class).layout.properties.iter().enumerate().filter(|(_, f)| f.flags & CPF_TRANSIENT != 0).map(|(i, _)| i).collect();
-        for index in transient {
-            let Some(&field) = self.store.memory.get(self.store.class(class).mem).fields.get(index) else { continue };
-            let value = self.store.memory.read_field(&field, &self.store.class(class).defaults);
-            self.store.set_property_at(object, index, value);
+    fn snapshot_memory(&self, object: ObjectId, class: ClassId) -> Mem {
+        let class = self.store.class(class);
+        let source = self.store.object(object).mem();
+        let properties = &class.layout.properties;
+        if !properties.iter().any(|field| field.flags & CPF_TRANSIENT != 0) {
+            return source.clone();
         }
+        let mut mem = self.store.memory.zero(class.mem);
+        for (property, field) in properties.iter().zip(&self.store.memory.get(class.mem).fields) {
+            if property.flags & CPF_TRANSIENT == 0 {
+                copy_property(field, source, &mut mem);
+            }
+        }
+        mem
     }
 
     pub fn is_transient_object(&self, object: ObjectId) -> bool {
@@ -186,32 +189,42 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn snapshot(&mut self) -> SaveGame {
-        let map_prefix = format!("{}.", self.map_name.to_ascii_lowercase());
+        let map_prefix = format!("{}.", self.level_url.map);
         let mut saved: Vec<ObjectId> = self
             .object_ids()
             .filter(|&o| {
                 let object = self.store.object(o);
                 match object.class {
                     Some(class) if self.store.class(class).is_actor() => self.store.actor_ids.contains(&o) && !self.store.is_deleted(o),
-                    Some(_) => object.path.to_ascii_lowercase().starts_with(&map_prefix),
+                    Some(_) => object.path.get(..map_prefix.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(&map_prefix)),
                     None => false,
                 }
             })
             .collect();
         let mut index: FxHashMap<ObjectId, u32> = saved.iter().enumerate().map(|(i, &o)| (o, i as u32)).collect();
         let kept = self.kept_transient();
-        let mut next = 0;
+        let mut objects = Vec::with_capacity(saved.len());
         let mut refs = Vec::new();
-        while next < saved.len() {
+        let mut next = 0;
+        while let Some(&o) = saved.get(next) {
+            next += 1;
+            let Some(class) = self.store.object(o).class else { continue };
+            let mut mem = self.snapshot_memory(o, class);
             refs.clear();
-            self.object_refs(saved[next], &mut refs);
+            push_refs(&self.store.memory, self.store.class(class).mem, &mut mem, &mut refs);
+            objects.push(SavedObject {
+                path: self.store.object(o).path.clone(),
+                class: self.full_class_name(class),
+                mem,
+                state: None,
+                probes_disabled: self.script.states.probes_disabled(o),
+            });
             for &found in &refs {
                 if !index.contains_key(&found) && !kept.contains(&found) && self.is_transient_object(found) {
                     index.insert(found, saved.len() as u32);
                     saved.push(found);
                 }
             }
-            next += 1;
         }
         let mut names: Vec<String> = Vec::new();
         let mut name_index: FxHashMap<NameId, u32> = FxHashMap::default();
@@ -240,18 +253,16 @@ impl<L: LoaderRef> Vm<L> {
                     externals.len() as u32 - 1
                 })
         };
-        let mut objects = Vec::with_capacity(saved.len());
-        for &o in &saved {
+        for (&o, object) in saved.iter().zip(&mut objects) {
             let Some(class) = self.store.object(o).class else { continue };
-            let mut mem = self.store.object(o).mem().clone();
-            self.store.memory.visit_refs(self.store.class(class).mem, &mut mem, &mut |shape, word| {
+            self.store.memory.visit_refs(self.store.class(class).mem, &mut object.mem, &mut |shape, word| {
                 *word = match shape {
                     Shape::Object => reference(self, memory::object(*word)),
                     _ => name_of(self, NameId(*word)),
                 };
             });
             let package = |vm: &Self, (id, export): (p2_package::PackageId, usize)| (vm.loader.package(id).name.clone(), export as u32);
-            let state = self.script.states.of(o).map(|s| SavedState {
+            object.state = self.script.states.of(o).map(|s| SavedState {
                 state: package(self, s.state),
                 name: name_of(self, s.name),
                 code_state: package(self, s.code_state),
@@ -261,15 +272,8 @@ impl<L: LoaderRef> Vm<L> {
                 finish_interpolation: reference(self, s.finish_interpolation),
                 latent_move: s.latent_move,
             });
-            objects.push(SavedObject {
-                path: self.store.object(o).path.clone(),
-                class: self.full_class_name(class),
-                mem,
-                state,
-                probes_disabled: self.script.states.probes_disabled(o),
-            });
         }
-        SaveGame { map: self.map_name.clone(), options: self.url_options.clone(), names, externals, objects }
+        SaveGame { map: self.level_url.map.clone(), options: self.level_url.options.clone(), names, externals, objects }
     }
 
     pub fn restore(&mut self, map: p2_package::PackageId, save: &SaveGame) -> Result<(), Error> {
@@ -277,7 +281,7 @@ impl<L: LoaderRef> Vm<L> {
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         crate::natives::update_time(self, level);
         self.travelling = Default::default();
-        let map_prefix = format!("{}.", self.map_name.to_ascii_lowercase());
+        let map_prefix = format!("{}.", self.level_url.map.to_ascii_lowercase());
         let names: Vec<NameId> = save.names.iter().map(|name| self.intern(name)).collect();
         let mut ids: Vec<Option<ObjectId>> = Vec::with_capacity(save.objects.len());
         for saved in &save.objects {
@@ -325,10 +329,15 @@ impl<L: LoaderRef> Vm<L> {
                     _ => name(*word).0,
                 };
             });
+            let properties = &self.store.class(class).layout.properties;
+            for (property, field) in properties.iter().zip(&self.store.memory.get(layout).fields) {
+                if property.flags & CPF_TRANSIENT != 0 {
+                    copy_property(field, defaults, &mut mem);
+                }
+            }
             if let Some((_, slot)) = self.store.mem_mut(id, Stamp::Drawn) {
                 *slot = mem;
             }
-            self.reset_transient_properties(id, class);
             if self.store.is_a(id, Kind::SceneManager) {
                 self.construct_scene_manager(id);
             }
@@ -358,17 +367,19 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.store.dynamic_ids.forget_linked_statics();
-        self.url_options.clone_from(&save.options);
+        self.level_url.options.clone_from(&save.options);
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
-        if !self.url_options.iter().any(|option| option.to_ascii_lowercase().starts_with("game="))
+        if !self.level_url.options.iter().any(|option| option.to_ascii_lowercase().starts_with("game="))
             && let Some(game) = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::Game, None))
             && let Some(class) = self.store.object(game).class
         {
             let option = format!("Game={}", self.full_class_name(class));
-            self.url_options.push(option);
+            self.level_url.options.push(option);
         }
-        self.url_portal.clear();
-        self.last_url_options.clone_from(&self.url_options);
+        self.level_url.portal.clear();
+        self.level_address = Some(self.parse_level_address(""));
+        let load = crate::TravelUrl::parse("?load").resolve(&self.last_url.options, crate::ETravelType::Partial);
+        self.pending_load = Some(crate::travel::PendingLoad::Save(load));
         Ok(())
     }
 
@@ -398,6 +409,14 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
+fn copy_property(field: &memory::Field, source: &Mem, target: &mut Mem) {
+    let span = crate::object::Span::of(field);
+    let words = span.word as usize..(span.word + span.words) as usize;
+    let heap = span.heap as usize..(span.heap + span.heaps) as usize;
+    target.words[words.clone()].copy_from_slice(&source.words[words]);
+    target.heap[heap.clone()].clone_from_slice(&source.heap[heap]);
+}
+
 fn push_refs(layouts: &memory::MemLayouts, layout: memory::LayoutId, mem: &mut Mem, out: &mut Vec<ObjectId>) {
     layouts.visit_refs(layout, mem, &mut |shape, word| {
         if shape == Shape::Object
@@ -407,6 +426,12 @@ fn push_refs(layouts: &memory::MemLayouts, layout: memory::LayoutId, mem: &mut M
         }
     });
 }
+
+#[cfg(test)]
+mod callbacks;
+
+#[cfg(test)]
+mod graph;
 
 #[cfg(test)]
 mod tests {

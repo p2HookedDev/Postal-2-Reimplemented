@@ -130,7 +130,7 @@ impl<L: LoaderRef> Vm<L> {
         Ok(function)
     }
 
-    pub(super) fn context_class(&mut self, context: Option<ObjectId>) -> Result<Option<ClassId>, Error> {
+    pub(crate) fn context_class(&mut self, context: Option<ObjectId>) -> Result<Option<ClassId>, Error> {
         let Some(object) = context else { return Ok(None) };
         if let Some(class) = self.store.object(object).class {
             return Ok(Some(class));

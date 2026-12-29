@@ -4,7 +4,7 @@ use std::sync::Arc;
 use p2_package::{Caseless, Loader, Package, TagKind, Text, import_path};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use crate::flags::{CPF_NATIVE, CPF_TRANSIENT};
+use crate::flags::{CPF_NATIVE, CPF_TRANSIENT, CPF_TRAVEL};
 use crate::{Error, PropertyKind, ScriptObject, read_child, read_export};
 
 const MAX_DEPTH: usize = 64;
@@ -48,6 +48,7 @@ pub struct StructLayout {
 pub struct ObjectClass {
     pub class: Arc<str>,
     pub meta_class: Option<Arc<str>>,
+    pub travel_actor: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -217,7 +218,13 @@ where
                 };
                 match kind {
                     PropertyKind::Byte { enum_ } => enum_names.extend(read_enum_names(resolver, kind_src, enum_).map(|names| (index, names))),
-                    PropertyKind::Object { class } => object_classes.extend(object_class(kind_src.package, class, None).map(|class| (index, class))),
+                    PropertyKind::Object { class } => {
+                        if let Some(mut declared) = object_class(kind_src.package, class, None) {
+                            declared.travel_actor = property.flags & CPF_TRAVEL != 0 && matches!(property.kind, PropertyKind::Object { .. })
+                                && derives_from(resolver, kind_src, class, "Actor");
+                            object_classes.insert(index, declared);
+                        }
+                    }
                     PropertyKind::Class { class, meta_class } => {
                         object_classes.extend(object_class(kind_src.package, class, Some(meta_class)).map(|class| (index, class)));
                     }
@@ -297,9 +304,22 @@ fn inner_kind<'s, R: Resolve + ?Sized>(resolver: &'s R, src: Source<'s>, inner: 
     Some((src, property.kind))
 }
 
+fn derives_from<'s, R: Resolve + ?Sized>(resolver: &'s R, mut src: Source<'s>, mut class: i32, base: &str) -> bool {
+    for _ in 0..MAX_DEPTH {
+        if src.package.object_name(class).is_some_and(|name| name.eq_ignore_ascii_case(base)) {
+            return true;
+        }
+        let Ok((parent, export)) = reference(resolver, src, class) else { break };
+        let Some(entry) = parent.package.exports.get(export) else { break };
+        src = parent;
+        class = entry.super_index;
+    }
+    false
+}
+
 fn object_class(package: &Package, class: i32, meta_class: Option<i32>) -> Option<ObjectClass> {
     let meta_class = meta_class.and_then(|meta_class| package.object_name(meta_class)).map(Arc::from);
-    Some(ObjectClass { class: Arc::from(package.object_name(class)?), meta_class })
+    Some(ObjectClass { class: Arc::from(package.object_name(class)?), meta_class, travel_actor: false })
 }
 
 fn read_enum_names<R: Resolve + ?Sized>(resolver: &R, src: Source<'_>, index: i32) -> Option<Arc<[String]>> {

@@ -292,6 +292,7 @@ pub(crate) struct Media {
 #[derive(Default)]
 pub(crate) struct HostIo {
     pub(crate) commands: Vec<HostCommand>,
+    pending_travel: Option<(travel::TravelSource, travel::TravelItems)>,
     pub(crate) input: input::Input,
     pub(crate) logs: FxHashMap<ObjectId, std::path::PathBuf>,
     pub(crate) client: client::Client,
@@ -333,10 +334,10 @@ pub struct Vm<L> {
     travel_items: travel::TravelItems,
     travelling: Vec<travel::TravelActor>,
     left_hub_stack_level: i32,
-    map_name: String,
-    url_options: Vec<String>,
-    url_portal: String,
-    last_url_options: Vec<String>,
+    level_url: TravelUrl,
+    level_address: Option<travel::LevelAddress>,
+    last_url: TravelUrl,
+    pending_load: Option<travel::PendingLoad>,
     script_caller: Option<interp::Caller>,
     pub actor_fx: ActorFx,
     side_packages: FxHashMap<String, Option<Arc<side_packages::SidePackage>>>,
@@ -517,10 +518,10 @@ impl<L: LoaderRef> Vm<L> {
             travel_items: travel::TravelItems::Nothing,
             travelling: Vec::new(),
             left_hub_stack_level: 0,
-            map_name: String::new(),
-            url_options: Vec::new(),
-            url_portal: String::new(),
-            last_url_options: Vec::new(),
+            level_url: TravelUrl::default(),
+            level_address: None,
+            last_url: TravelUrl::default(),
+            pending_load: None,
             script_caller: None,
             nav_graph: None,
             hash: hash::CollisionHash::default(),
@@ -553,7 +554,23 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn take_commands(&mut self, mut pick: impl FnMut(&HostCommand) -> bool) -> impl Iterator<Item = HostCommand> {
-        self.host.commands.extract_if(.., move |command| pick(command))
+        let pending = &mut self.host.pending_travel;
+        let items = &mut self.travel_items;
+        let base = &self.last_url;
+        self.host.commands.extract_if(.., move |command| {
+            let (HostCommand::Travel(raw), Some((source, carried))) = (&*command, *pending) else { return pick(command) };
+            // Only a successful host selection consumes the request. Other drains may precede UpdateURL.
+            let resolved = source.browse(raw, base).map(|url| HostCommand::Travel(url.text()));
+            if !pick(resolved.as_ref().unwrap_or(command)) {
+                return false;
+            }
+            if let Some(resolved) = resolved {
+                *command = resolved;
+            }
+            *items = carried;
+            *pending = None;
+            true
+        })
     }
 
     pub fn intern(&mut self, name: &str) -> NameId {

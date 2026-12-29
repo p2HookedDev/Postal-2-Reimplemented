@@ -86,7 +86,7 @@ pub(crate) fn call<L: LoaderRef>(vm: &mut Vm<L>, source: Source<'_>, this: Optio
         NativeGroup::Sense(native) => sense_native(vm, native, this, args, source.outputs()),
         NativeGroup::Mesh(native) => Ok(mesh_native(vm, native, this, args)),
         NativeGroup::Presentation(native) => presentation_native(vm, native, this, args),
-        NativeGroup::Canvas(native) => vm.canvas_native(native, this, args),
+        NativeGroup::Canvas(native) => vm.canvas_native(native, this, args, source.outputs().projection_player),
         NativeGroup::Trace(native) => vm.trace_native(native, this, args),
         NativeGroup::Game(native) => vm.game_native(native, this, args),
         NativeGroup::Util(native) => vm.util_native(native, this, args),
