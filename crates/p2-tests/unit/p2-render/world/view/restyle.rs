@@ -105,6 +105,47 @@ where
 }
 
 #[test]
+fn replacing_a_movie_texture_rebinds_every_pass_that_samples_it() {
+    use bevy::asset::AssetEvent;
+    use bevy::ecs::message::Messages;
+    use crate::effects::particle_material::ParticleMaterial;
+
+    fn modified<M: Asset>(app: &mut App) -> HashSet<AssetId<M>> {
+        app.world_mut().resource_mut::<Messages<AssetEvent<M>>>().drain().filter_map(|event| {
+            if let AssetEvent::Modified { id } = event { Some(id) } else { None }
+        }).collect()
+    }
+
+    let mut app = App::new();
+    app.add_plugins((bevy::MinimalPlugins, AssetPlugin::default())).init_asset::<BlendedMaterial>().init_asset::<TerrainMaterial>().init_asset::<ParticleMaterial>();
+    let movie: Handle<Image> = handle(1);
+    let mut materials = app.world_mut().resource_mut::<Assets<BlendedMaterial>>();
+    let bound = [0, 1, 2, 3, 4, 5].map(|slot| {
+        let mut material = BlendedMaterial::default();
+        let texture = Some(movie.clone());
+        match slot {
+            0 => material.base.base_color_texture = texture,
+            1 => material.base.emissive_texture = texture,
+            2 => material.extension.detail = texture,
+            3 => material.extension.flat_specular = texture,
+            4 => material.extension.stage_0 = texture,
+            _ => material.extension.stage_7 = texture,
+        }
+        materials.add(material)
+    });
+    let _unchanged = materials.add(BlendedMaterial::default());
+    let terrain = TerrainMaterial { extension: TerrainLayers { texture_3: Some(movie.clone()), ..Default::default() }, ..Default::default() };
+    let terrain = app.world_mut().resource_mut::<Assets<TerrainMaterial>>().add(terrain);
+    let particle = app.world_mut().resource_mut::<Assets<ParticleMaterial>>().add(ParticleMaterial::new(movie.clone(), &Default::default()));
+    app.update();
+    rebind_materials(app.world_mut(), &[movie.id()].into());
+    app.update();
+    assert_eq!(modified::<BlendedMaterial>(&mut app), bound.iter().map(Handle::id).collect());
+    assert_eq!(modified::<TerrainMaterial>(&mut app), [terrain.id()].into());
+    assert_eq!(modified::<ParticleMaterial>(&mut app), [particle.id()].into());
+}
+
+#[test]
 fn a_switched_lightmapped_material_keeps_its_live_bindings() {
     assert_switch_keeps_live_bindings(|layers, moving| BakedLight { sky: true, moving, ..BakedLight::new(layers) });
 }

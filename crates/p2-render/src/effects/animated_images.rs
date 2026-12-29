@@ -1,6 +1,6 @@
 use bevy::app::{App, Plugin, Update};
 use bevy::asset::{AssetId, Assets, Handle};
-use bevy::ecs::prelude::{Res, ResMut, Resource};
+use bevy::ecs::prelude::{Commands, Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::image::Image;
 use bevy::render::render_asset::RenderAssets;
@@ -9,7 +9,7 @@ use bevy::render::renderer::RenderQueue;
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, RenderApp};
 use bevy::time::Time;
-use p2_bevy_assets::library::{ImageAnimation, Picture};
+use p2_bevy_assets::library::{ImageAnimation, MovieTexture, Picture};
 
 pub(crate) struct AnimatedImagesPlugin;
 
@@ -22,8 +22,23 @@ impl Plugin for AnimatedImagesPlugin {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct MovieFrame<'a> {
+    pub path: &'a str,
+    pub size: [u32; 2],
+    pub rgba: &'a [u8],
+    pub changed: bool,
+}
+
+struct Screen {
+    image: AssetId<Image>,
+    movie: MovieTexture,
+    waiting: bool,
+}
+
 #[derive(Resource, Default)]
 pub struct AnimatedImages {
+    screens: Vec<Screen>,
     animations: Vec<(AssetId<Image>, ImageAnimation)>,
     stepped: Vec<AssetId<Image>>,
     seconds: f64,
@@ -31,14 +46,56 @@ pub struct AnimatedImages {
 
 impl AnimatedImages {
     pub(crate) fn add(&mut self, image: AssetId<Image>, animation: ImageAnimation) {
-        self.animations.push((image, animation));
+        match animation {
+            ImageAnimation::Movie(movie) => self.screens.push(Screen { image, movie: *movie, waiting: true }),
+            other => self.animations.push((image, other)),
+        }
     }
 
     pub(crate) fn replace(&mut self, image: AssetId<Image>, animation: Option<ImageAnimation>) {
+        self.screens.retain(|screen| screen.image != image);
         self.animations.retain(|(id, _)| *id != image);
         self.stepped.retain(|&id| id != image);
         if let Some(animation) = animation {
             self.add(image, animation);
+        }
+    }
+
+    pub fn movies(&self) -> impl Iterator<Item = &MovieTexture> {
+        self.screens.iter().map(|screen| &screen.movie)
+    }
+
+    pub fn present_movie(&mut self, images: &mut Assets<Image>, commands: &mut Commands, frame: MovieFrame<'_>) {
+        let [width, height] = frame.size;
+        let bytes = (width as usize).checked_mul(height as usize).and_then(|pixels| pixels.checked_mul(4));
+        if frame.rgba.is_empty() || bytes != Some(frame.rgba.len()) {
+            return;
+        }
+
+        let mut resized = std::collections::HashSet::new();
+        for screen in &mut self.screens {
+            if (!screen.waiting && !frame.changed) || !screen.movie.path.eq_ignore_ascii_case(frame.path) {
+                continue;
+            }
+            let id = screen.image;
+            let Some(image) = images.get_mut_untracked(id) else { continue };
+            if image.size().to_array() == frame.size {
+                let Some(data) = image.data.as_mut().filter(|data| data.len() == frame.rgba.len()) else { continue };
+                data.copy_from_slice(frame.rgba);
+                self.stepped.push(id);
+            } else {
+                let Some(mut image) = images.get_mut(id) else { continue };
+                image.texture_descriptor.size.width = width;
+                image.texture_descriptor.size.height = height;
+                image.texture_descriptor.usage.remove(bevy::render::render_resource::TextureUsages::COPY_DST);
+                image.data = Some(frame.rgba.to_vec());
+                self.stepped.retain(|&image| image != id);
+                resized.insert(id);
+            }
+            screen.waiting = false;
+        }
+        if !resized.is_empty() {
+            commands.queue(move |world: &mut bevy::ecs::world::World| crate::world::view::rebind_materials(world, &resized));
         }
     }
 
@@ -54,7 +111,8 @@ impl AnimatedImages {
 
 pub(crate) fn animate_images(time: Res<Time>, facts: Res<crate::world::frame_facts::FrameFacts>, mut animated: ResMut<AnimatedImages>, mut images: ResMut<Assets<Image>>) {
     let delta = if facts.paused { 0.0 } else { time.delta_secs() };
-    let AnimatedImages { animations, stepped, seconds } = &mut *animated;
+    let AnimatedImages { animations, screens, stepped, seconds } = &mut *animated;
+    screens.retain(|screen| images.contains(screen.image));
     if !facts.paused {
         *seconds += time.delta_secs_f64();
     }
@@ -103,3 +161,7 @@ fn write_mips(queue: &RenderQueue, texture: &Texture, image: &Image) {
         start = end;
     }
 }
+
+#[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-render/effects/animated_images.rs"]
+mod tests;

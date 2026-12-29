@@ -88,7 +88,7 @@ fn movie_queries_distinguish_an_unwritten_result_from_a_stopped_player() {
         assert_eq!(state.file, FIRST);
         assert_eq!(state.frame_rate, 30);
         assert!(state.use_sound && state.looping && state.playing && !state.paused);
-        vm.set_movie_status(movie, 640, 360, RUNNING);
+        vm.set_movie_status(movie, state.plays, 640, 360, RUNNING);
         assert_eq!(vm.call_native(PAUSE, Some(movie), &mut [Bool(true)]).unwrap(), None);
         check_queries(&mut vm, hud, movie, Some([Bool(true), Bool(true), Int(640), Int(360)]));
         assert_eq!(vm.call_native(END, Some(movie), &mut []).unwrap(), None);
@@ -106,7 +106,7 @@ fn replay_discards_the_old_players_size_and_pause() {
     let (mut vm, hud, movie) = movie_fixture("movie-replay");
     let mut args = [Str(FIRST.into()), Bool(false), Bool(true)];
     assert_eq!(vm.call_native(PLAY, Some(movie), &mut args).unwrap(), None);
-    vm.set_movie_status(movie, 320, 240, RUNNING);
+    vm.set_movie_status(movie, 1, 320, 240, RUNNING);
     vm.call_native(PAUSE, Some(movie), &mut [Bool(true)]).unwrap();
     let mut args = [Str(SECOND.into()), Bool(true), Bool(false), Int(24)];
     assert_eq!(vm.call_native(PLAY, Some(movie), &mut args).unwrap(), None);
@@ -115,8 +115,28 @@ fn replay_discards_the_old_players_size_and_pause() {
     assert_eq!(state.file, SECOND);
     assert!(state.use_sound && !state.looping);
     check_queries(&mut vm, hud, movie, Some([Bool(true), Bool(false), Int(0), Int(0)]));
-    vm.set_movie_status(movie, 0, 0, ENDED);
+    vm.set_movie_status(movie, 2, 0, 0, ENDED);
     check_queries(&mut vm, hud, movie, Some([Bool(false), Bool(false), Int(0), Int(0)]));
+}
+
+#[test]
+fn a_status_belongs_to_the_play_request_even_when_the_movie_is_reused() {
+    let (mut vm, hud, _) = movie_fixture("movie-late-report");
+    let texture = vm.store.read_or(hud, classes::HUD::TextureMovie, None).unwrap();
+    let movie = vm.store.read_or(texture, classes::MovieTexture::Movie, None).unwrap();
+    assert!(vm.store.set(hud, classes::HUD::Movie, Value::Object(Some(movie))));
+    assert!(vm.store.set(texture, classes::MovieTexture::MovieFilename, Str(FIRST.into())));
+    for _ in 0..2 {
+        vm.call_native(INITIALIZE, Some(texture), &mut []).unwrap();
+    }
+    vm.set_movie_status(movie, 1, 320, 256, ENDED);
+    check_queries(&mut vm, hud, movie, Some([Bool(true), Bool(false), Int(0), Int(0)]));
+    vm.set_movie_status(movie, 2, 512, 256, RUNNING);
+    vm.set_movie_status(movie, 1, 640, 480, RUNNING);
+    check_queries(&mut vm, hud, movie, Some([Bool(true), Bool(false), Int(512), Int(256)]));
+    vm.call_native(STOP, Some(movie), &mut []).unwrap();
+    vm.set_movie_status(movie, 2, 512, 256, RUNNING);
+    check_queries(&mut vm, hud, movie, Some([Bool(false), Bool(false), Int(512), Int(256)]));
 }
 
 #[test]
@@ -133,14 +153,14 @@ fn texture_initialization_reuses_the_movie_and_direct_play_replaces_the_request(
     assert_eq!((state.frame_rate, state.plays), (15, 1));
     assert_eq!(state.file, FIRST);
     assert!(state.needs_power_of_two && !state.use_sound && state.looping && state.playing);
-    vm.set_movie_status(movie, 320, 240, ENDED);
+    vm.set_movie_status(movie, 1, 320, 240, ENDED);
     assert!(!vm.movie(movie).unwrap().playing);
     let mut args = [Str(SECOND.into()), Bool(false), Bool(false)];
     assert_eq!(vm.call_native(PLAY, Some(movie), &mut args).unwrap(), None);
     assert_eq!(vm.movie(movie).unwrap(), &MovieState { file: SECOND.into(), plays: 2, frame_rate: 30, playing: true, ..MovieState::default() });
     assert!(vm.movie(direct).is_none());
     vm.release_hud_movies(hud);
-    vm.set_movie_status(movie, 320, 240, RUNNING);
+    vm.set_movie_status(movie, 2, 320, 240, RUNNING);
     assert!(vm.movie(movie).is_none());
     let class = vm.find_class(ENGINE, TEXTURE).unwrap();
     let other = vm.new_object(class, None);

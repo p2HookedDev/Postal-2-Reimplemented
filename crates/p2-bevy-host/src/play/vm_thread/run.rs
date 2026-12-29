@@ -7,8 +7,8 @@ impl Simulation {
         self.vm.options.player_physics = playing;
         self.diagnostics.set_vm_profile(&mut self.vm, job.vm_profile);
         let started = Instant::now();
-        for &MovieStatus { movie, width, height, playing } in &job.movie_status {
-            self.vm.set_movie_status(movie, width, height, playing);
+        for &MovieStatus { movie, plays, width, height, playing } in &job.movie_status {
+            self.vm.set_movie_status(movie, plays, width, height, playing);
         }
         self.sync_emitter_reports(&mut job, &mut frame);
         if job.toggle_fullscreen {

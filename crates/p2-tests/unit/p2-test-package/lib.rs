@@ -120,6 +120,28 @@ fn an_index_that_needs_two_bytes_is_refused() {
 }
 
 #[test]
+fn a_movie_inside_a_group_keeps_its_string_property_and_export_path() {
+    for name in [String::new(), "Intro.roq".to_owned(), "\u{2605}".repeat(180)] {
+        let mut builder = PackageBuilder::new("Fixture");
+        let group = builder.class("Package", None);
+        let class = builder.class("MovieTexture", None);
+        builder.property(class, "MovieFilename", PropertyType::Str, 0);
+        let group = builder.object(group, "Films");
+        let movie = builder.texture(class, "Screen", Vec::new());
+        builder.set_outer(movie, group);
+        builder.default_value(movie, "MovieFilename", DefaultValue::Str(name.clone()));
+        let bytes = builder.bytes();
+        let package = Package::parse(&bytes).unwrap();
+        let export = package.export_by_path("Films.Screen").unwrap();
+        assert_eq!(export, movie as usize - 1);
+        let source = Source { package: &package, data: &bytes };
+        let mut objects = Objects::new(&NoImports);
+        let object = objects.read(source, export).unwrap();
+        assert!(matches!(object.get("MovieFilename", 0), Some((_, StoredValue::Str(value))) if value == &name));
+    }
+}
+
+#[test]
 fn a_palette_keeps_its_colors_and_tags_apart_from_the_texture_that_names_it() {
     let mut builder = PackageBuilder::new("Fixture");
     let [palette_class, texture_class] = ["Palette", "Texture"].map(|class| builder.class(class, None));

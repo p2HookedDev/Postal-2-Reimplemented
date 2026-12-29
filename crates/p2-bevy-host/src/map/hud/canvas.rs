@@ -48,6 +48,11 @@ fn backdrop(previous: LoadingBackdrop, loading: bool, map: Option<&str>, prepari
     LoadingBackdrop::Live
 }
 
+fn movie_root(session: &Session) -> &Path {
+    // Movie files sit beside the active System folder, which can belong to an expansion.
+    session.map_system.as_deref().and_then(Path::parent).unwrap_or(&session.root)
+}
+
 fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts: &mut EguiContexts, t: &mut CanvasTargets) {
     let started = std::time::Instant::now();
     t.hud.start_frame(started);
@@ -59,7 +64,7 @@ fn frame(session: &mut Session, ctx: &egui::Context, rect: egui::Rect, contexts:
     let canvas = if progress.is_some() {
         egui::Rect::from_min_size(rect.min, egui::vec2(0.0, rect.height().max(1.0)))
     } else {
-        t.hud.movies.update(&session.root, contexts, &mut t.play, &mut t.commands, &mut t.assets, &mut t.painter);
+        t.hud.movies.update(movie_root(session), contexts, &mut t.play, &mut t.commands, &mut t.assets, &mut t.painter);
         rect
     };
     let mut stores = CanvasStores { contexts, images: &mut t.assets.images };

@@ -377,8 +377,9 @@ impl<L: LoaderRef> Vm<L> {
         self.actor_fx.movies.get(&movie)
     }
 
-    pub fn set_movie_status(&mut self, movie: ObjectId, width: i32, height: i32, playing: bool) {
-        if let Some(state) = self.actor_fx.movies.get_mut(&movie) {
+    pub fn set_movie_status(&mut self, movie: ObjectId, plays: u32, width: i32, height: i32, playing: bool) {
+        // A report can arrive after script stopped the player or started another file on it.
+        if let Some(state) = self.actor_fx.movies.get_mut(&movie).filter(|state| state.playing && state.plays == plays) {
             (state.width, state.height, state.playing) = (width, height, playing);
         }
     }

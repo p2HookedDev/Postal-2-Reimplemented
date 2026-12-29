@@ -98,6 +98,7 @@ pub fn in_package(path: &str, package: &str) -> bool {
 #[derive(Resource, Default)]
 pub struct CanvasPainter {
     textures: FxHashMap<String, Option<PaintedTile>>,
+    movies: FxHashMap<String, PaintedTile>,
     fonts: FxHashMap<String, Option<PaintedFont>>,
     /// egui holds these images weakly and forgets each once its handle goes.
     images: FxHashMap<egui::TextureId, Handle<Image>>,
@@ -141,7 +142,7 @@ impl MainView {
 
 impl CanvasPainter {
     pub fn forget_map(&mut self, map: &str) {
-        let mut gone = Vec::new();
+        let mut gone: Vec<_> = self.movies.drain().map(|(_, movie)| movie.id).collect();
         self.textures.retain(|path, painted| {
             let keep = painted.is_some() && !in_package(path, map);
             if let (false, Some(tile)) = (keep, *painted) {
@@ -211,10 +212,15 @@ impl CanvasPainter {
     pub fn set_image(&mut self, material: String, image: &Handle<Image>, texels: [f32; 2], contexts: &mut EguiContexts) {
         let id = contexts.add_image(EguiTextureHandle::Weak(image.id()));
         let tile = PaintedTile { id, texels: egui::Vec2::from(texels), pass: None, masked: Some(id), translucent: Some(id) };
-        self.textures.insert(material, Some(tile));
+        if let Some(previous) = self.movies.insert(material, tile) {
+            self.nearest.forget(&[previous.id]);
+        }
     }
 
     fn picture(&mut self, material: &str, source: &mut impl CanvasSource, stores: &mut CanvasStores) -> Option<PaintedTile> {
+        if let Some(&movie) = self.movies.get(material) {
+            return Some(movie);
+        }
         if let Some(found) = self.textures.get(material) {
             return *found;
         }

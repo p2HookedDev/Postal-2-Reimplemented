@@ -236,6 +236,34 @@ fn texture_styles_are_independent_and_a_material_keeps_its_pass_in_any_draw_orde
     assert!(painter.painted().is_empty());
 }
 
+#[test]
+fn a_movie_does_not_replace_the_shared_poster_after_travel() {
+    let mut world = bevy::ecs::world::World::new();
+    world.init_resource::<bevy_egui::EguiUserTextures>();
+    let mut state = bevy::ecs::system::SystemState::<EguiContexts>::new(&mut world);
+    let mut contexts = state.get_mut(&mut world).unwrap();
+    let mut images = Assets::<Image>::default();
+    let mut stores = CanvasStores { contexts: &mut contexts, images: &mut images };
+    let mut painter = CanvasPainter::default();
+    let mut source = TileReads::default();
+    let name = "Clips.Reels.Intro";
+    let poster = painter.texture(name, &mut source, &mut stores).unwrap();
+    let masked = painter.tile(name, ERenderStyle::Masked as u8, &mut source, &mut stores).unwrap().id;
+    let clip = stores.images.add(Image::default());
+    painter.set_image(name.into(), &clip, [256.0, 128.0], stores.contexts);
+    let playing = painter.texture(name, &mut source, &mut stores).unwrap();
+    assert_ne!(playing.0, poster.0);
+    assert_eq!(playing.1, egui::vec2(256.0, 128.0));
+    assert_eq!(painter.tile(name, ERenderStyle::Masked as u8, &mut source, &mut stores).unwrap().id, playing.0);
+    painter.set_image("Transient.Second".into(), &clip, [256.0, 128.0], stores.contexts);
+    drop(clip);
+    painter.forget_map("OldMap");
+    assert_eq!(painter.texture(name, &mut source, &mut stores), Some(poster));
+    assert_eq!(painter.tile(name, ERenderStyle::Masked as u8, &mut source, &mut stores).unwrap().id, masked);
+    assert_ne!(painter.texture("Transient.Second", &mut source, &mut stores).unwrap().0, playing.0);
+    assert_eq!(source.base_reads, 2);
+}
+
 struct Glyphs;
 
 impl CanvasSource for Glyphs {

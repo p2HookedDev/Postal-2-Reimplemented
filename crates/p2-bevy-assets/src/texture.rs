@@ -26,6 +26,11 @@ fn texture_sampler(texture: &Texture, levels: u32) -> ImageSampler {
     texture_quality().sampler(texture.lod_set, texture.min_lod, levels, texture.clamp.map(address_mode))
 }
 
+pub(crate) fn movie_poster(texture: &Texture, palette: Option<&[[u8; 4]]>) -> Option<Image> {
+    let (width, height, texels) = p2_assets::mip_rgba(texture, 0, palette)?;
+    Some(image_2d([width, height, 1], GpuFormat::Rgba8UnormSrgb, (texels.into_flattened(), 1), texture_sampler(texture, 1)))
+}
+
 pub fn texture_image(texture: &Texture, palette: Option<&[[u8; 4]]>, decode: TextureDecode) -> Option<Image> {
     let compressed = decode == TextureDecode::Keep && BLOCK_COMPRESSION.load(Ordering::Relaxed);
     let base = texture.mips.first()?;

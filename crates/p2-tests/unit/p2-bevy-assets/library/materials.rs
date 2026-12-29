@@ -2454,3 +2454,83 @@ fn an_unlit_combiner_never_shows_a_bitmap_that_only_supplies_alpha() {
         assert!(game.unlit_picture(id, material).is_none(), "{material}");
     }
 }
+
+fn movie_class(p: &mut Paint) -> i32 {
+    let class = p.package.class("MovieTexture", Some(p.texture));
+    p.package.property(class, "MovieFilename", PropertyType::Str, 0);
+    p.package.int_property(class, "FrameRate", 0);
+    class
+}
+
+fn poster(p: &mut Paint, class: i32, name: &str) -> i32 {
+    let texture = p.package.texture(class, name, vec![([2, 1], vec![10, 20, 200, 255, 40, 100, 240, 128]), ([1, 1], vec![25, 60, 220, 192])]);
+    p.package.default_value(texture, "Format", DefaultValue::Byte(5));
+    texture
+}
+
+fn movie(p: &mut Paint, class: i32, name: &str, file: &str) -> i32 {
+    let clip = poster(p, class, name);
+    p.package.default_value(clip, "MovieFilename", DefaultValue::Str(file.to_owned()));
+    clip
+}
+
+fn assert_starts_on_its_poster(picture: Picture, path: &str, file: &str, frame_rate: i32) {
+    let (image, animation) = picture.into_parts();
+    let descriptor = &image.texture_descriptor;
+    assert_eq!((descriptor.format, descriptor.mip_level_count), (wgpu_types::TextureFormat::Rgba8UnormSrgb, 1));
+    assert_eq!(image.size().to_array(), [2, 1]);
+    assert_eq!(image.data.unwrap(), [200, 20, 10, 255, 240, 100, 40, 128]);
+    let Some(ImageAnimation::Movie(movie)) = animation else { panic!("{path} is not a movie") };
+    assert_eq!((movie.path.as_str(), movie.file.as_str(), movie.frame_rate), (path, file, frame_rate));
+}
+
+#[test]
+fn a_self_lit_movie_starts_on_its_poster_and_keeps_its_own_path_across_an_import() {
+    let mut inner = Paint::new("MeshSkins");
+    inner.declare_glow();
+    let class = movie_class(&mut inner);
+    let clip = movie(&mut inner, class, "Clip", "Reels\\Projector.RoQ");
+    inner.package.default_int(clip, "FrameRate", 25);
+    let group = inner.package.class("Package", None);
+    let group = inner.package.object(group, "Movies");
+    inner.package.set_outer(clip, group);
+    let screen = inner.glowing([clip; 2], 0, 0);
+    let mut outer = Paint::new("Rooms");
+    let far = outer.package.import("MESHSKINS", ("MESHSKINS", "Shader"), "DRAWN");
+
+    let (mut game, id) = open("movie-import", &[&outer, &inner]);
+    let (inner_id, _) = game.export_by_path("MeshSkins.Drawn").unwrap();
+    for (package, material) in [(id, far), (inner_id, screen)] {
+        let (source, state) = game.material_source(package, material).unwrap();
+        assert!(state.unlit);
+        assert_eq!((source.texture, source.glow), (Some((inner_id, export_index(clip).unwrap())), None));
+        let SourceLayers { picture, glow } = game.source_layers(source, TextureDecode::Keep).unwrap();
+        assert!(glow.is_none());
+        assert_starts_on_its_poster(picture, "MeshSkins.Movies.Clip", "Reels\\Projector.RoQ", 25);
+    }
+}
+
+#[test]
+fn a_movie_without_a_rate_plays_at_thirty_and_one_without_a_file_stays_a_bitmap() {
+    let mut p = Paint::new("Screens");
+    let class = movie_class(&mut p);
+    let plain = p.texture;
+    let unrated = movie(&mut p, class, "Clip", "Reel.roq");
+    let zero = movie(&mut p, class, "Zero", "Slow.roq");
+    p.package.default_int(zero, "FrameRate", 0);
+    let stills = [movie(&mut p, class, "Empty", ""), poster(&mut p, class, "Missing"), poster(&mut p, plain, "Plain")];
+    let (mut game, id) = open("movie-still", &[&p]);
+    let mut picture = |material| {
+        let (source, _) = game.material_source(id, material).unwrap();
+        game.source_layers(source, TextureDecode::Keep).unwrap().picture
+    };
+    assert_starts_on_its_poster(picture(unrated), "Screens.Clip", "Reel.roq", 30);
+    assert_starts_on_its_poster(picture(zero), "Screens.Zero", "Slow.roq", 0);
+    for still in stills {
+        let (image, animation) = picture(still).into_parts();
+        assert!(animation.is_none(), "{still}");
+        let descriptor = &image.texture_descriptor;
+        assert_eq!((descriptor.format, descriptor.mip_level_count), (wgpu_types::TextureFormat::Bgra8UnormSrgb, 2), "{still}");
+        assert_eq!(image.data.unwrap(), [10, 20, 200, 255, 40, 100, 240, 128, 25, 60, 220, 192], "{still}");
+    }
+}

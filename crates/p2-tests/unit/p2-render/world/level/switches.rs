@@ -36,7 +36,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::time::Time;
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 use bevy::pbr::StandardMaterial;
-use crate::effects::animated_images::animate_images;
+use crate::effects::animated_images::{MovieFrame, animate_images};
 use crate::world::blended::{BlendedMaterial, OpaqueDecals};
 use crate::world::frame_facts::FrameFacts;
 use super::super::{MaterialCache, PendingAssets, switched_images};
@@ -52,6 +52,7 @@ enum Setup {
     Wet,
     Puddles,
     Screen,
+    Movie,
 }
 
 struct Wall {
@@ -101,6 +102,9 @@ impl Wall {
         if matches!(setup, Setup::Puddles) {
             puddles(&mut package, texture, shader, still, fallback);
         }
+        if matches!(setup, Setup::Movie) {
+            projector(&mut package, texture, shader);
+        }
         let masked = package.object(shader, "Masked");
         for (property, texture) in [("Diffuse", still), ("Opacity", fallback)] {
             package.default_value(masked, property, DefaultValue::Object(texture));
@@ -138,7 +142,7 @@ impl Wall {
         let mut pending = PendingAssets::new(&meshes, &images, &poses);
         let mut load = |material| cache.images(game, &mut pending, id, material).unwrap().image;
         let (shown, panned) = match setup {
-            Setup::Plain | Setup::Wet | Setup::Puddles | Setup::Screen => (drawn.map(&mut load), Vec::new()),
+            Setup::Plain | Setup::Wet | Setup::Puddles | Setup::Screen | Setup::Movie => (drawn.map(&mut load), Vec::new()),
             Setup::PannersFirst => {
                 let panned = wrappers.map(&mut load).to_vec();
                 (drawn.map(&mut load), panned)
@@ -186,6 +190,17 @@ impl Wall {
         let changed = !queue.is_empty();
         queue.apply(&mut self.world);
         changed
+    }
+
+    fn present(&mut self, path: &str, texel: [u8; 4], changed: bool) {
+        let mut queue = CommandQueue::default();
+        let mut images = self.world.remove_resource::<Assets<Image>>().unwrap();
+        let mut animated = self.world.remove_resource::<AnimatedImages>().unwrap();
+        let frame = MovieFrame { path, rgba: &texel.repeat(4), size: [2, 2], changed };
+        animated.present_movie(&mut images, &mut Commands::new(&mut queue, &self.world), frame);
+        self.world.insert_resource(images);
+        self.world.insert_resource(animated);
+        queue.apply(&mut self.world);
     }
 
     fn step(&mut self) {
@@ -507,6 +522,73 @@ fn a_switched_combiner_moves_its_stages_and_gives_the_base_back_to_a_plain_choic
         }
         wall.shows(40);
     }
+}
+
+fn projector(p: &mut PackageBuilder, texture: i32, shader: i32) {
+    p.property(shader, "SelfIllumination", PropertyType::Object, 0);
+    let movie = p.class("MovieTexture", Some(texture));
+    p.property(movie, "MovieFilename", PropertyType::Str, 0);
+    let group = p.class("Package", None);
+    let group = p.object(group, "Reels");
+    let clip = p.texture(movie, "Clip", vec![([2, 2], [10, 20, 200, 255].repeat(4))]);
+    p.set_outer(clip, group);
+    p.default_value(clip, "Format", DefaultValue::Byte(5));
+    p.default_value(clip, "MovieFilename", DefaultValue::Str("Clip.roq".to_owned()));
+    let screen = p.object(shader, "Projector");
+    for layer in ["Diffuse", "SelfIllumination"] {
+        p.default_value(screen, layer, DefaultValue::Object(clip));
+    }
+}
+
+#[test]
+fn a_movie_plays_on_each_switch_that_selects_it_and_on_no_other_image() {
+    const CLIP: &str = "eNGINE.rEELS.cLIP";
+    const POSTER: [u8; 4] = [200, 20, 10, 255];
+    const SHOWN: [usize; 2] = [0, 2];
+    let [first, second, third] = [[1, 2, 3, 255], [4, 5, 6, 255], [7, 8, 9, 255]];
+    let mut wall = Wall::with_setup("switch-movie/System", Setup::Movie);
+    let pixels = |wall: &Wall, image: &Handle<Image>| wall.world.resource::<Assets<Image>>().get(image).unwrap().data.clone().unwrap();
+    let drawn = |wall: &Wall| SHOWN.map(|switch| pixels(wall, &wall.images[switch]));
+    let others = |wall: &Wall| -> Vec<_> {
+        let unselected = wall.images.iter().enumerate().filter(|(switch, _)| !SHOWN.contains(switch)).map(|(_, image)| image);
+        unselected.chain([&wall.still]).map(|image| pixels(wall, image)).collect()
+    };
+    let playing = |wall: &Wall| wall.world.resource::<AnimatedImages>().movies().map(|movie| movie.path.clone()).collect::<Vec<_>>();
+    let filled = |texel: [u8; 4]| texel.repeat(4);
+    let (still, head) = (vec![30; 20], vec![10; 20]);
+    let untouched = others(&wall);
+
+    assert!(wall.set(&[Some("Still")]));
+    wall.present(CLIP, first, true);
+    assert_eq!(drawn(&wall), [still.clone(), head.clone()]);
+    assert!(playing(&wall).is_empty());
+
+    assert!(wall.set(&[Some("Projector")]));
+    assert_eq!(drawn(&wall), [filled(POSTER), head.clone()]);
+    assert_eq!(playing(&wall), ["Engine.Reels.Clip"]);
+    wall.present("Engine.Reels.Trailer", second, true);
+    assert_eq!(drawn(&wall), [filled(POSTER), head.clone()]);
+    wall.present(CLIP, first, true);
+    assert_eq!(drawn(&wall), [filled(first), head]);
+
+    assert!(wall.set_each(&[("Gate", Some("Projector"))]));
+    assert_eq!(drawn(&wall), [filled(first), filled(POSTER)]);
+    assert_eq!(playing(&wall).len(), 2);
+    wall.present(CLIP, first, false);
+    assert_eq!(drawn(&wall), [filled(first), filled(first)]);
+
+    assert!(wall.set(&[Some("Still")]));
+    assert_eq!(playing(&wall).len(), 1);
+    wall.present(CLIP, second, true);
+    assert_eq!(drawn(&wall), [still, filled(second)]);
+
+    assert!(wall.set(&[Some("Projector")]));
+    wall.present(CLIP, second, false);
+    assert_eq!(drawn(&wall), [filled(second), filled(second)]);
+    assert_eq!(others(&wall), untouched);
+    wall.step();
+    wall.present(CLIP, third, true);
+    assert_eq!(drawn(&wall), [filled(third), filled(third)]);
 }
 
 #[test]

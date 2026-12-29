@@ -295,6 +295,10 @@ impl Game {
 
     fn surface_class(&mut self, id: PackageId, material: i32) -> SurfaceClass {
         let Some((package, export)) = self.export_of(id, material) else { return SurfaceClass::Default };
+        SurfaceClass::of(&self.material_names(package, export))
+    }
+
+    fn material_names(&self, package: PackageId, export: usize) -> Vec<&str> {
         let pkg = self.data(package).0;
         let mut names = vec![self.package_name(package)];
         let mut at = Some(export);
@@ -304,7 +308,7 @@ impl Game {
             names.push(pkg.name(found.object_name));
             at = export_index(found.package_index);
         }
-        SurfaceClass::of(&names)
+        names
     }
 
     fn specular_source(&mut self, id: PackageId, p2_assets::SpecularLayer { material: specular, mask, mask_is_diffuse: diffuse_mask }: p2_assets::SpecularLayer, bake: bool, staged: bool) -> Option<(SpecularSource, Vec<UvModifier>)> {
@@ -370,9 +374,31 @@ impl Game {
         self.bitmap_picture(source.detail?, TextureDecode::Keep)
     }
 
+    fn movie_texture(&mut self, (package, export): (PackageId, usize)) -> Option<MovieTexture> {
+        let (file, frame_rate) = self.with_objects(package, |objects, source| {
+            let object = objects.read(source, export).ok()?;
+            let (_, StoredValue::Str(file)) = object.get("MovieFilename", 0)? else { return None };
+            let rate = match object.get("FrameRate", 0) {
+                Some((_, StoredValue::Int(rate))) => *rate,
+                _ => 30,
+            };
+            (!file.is_empty()).then(|| (file.clone(), rate))
+        })?;
+        let mut names = self.material_names(package, export);
+        names[1..].reverse();
+        Some(MovieTexture { path: names.join("."), file, frame_rate })
+    }
+
     pub(super) fn bitmap_picture(&mut self, texture: (PackageId, usize), decode: TextureDecode) -> Option<Picture> {
         if let Some(procedural) = self.procedural_picture(texture) {
             return Some(procedural);
+        }
+        if self.material_class(texture) == Some(MaterialClass::MovieTexture)
+            && let Some(movie) = self.movie_texture(texture)
+        {
+            let parsed = self.texture_at(texture.0, texture.1)?;
+            let image = crate::texture::movie_poster(&parsed.texture, parsed.palette.as_deref())?;
+            return Some(Picture::new(image, Some(ImageAnimation::Movie(Box::new(movie)))));
         }
         let (image, animation) = self.decoded_image(texture, decode)?;
         let flipbook = animation.and_then(|first| self.flipbook(texture, first, &image, decode));

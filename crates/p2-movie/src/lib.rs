@@ -341,8 +341,6 @@ pub struct RoqDecoder {
     pos: usize,
     frame_rate: u16,
     video: Video,
-    audio: Vec<i16>,
-    channels: u16,
 }
 
 impl RoqDecoder {
@@ -372,8 +370,6 @@ impl RoqDecoder {
             pos: start,
             frame_rate: signature.arg,
             video: Video::new(width, height),
-            audio: Vec::new(),
-            channels: 0,
         })
     }
 
@@ -389,12 +385,26 @@ impl RoqDecoder {
         self.frame_rate
     }
 
+    pub fn advance_frame(&mut self) -> Result<bool, RoqError> {
+        Ok(self.decode_frame(false)?.is_some())
+    }
+
+    /// RGBA bytes of the most recently decoded picture, in row order.
+    pub fn pixels(&self) -> &[u8] {
+        self.video.prev.as_flattened()
+    }
+
     pub fn next_frame(&mut self) -> Result<Option<Frame>, RoqError> {
         let sound = self.next_sound()?;
-        Ok(sound.map(|(audio, channels)| Frame { rgba: self.video.prev.as_flattened().to_vec(), audio, channels }))
+        Ok(sound.map(|(audio, channels)| Frame { rgba: self.pixels().to_vec(), audio, channels }))
     }
 
     pub fn next_sound(&mut self) -> Result<Option<(Vec<i16>, u16)>, RoqError> {
+        self.decode_frame(true)
+    }
+
+    fn decode_frame(&mut self, with_sound: bool) -> Result<Option<(Vec<i16>, u16)>, RoqError> {
+        let (mut audio, mut channels) = (Vec::new(), 0);
         let mut r = Reader::new(&self.data, self.pos, 0);
         while r.remaining() > 0 {
             let (chunk, payload) = r.chunk_with_payload()?;
@@ -407,12 +417,12 @@ impl RoqDecoder {
                 ID_CODEBOOK => self.video.load_codebook(payload, chunk.arg)?,
                 ID_VQ => {
                     self.video.decode_vq(payload, chunk.arg)?;
-                    return Ok(Some((std::mem::take(&mut self.audio), std::mem::replace(&mut self.channels, 0))));
+                    return Ok(Some((audio, channels)));
                 }
-                ID_SOUND_MONO | ID_SOUND_STEREO => {
+                ID_SOUND_MONO | ID_SOUND_STEREO if with_sound => {
                     let stereo = chunk.id == ID_SOUND_STEREO;
-                    decode_sound(payload.data, chunk.arg, stereo, &mut self.audio);
-                    self.channels = if stereo { 2 } else { 1 };
+                    decode_sound(payload.data, chunk.arg, stereo, &mut audio);
+                    channels = if stereo { 2 } else { 1 };
                 }
                 _ => {}
             }

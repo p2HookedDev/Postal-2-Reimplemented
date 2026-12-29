@@ -127,26 +127,36 @@ fn restyle<M: bevy::pbr::Material>(
 }
 
 pub(crate) fn rebind_materials(world: &mut bevy::ecs::world::World, images: &HashSet<AssetId<Image>>) {
-    touch_drawing::<StandardMaterial>(world, images, |material| material);
-    touch_drawing::<SkyStandardMaterial>(world, images, |material| &material.base);
-    touch_drawing::<MeshLitMaterial>(world, images, |material| &material.base);
-    touch_drawing::<LightmappedMaterial>(world, images, |material| &material.base);
-    touch_drawing::<ActorLitMaterial>(world, images, |material| &material.base);
-    touch_drawing::<BlendedMaterial>(world, images, |material| &material.base);
-    touch_drawing::<TerrainLayerMaterial>(world, images, |material| &material.base);
+    use crate::effects::particle_material::ParticleMaterial;
+
+    let changed = |texture: &Option<Handle<Image>>| texture.as_ref().is_some_and(|texture| images.contains(&texture.id()));
+    let base = |m: &StandardMaterial| changed(&m.base_color_texture) || changed(&m.emissive_texture);
+    touch_drawing::<StandardMaterial>(world, base);
+    touch_drawing::<SkyStandardMaterial>(world, |m| base(&m.base));
+    touch_drawing::<ParticleMaterial>(world, |m| images.contains(&m.texture.id()));
+    touch_drawing::<TerrainMaterial>(world, |m| {
+        let t = &m.extension;
+        base(&m.base) || [&t.texture_0, &t.texture_1, &t.texture_2, &t.texture_3, &t.texture_4, &t.texture_5, &t.texture_6, &t.texture_7].into_iter().any(changed)
+    });
+
+    macro_rules! layered {
+        ($material:ty) => {
+            touch_drawing::<$material>(world, |m| {
+                let t = &m.extension;
+                base(&m.base) || [&t.detail, &t.flat_specular, &t.stage_0, &t.stage_1, &t.stage_2, &t.stage_3, &t.stage_4, &t.stage_5, &t.stage_6, &t.stage_7].into_iter().any(changed)
+            });
+        };
+    }
+    layered!(MeshLitMaterial);
+    layered!(LightmappedMaterial);
+    layered!(ActorLitMaterial);
+    layered!(BlendedMaterial);
+    layered!(TerrainLayerMaterial);
 }
 
-fn touch_drawing<M: bevy::asset::Asset>(
-    world: &mut bevy::ecs::world::World,
-    images: &HashSet<AssetId<Image>>,
-    base: impl Fn(&M) -> &StandardMaterial,
-) {
+fn touch_drawing<M: bevy::asset::Asset>(world: &mut bevy::ecs::world::World, uses_image: impl Fn(&M) -> bool) {
     let Some(mut store) = world.get_resource_mut::<Assets<M>>() else { return };
-    let drawing: Vec<AssetId<M>> = store
-        .iter()
-        .filter(|(_, material)| base(material).base_color_texture.as_ref().is_some_and(|image| images.contains(&image.id())))
-        .map(|(id, _)| id)
-        .collect();
+    let drawing: Vec<_> = store.iter().filter(|(_, material)| uses_image(material)).map(|(id, _)| id).collect();
     for id in drawing {
         if let Some(material) = store.get_mut(id) {
             material.into_inner();

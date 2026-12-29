@@ -122,6 +122,7 @@ pub enum PropertyType {
 }
 
 pub enum DefaultValue {
+    Str(String),
     Int(i32),
     Float(f32),
     Byte(u8),
@@ -193,6 +194,10 @@ impl PackageBuilder {
 
     pub fn class(&mut self, name: &str, parent: Option<i32>) -> i32 {
         self.declare(0, parent.unwrap_or(0), 0, name, Kind::Class { flags: 0, config: NONE })
+    }
+
+    pub fn set_outer(&mut self, export: i32, outer: i32) {
+        self.exports[export as usize - 1].outer = outer;
     }
 
     pub fn object_flags(&mut self, export: i32, flags: u32) {
@@ -312,6 +317,14 @@ impl PackageBuilder {
         let name = self.name(property);
         let mut tag = Vec::new();
         match value {
+            DefaultValue::Str(value) => {
+                const TAG_SIZE_IN_U32: u8 = 7;
+                let mut bytes = Vec::new();
+                fstring(&mut bytes, &value);
+                tag.push(TagKind::Str.info(TAG_SIZE_IN_U32));
+                tag.extend((bytes.len() as u32).to_le_bytes());
+                tag.extend(bytes);
+            }
             DefaultValue::Int(value) => {
                 tag.push(TagKind::Int.info(size_code(4)));
                 tag.extend(value.to_le_bytes());
@@ -615,9 +628,14 @@ fn size_code(size: usize) -> u8 {
 }
 
 fn fstring(out: &mut Vec<u8>, text: &str) {
-    compact(out, text.len() as i32 + 1);
-    out.extend_from_slice(text.as_bytes());
-    out.push(0);
+    if text.is_ascii() {
+        compact(out, text.len() as i32 + 1);
+        out.extend_from_slice(text.as_bytes());
+        out.push(0);
+    } else {
+        compact(out, -(text.encode_utf16().count() as i32 + 1));
+        out.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    }
 }
 
 #[cfg(test)]

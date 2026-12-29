@@ -86,6 +86,7 @@ impl CanvasDraw {
 
 pub(crate) struct MovieStatus {
     pub(crate) movie: ObjectId,
+    pub(crate) plays: u32,
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) playing: bool,

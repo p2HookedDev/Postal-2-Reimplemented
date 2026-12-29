@@ -184,7 +184,15 @@ pub struct Picture {
     animation: Option<ImageAnimation>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovieTexture {
+    pub path: String,
+    pub file: String,
+    pub frame_rate: i32,
+}
+
 pub enum ImageAnimation {
+    Movie(Box<MovieTexture>),
     Wet(Box<WetSource>),
     Flipbook(Flipbook),
     Procedural(Box<ProceduralSource>),
@@ -229,6 +237,7 @@ impl From<Flipbook> for ImageAnimation {
 impl ImageAnimation {
     pub fn tick(&mut self, delta: f32, seconds: f64) -> bool {
         match self {
+            Self::Movie(_) => false,
             Self::Wet(wet) => {
                 let due = wet.clock.tick(delta);
                 if due {
@@ -244,6 +253,7 @@ impl ImageAnimation {
 
     pub fn write(&self, data: &mut [u8]) {
         match self {
+            Self::Movie(_) => {}
             Self::Wet(wet) => procedural::write_indices(wet.sim.indices(), wet.texture.masked, &wet.palette, data),
             Self::Procedural(procedural) => procedural.write(data),
             Self::Projector(uv) => uv.write(data),
@@ -288,6 +298,7 @@ impl Picture {
             Some(ImageAnimation::Flipbook(flipbook)) => flipbook.frames.iter_mut().for_each(|frame| change_all(frame)),
             Some(ImageAnimation::Wet(wet)) => wet.palette.iter_mut().for_each(&change),
             Some(ImageAnimation::Procedural(procedural)) => procedural.palette.iter_mut().for_each(&change),
+            Some(ImageAnimation::Movie(_)) => self.animation = None,
             Some(ImageAnimation::Projector(_)) => return,
             None => {}
         }

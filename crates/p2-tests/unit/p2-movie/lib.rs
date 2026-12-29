@@ -78,6 +78,23 @@ fn subdivided_blocks() {
 }
 
 #[test]
+fn picture_only_playback_preserves_motion_and_skips_only_that_frames_sound() {
+    let first = chunk(ID_VQ, 0, &[0x00, 0xAA, 1, 0, 0, 0]);
+    let second = chunk(ID_VQ, 0x0800, &[0x00, 0x10, 0x88]);
+    let data = movie(&[codebook(), chunk(ID_SOUND_MONO, 7, &[2]), first, chunk(ID_SOUND_MONO, 9, &[3]), second]);
+    let mut reference = RoqDecoder::new(&data).unwrap();
+    let mut player = RoqDecoder::new(&data).unwrap();
+
+    assert!(player.advance_frame().unwrap());
+    assert_eq!(player.pixels(), reference.next_frame().unwrap().unwrap().rgba);
+    let next = player.next_frame().unwrap().unwrap();
+    assert_eq!((next.channels, next.audio.as_slice()), (1, [18].as_slice()));
+    assert_eq!(next.rgba, reference.next_frame().unwrap().unwrap().rgba);
+    assert!(!player.advance_frame().unwrap());
+    assert_eq!(player.pixels(), next.rgba);
+}
+
+#[test]
 fn mono_sound() {
     let data = movie(&[
         chunk(ID_SOUND_MONO, 1000, &[0x03, 0x82, 0x7F]),
