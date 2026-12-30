@@ -94,7 +94,7 @@ fn picked_projectors(projectors: &[ParticleProjector], slot: &DrawnActor, drawn:
 
 pub(super) fn write_sprite_records(writes: &mut MeshWrites, actor: &mut ActorDraw, slot: &DrawnActor, drawn: Option<(Vec3, Vec3)>, projectors: &[ParticleProjector]) {
     let grid_at = drawn.map_or(Vec3::ZERO, |(min, max)| (min + max) / 2.0);
-    let [light, lamps_alone] = actor.light.header();
+    let [light, lamps_alone] = actor.light.header().unwrap_or([if writes.lit { UNLIT } else { Vec3::ZERO }, Vec3::ZERO]);
     let lamps = if slot.overlay.is_some() { UNLIT } else { light };
     let seed = slot.puddle_seed.filter(|_| writes.liquid_flow).unwrap_or(0) & SEED_BITS;
     let accepts = actor.emitters.iter().filter_map(|draw| draw.mesh.as_ref()).any(|mesh| mesh.look.accepts_projectors);

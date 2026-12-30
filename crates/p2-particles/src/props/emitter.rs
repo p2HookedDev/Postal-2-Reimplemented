@@ -38,6 +38,7 @@ pub struct EmitterProperties {
     pub fade_in: bool,
     pub coordinate_system: CoordinateSystem,
     pub max_particles: i32,
+    pub max_active_particles: Option<i32>,
     pub effect_axis_positive_z: bool,
     pub respawn_dead_particles: bool,
     pub seconds_before_inactive: f32,
@@ -132,13 +133,19 @@ pub struct EmitterProperties {
 }
 
 impl EmitterProperties {
+    pub(crate) fn slot_count(&self) -> usize {
+        const MAX_PARTICLE_SLOTS: usize = 65_536;
+        usize::try_from(self.max_active_particles.unwrap_or(self.max_particles)).unwrap_or(0).min(MAX_PARTICLE_SLOTS)
+    }
+
     pub fn flow_rate(&self) -> f32 {
-        if self.disabled {
+        let slots = self.slot_count();
+        if self.disabled || self.max_particles == 0 || slots == 0 {
             0.0
         } else if self.particles_per_second > 0.0 {
             self.particles_per_second
         } else if self.respawn_dead_particles && self.lifetime_range.center() > 0.0 {
-            self.max_particles.max(0) as f32 / self.lifetime_range.center()
+            slots as f32 / self.lifetime_range.center()
         } else {
             0.0
         }
@@ -163,6 +170,7 @@ impl Default for EmitterProperties {
             fade_in: false,
             coordinate_system: CoordinateSystem::Independent,
             max_particles: 10,
+            max_active_particles: None,
             effect_axis_positive_z: false,
             respawn_dead_particles: true,
             seconds_before_inactive: 1.0,

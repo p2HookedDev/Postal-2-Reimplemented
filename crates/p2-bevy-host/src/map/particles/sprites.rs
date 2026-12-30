@@ -3,6 +3,7 @@ use super::*;
 fn pour(p: &ParticleActor) -> Option<Pour> {
     let props = p.simulation.emitters().first()?.props();
     let RangeVector { x, y, z } = props.start_velocity_range;
+    let rate = props.flow_rate();
     let relative = props.coordinate_system == CoordinateSystem::Relative;
     let axes = p.turn.owner.rotation.axes();
     let world = |v: Vector| if relative { p2_math::rotate_by(&axes, v) } else { v };
@@ -10,8 +11,8 @@ fn pour(p: &ParticleActor) -> Option<Pour> {
         from: p.turn.place?,
         velocity: [world([x.min, y.min, z.min].into()), world([x.max, y.max, z.max].into())],
         acceleration: world(props.acceleration),
-        rate: props.flow_rate(),
-        flowing: props.flow_rate() > 0.0,
+        rate,
+        flowing: rate > 0.0,
     })
 }
 

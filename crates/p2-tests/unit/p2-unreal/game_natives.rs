@@ -106,6 +106,12 @@ fn slots(vm: &TestVm, emitter: ObjectId) -> [i32; 3] {
     [classes::ParticleEmitter::ActiveParticles, classes::ParticleEmitter::ParticleIndex, classes::ParticleEmitter::MaxActiveParticles].map(|field| vm.store.read_or(emitter, field, -1))
 }
 
+fn tick_owner(vm: &mut TestVm, actor: ObjectId, child: ObjectId) {
+    vm.store.set(actor, classes::Emitter::Emitters, Value::Array([Value::Object(Some(child))].into()));
+    vm.emitter_tick(actor, 0.0).unwrap();
+    assert_eq!(vm.store.read_or(child, classes::ParticleEmitter::Owner, None), Some(actor));
+}
+
 #[test]
 fn particle_kill_skips_nulls_and_stops_inactive_children_without_erasing_slots() {
     use classes::{Emitter as E, ParticleEmitter as P};
@@ -143,7 +149,7 @@ fn particle_kill_skips_nulls_and_stops_inactive_children_without_erasing_slots()
 #[test]
 fn particle_spawn_uses_allocated_slots_and_wraps_across_calls() {
     use classes::ParticleEmitter as P;
-    let (mut vm, _, _, sprite) = emitter_vm("particles-direct");
+    let (mut vm, actor, _, sprite) = emitter_vm("particles-direct");
     let offset = Vector::new(1.0, 2.0, 3.0);
     vm.store.set_vector(sprite, P::StartLocationOffset, offset);
     vm.store.set(sprite, P::MaxParticles, Value::Int(8));
@@ -151,6 +157,7 @@ fn particle_spawn_uses_allocated_slots_and_wraps_across_calls() {
     spawn(&mut vm, 3);
     assert!(commands(&vm).is_empty());
     vm.call_native(RESIZE, Some(sprite), &mut [Value::Int(3)]).unwrap();
+    tick_owner(&mut vm, actor, sprite);
     vm.store.set(sprite, P::MaxParticles, Value::Int(8));
     vm.store.set(sprite, P::Inactive, Value::Bool(true));
     vm.store.set(sprite, P::ActiveParticles, Value::Int(2));
@@ -160,7 +167,32 @@ fn particle_spawn_uses_allocated_slots_and_wraps_across_calls() {
     assert_eq!(slots(&vm, sprite), [2, 1, 3]);
     spawn(&mut vm, 9);
     assert_eq!(slots(&vm, sprite), [3, 1, 3]);
-    assert_eq!(commands(&vm)[1..], [ParticleCommand::Spawn { emitter: sprite, offset, kind: ParticleSpawn::Direct }; 4]);
+    assert_eq!(commands(&vm)[1..], [ParticleCommand::Spawn { lifetime: None, emitter: sprite, offset, kind: ParticleSpawn::Direct }; 4]);
+}
+
+#[test]
+fn particle_spawn_after_a_reset_only_moves_the_cursor_until_the_owner_returns() {
+    use classes::ParticleEmitter as P;
+    let (mut vm, actor, strip, sprite) = emitter_vm("particles-direct-ownerless");
+    let offset = Vector::new(1.0, 2.0, 3.0);
+    for child in [strip, sprite] {
+        vm.host.commands.clear();
+        vm.store.set_vector(child, P::StartLocationOffset, offset);
+        tick_owner(&mut vm, actor, child);
+        vm.call_native(RESIZE, Some(child), &mut [Value::Int(3)]).unwrap();
+        assert_eq!(vm.store.read_or(child, P::Owner, Some(actor)), None);
+        for (amount, moved) in [(-1, [0, 0, 3]), (0, [0, 0, 3]), (1, [1, 1, 3]), (9, [3, 1, 3])] {
+            vm.call_native(SPAWN, Some(child), &mut [Value::Int(amount)]).unwrap();
+            assert_eq!(slots(&vm, child), moved, "{amount}");
+        }
+        tick_owner(&mut vm, actor, child);
+        vm.call_native(SPAWN, Some(child), &mut [Value::Int(1)]).unwrap();
+        assert_eq!(slots(&vm, child), [3, 2, 3]);
+        let mut expected = vec![ParticleCommand::Reset { emitter: child, slots: 3, properties: () }];
+        expected.extend([ParticleCommand::Spawn { lifetime: None, emitter: child, offset, kind: ParticleSpawn::Advance { limit: 3 } }; 4]);
+        expected.push(ParticleCommand::Spawn { lifetime: None, emitter: child, offset, kind: ParticleSpawn::Direct });
+        assert_eq!(commands(&vm), expected);
+    }
 }
 
 #[test]
@@ -235,7 +267,7 @@ fn particle_resize_resets_transients_and_keeps_raw_and_normalized_projections() 
         project(&mut vm, Vector::ZERO);
         assert_eq!(vm.store.vector(child, normal), Vector::ZERO);
     }
-    assert_eq!(commands(&vm), [strip, sprite].map(|child| ParticleCommand::Reset(child, ())));
+    assert_eq!(commands(&vm), [strip, sprite].map(|emitter| ParticleCommand::Reset { emitter, slots: 5, properties: () }));
 }
 
 #[test]
@@ -248,14 +280,15 @@ fn particle_force_spawn_waits_for_owner_and_uses_configured_limit() {
     assert_eq!(vm.store.read_or(strip, classes::StripEmitter::RealActiveParticles, -1), 0);
     let force = |vm: &mut TestVm| vm.call_native(FORCE, Some(strip), &mut [Value::Int(19), Value::Float(0.7)]).unwrap();
     force(&mut vm);
-    assert_eq!(commands(&vm), [ParticleCommand::Reset(strip, ())]);
+    assert_eq!(slots(&vm, strip), [0, 0, 4]);
+    assert_eq!(commands(&vm), [ParticleCommand::Reset { emitter: strip, slots: 4, properties: () }]);
     vm.store.set(strip, P::Owner, Value::Object(Some(actor)));
     vm.store.set(strip, P::MaxParticles, Value::Int(2));
     for _ in 0..3 {
         force(&mut vm);
     }
     assert_eq!(slots(&vm, strip), [2, 1, 4]);
-    assert_eq!(commands(&vm)[1..], [ParticleCommand::Spawn { emitter: strip, offset: Vector::ZERO, kind: ParticleSpawn::Forced }; 3]);
+    assert_eq!(commands(&vm)[1..], [ParticleCommand::Spawn { lifetime: None, emitter: strip, offset: Vector::ZERO, kind: ParticleSpawn::Forced { limit: 2 } }; 3]);
     vm.call_native(RESIZE, Some(strip), &mut [Value::Int(0)]).unwrap();
     force(&mut vm);
     assert_eq!(slots(&vm, strip), [0, 0, 0]);
@@ -265,12 +298,13 @@ fn particle_force_spawn_waits_for_owner_and_uses_configured_limit() {
 #[test]
 fn particle_trail_snapshots_each_line_and_wakes_even_at_exact_spacing() {
     use classes::{ParticleEmitter as P, SuperSpriteEmitter as S};
-    let (mut vm, _, _, sprite) = emitter_vm("super-sprite-length");
+    let (mut vm, actor, _, sprite) = emitter_vm("super-sprite-length");
     let x = |v| Vector::new(v, 0.0, 0.0);
     let trail = |vm: &mut TestVm, end| vm.call_native(TRAIL, Some(sprite), &mut [Value::Vector(x(3.0)), Value::Vector(x(end)), Value::Float(2.0)]).unwrap();
     trail(&mut vm, 23.0);
     assert!(commands(&vm).is_empty());
     vm.call_native(RESIZE, Some(sprite), &mut [Value::Int(3)]).unwrap();
+    tick_owner(&mut vm, actor, sprite);
     vm.store.set(sprite, P::MaxParticles, Value::Int(1));
     vm.store.set(sprite, P::AllParticlesDead, Value::Bool(true));
     vm.store.set_vector(sprite, S::LineStart, x(3.0));
@@ -284,12 +318,44 @@ fn particle_trail_snapshots_each_line_and_wakes_even_at_exact_spacing() {
     assert_eq!(vm.store.vector(sprite, S::LineEnd), x(23.0));
     assert_eq!(vm.store.vector(sprite, P::StartLocationOffset), x(8.0));
     vm.call_native("SetLiveParticleTimes", Some(sprite), &mut [Value::Float(0.25)]).unwrap();
-    let mut expected = vec![ParticleCommand::Reset(sprite, ()), ParticleCommand::KeepAlive(sprite)];
+    let mut expected = vec![ParticleCommand::Reset { emitter: sprite, slots: 3, properties: () }, ParticleCommand::KeepAlive(sprite)];
     for step in [0.0, 2.0, 4.0, 6.0, 8.0] {
-        expected.push(ParticleCommand::Spawn { emitter: sprite, offset: x(step), kind: ParticleSpawn::Line([x(3.0 + step), x(7.0)]) });
+        expected.push(ParticleCommand::Spawn { lifetime: None, emitter: sprite, offset: x(step), kind: ParticleSpawn::Line([x(3.0 + step), x(7.0)]) });
     }
     expected.push(ParticleCommand::KeepAlive(sprite));
     expected.push(ParticleCommand::CapTime { emitter: sprite, time: 0.25 });
+    assert_eq!(commands(&vm), expected);
+}
+
+#[test]
+fn particle_trail_after_a_reset_moves_the_line_without_spawning_until_the_owner_returns() {
+    use classes::{ParticleEmitter as P, SuperSpriteEmitter as S};
+    let (mut vm, actor, _, sprite) = emitter_vm("super-sprite-length-ownerless");
+    let x = |v| Vector::new(v, 0.0, 0.0);
+    let trail = |vm: &mut TestVm, end| vm.call_native(TRAIL, Some(sprite), &mut [Value::Vector(x(3.0)), Value::Vector(x(end)), Value::Float(2.0)]).unwrap();
+    let line = |vm: &TestVm| [S::LineStart, S::LineEnd].map(|field| vm.store.vector(sprite, field));
+    tick_owner(&mut vm, actor, sprite);
+    vm.call_native(RESIZE, Some(sprite), &mut [Value::Int(3)]).unwrap();
+    assert_eq!(vm.store.read_or(sprite, P::Owner, Some(actor)), None);
+    vm.store.set_vector(sprite, S::LineStart, x(3.0));
+    vm.store.set_vector(sprite, S::LineEnd, x(7.0));
+    for (end, moved, after) in [(5.0, [0, 0, 3], [3.0, 7.0]), (23.0, [3, 2, 3], [13.0, 23.0])] {
+        vm.store.set(sprite, P::AllParticlesDead, Value::Bool(true));
+        trail(&mut vm, end);
+        assert!(!vm.store.read_or(sprite, P::AllParticlesDead, true), "{end}");
+        assert_eq!(slots(&vm, sprite), moved, "{end}");
+        assert_eq!(line(&vm), after.map(x), "{end}");
+    }
+    assert_eq!(vm.store.vector(sprite, P::StartLocationOffset), x(8.0));
+    tick_owner(&mut vm, actor, sprite);
+    trail(&mut vm, 6.0);
+    assert_eq!(slots(&vm, sprite), [3, 0, 3]);
+    assert_eq!(line(&vm), [15.0, 6.0].map(x));
+    let mut expected = vec![ParticleCommand::Reset { emitter: sprite, slots: 3, properties: () }, ParticleCommand::KeepAlive(sprite)];
+    expected.extend([0.0, 2.0, 4.0, 6.0, 8.0].map(|step| ParticleCommand::Spawn { lifetime: None, emitter: sprite, offset: x(step), kind: ParticleSpawn::Advance { limit: 3 } }));
+    expected.push(ParticleCommand::KeepAlive(sprite));
+    expected.push(ParticleCommand::Spawn { lifetime: None, emitter: sprite, offset: x(0.0), kind: ParticleSpawn::Line([x(13.0), x(23.0)]) });
+    expected.push(ParticleCommand::KeepAlive(sprite));
     assert_eq!(commands(&vm), expected);
 }
 

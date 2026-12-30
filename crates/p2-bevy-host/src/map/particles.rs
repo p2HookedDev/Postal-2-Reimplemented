@@ -83,6 +83,12 @@ pub(super) struct ParticleActor {
     removal: Removal,
 }
 
+impl ParticleActor {
+    fn live_particles(&self) -> usize {
+        self.cached_live.unwrap_or_else(|| self.simulation.emitters().iter().map(|e| e.live_particles()).sum())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Removal {
     Running,
@@ -117,7 +123,7 @@ struct ParticleFrames {
 #[derive(Default)]
 struct EmitterDraw {
     source: usize,
-    disabled: bool,
+    disable_revision: u32,
     mesh_reach: Option<f32>,
     pending_model: Option<ModelKey>,
     path: Option<String>,
@@ -179,7 +185,7 @@ pub(super) fn add_particles(emitters: Vec<(ObjectId, EmitterActor)>, origin: Vec
         let (objects, name, explosion) = (emitter.objects, emitter.name, emitter.blast);
         let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
         let (props, draws): (Vec<_>, Vec<_>) = emitter.emitters.into_iter().enumerate().map(|(source, (p, path))| {
-            let draw = EmitterDraw { source, disabled: p.disabled, path, ..Default::default() };
+            let draw = EmitterDraw { source, path, ..Default::default() };
             (p, draw)
         }).unzip();
         t.particles.look_updates.extend((0..draws.len()).map(|index| (actor, index)));
@@ -280,7 +286,7 @@ impl Particles {
     }
 
     pub fn particle_counts(&self) -> (usize, usize) {
-        (self.actors.len(), self.actors.iter().map(|p| p.cached_live.unwrap_or_else(|| p.simulation.emitters().iter().map(|e| e.live_particles()).sum())).sum())
+        (self.actors.len(), self.actors.iter().map(ParticleActor::live_particles).sum())
     }
 
     pub fn particles_in_view(&self, world: &PlayWorld, camera: &Transform, range: f32, count: usize) -> Vec<ParticleReport> {
@@ -332,7 +338,7 @@ impl Particles {
         }
         for mut command in commands {
             let target = match command {
-                ParticleCommand::Reset(e, _)
+                ParticleCommand::Reset { emitter: e, .. }
                 | ParticleCommand::Spawn { emitter: e, .. }
                 | ParticleCommand::CapTime { emitter: e, .. }
                 | ParticleCommand::KeepAlive(e) => {
@@ -342,7 +348,7 @@ impl Particles {
             };
             if let Some((particles, index)) = target {
                 particles.cached_live = None;
-                let reset = if let ParticleCommand::Reset(id, props) = &mut command {
+                let reset = if let ParticleCommand::Reset { emitter: id, properties: props, .. } = &mut command {
                     particles.slots.remap(props);
                     beam_ends.iter().find(|beam| beam.child == *id && beam.actor == particles.actor)
                 } else {
@@ -470,7 +476,11 @@ fn update_particles(t: &mut ParticleParams) {
     let actors_shown = p2_unreal::show_bit_on(flags, p2_unreal::SHOW_ACTORS);
     t.drawn.eye = Vec3::from_array(view.location.into());
     particles.actors.retain_mut(|p| {
-        let Some(actor) = world.actor(p.actor) else { return true };
+        let Some(actor) = world.actor(p.actor) else {
+            p.turn.step = None;
+            p.turn.live_before_tick = p.live_particles();
+            return true;
+        };
         if actor.gone {
             log_removed(p, if p.removal == Removal::Asked { "emitters finished" } else { "destroyed by script" });
             for parent in std::iter::once(p.parent).chain(p.repeats.iter().map(|repeat| repeat.parent)) {
@@ -573,17 +583,16 @@ fn log_removed(p: &ParticleActor, why: &str) {
     );
 }
 
-fn sync_disabled(p: &mut ParticleActor, disabled: &[bool]) {
-    for (index, &now) in disabled.iter().enumerate() {
-        if let Some(draw) = p.draws.get_mut(index)
-            && draw.disabled != now
-        {
-            p.cached_live = None;
-            draw.disabled = now;
-            if let Some(emitter) = p.simulation.emitters_mut().get_mut(index) {
-                emitter.set_disabled(now);
-            }
+fn sync_disabled(p: &mut ParticleActor, states: &[crate::actors::EmitterDisabled]) {
+    for ((emitter, draw), state) in p.simulation.emitters_mut().iter_mut().zip(&mut p.draws).zip(states) {
+        if emitter.auto_disabled() && draw.disable_revision == state.revision {
+            continue;
         }
+        draw.disable_revision = state.revision;
+        if emitter.props().disabled != state.disabled {
+            p.cached_live = None;
+        }
+        emitter.set_disabled(state.disabled);
     }
 }
 

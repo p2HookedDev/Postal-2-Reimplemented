@@ -1,9 +1,16 @@
 use super::*;
 use p2_script::flags::{CPF_PARM, FUNC_EVENT};
-use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script, token::Token};
 
 const REPLACEMENT: &str = "Replacement";
 const DELETE_ON_TOUCH: &str = "DeleteOnTouch";
+const SPRITE: &str = "SpriteEmitter";
+const TRAIL: &str = "SuperSpriteEmitter";
+const STRIP: &str = "StripEmitter";
+const SPAWN: &str = "SpawnParticle";
+const SPAWN_LENGTH: &str = "SpawnParticleLength";
+const FORCE_SPAWN: &str = "ForceSpawn";
+const RESIZE: &str = "SetMaxParticles";
 
 fn emitter_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId, ObjectId) {
     let mut package = PackageBuilder::new("Fixture");
@@ -41,16 +48,40 @@ fn emitter_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId
         package.property(emitter, name, PropertyType::Float, 0);
     }
     package.property(emitter, "GlobalOffset", PropertyType::Struct(vector), 0);
+    let other = package.class("Other", None);
+    package.property(other, "Disabled", PropertyType::Bool, 0);
     let particles = package.class("ParticleEmitter", None);
-    for name in ["Disabled", "DisableFogging", "AcceptsProjectors", "Initialized", "Inactive", "RealDisableFogging", "WarmedUp", "AllParticlesDead"] {
+    let disabled = package.property(particles, "Disabled", PropertyType::Bool, 0);
+    let enable = package.function(particles, "EnableAgain", FUNC_EVENT);
+    package.script(enable, Script::new().token(Token::LetBool).token(Token::InstanceVariable).object(disabled).token(Token::False).return_void());
+    for name in ["DisableFogging", "AcceptsProjectors", "Initialized", "Inactive", "RealDisableFogging", "WarmedUp", "AllParticlesDead"] {
         package.property(particles, name, PropertyType::Bool, 0);
     }
     package.property(particles, "Owner", PropertyType::Object, 0);
-    for name in ["ActiveParticles", "ParticleIndex", "MaxParticles", "MaxActiveParticles"] {
+    for name in ["ActiveParticles", "ParticleIndex", "MaxParticles", "MaxActiveParticles", "KillPending"] {
         package.property(particles, name, PropertyType::Int, 0);
     }
     for name in ["InactiveTime", "InitialDelay", "TimeTillReset"] {
         package.property(particles, name, PropertyType::Float, 0);
+    }
+    package.property(particles, "StartLocationOffset", PropertyType::Struct(vector), 0);
+    let range = package.struct_type("Range");
+    for member in ["Min", "Max"] {
+        package.property(range, member, PropertyType::Float, 0);
+    }
+    package.property(particles, "LifetimeRange", PropertyType::Struct(range), 0);
+    package.default_value(particles, "LifetimeRange", DefaultValue::Struct {
+        name: "Range", fields: vec![("Min", DefaultValue::Float(4.0)), ("Max", DefaultValue::Float(4.0))],
+    });
+    let sprite = package.class(SPRITE, Some(particles));
+    let trail = package.class(TRAIL, Some(sprite));
+    for name in ["LineStart", "LineEnd"] {
+        package.property(trail, name, PropertyType::Struct(vector), 0);
+    }
+    let strip = package.class(STRIP, Some(particles));
+    for class in [trail, strip] {
+        package.property(class, "AllowParticleSpawn", PropertyType::Bool, 0);
+        package.default_value(class, "AllowParticleSpawn", DefaultValue::Bool(true));
     }
     let end_point = package.struct_type("ParticleBeamEndPoint");
     package.property(end_point, "ActorTag", PropertyType::Name, 0);
@@ -72,7 +103,7 @@ fn emitter_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId
 
 fn report(actor: ObjectId, emitter: ObjectId, inactive_time: f32) -> EmitterReport {
     let global_offset = Vector::new(1.0, 2.0, 3.0);
-    let p = ParticleReport { emitter, inactive: true, inactive_time, initial_delay: 0.25, time_till_reset: 2.0, warmed_up: true, all_particles_dead: false, auto_disabled: false, global_offset, active_particles: 0, particle_index: 0 };
+    let p = ParticleReport { emitter, inactive: true, inactive_time, initial_delay: 0.25, time_till_reset: 2.0, warmed_up: true, all_particles_dead: false, auto_disabled: None, global_offset, active_particles: 0, particle_index: 0 };
     EmitterReport { actor, finished: false, cylinder: None, bounding_box: None, global_offset, time_till_reset: 4.0, emitters: vec![p] }
 }
 
@@ -86,7 +117,7 @@ fn hosted_tick(vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor: ObjectId,
 }
 
 fn finished_report(actor: ObjectId, children: &[ObjectId]) -> EmitterReport {
-    let one = auto_disabled(report(actor, children[0], 0.5));
+    let one = auto_disabled(report(actor, children[0], 0.5), 0);
     let emitters = children.iter().map(|&emitter| ParticleReport { emitter, ..one.emitters[0] }).collect();
     EmitterReport { finished: true, cylinder: Some([30.0, 40.0]), emitters, ..one }
 }
@@ -134,11 +165,49 @@ fn touching_peer(vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor: ObjectI
     peer
 }
 
-fn auto_disabled(mut report: EmitterReport) -> EmitterReport {
+fn auto_disabled(mut report: EmitterReport, revision: u32) -> EmitterReport {
     for p in &mut report.emitters {
-        (p.all_particles_dead, p.auto_disabled) = (true, true);
+        (p.all_particles_dead, p.auto_disabled) = (true, Some(revision));
     }
     report
+}
+
+type TestVm = Vm<std::sync::Arc<p2_package::Loader>>;
+
+fn started_child(vm: &mut TestVm, actor: ObjectId, class: &str) -> ObjectId {
+    use classes::ParticleEmitter as P;
+    let class = vm.find_class("Fixture", class).unwrap();
+    let child = vm.new_object(class, None);
+    assert!(vm.store.set(child, P::MaxParticles, Value::Int(4)));
+    set_children(vm, actor, &[Some(child)]);
+    vm.emitter_tick(actor, 0.0).unwrap();
+    assert_eq!(vm.store.read_or(child, P::Owner, None), Some(actor));
+    assert_eq!(vm.store.read_or(child, P::MaxActiveParticles, 0), 4);
+    child
+}
+
+fn all_dead(vm: &TestVm, child: ObjectId) -> bool {
+    vm.store.get(child, classes::ParticleEmitter::AllParticlesDead) == Some(Value::Bool(true))
+}
+
+fn wakes(vm: &mut TestVm, actor: ObjectId, class: &str, (native, args): (&str, &[Value]), (field, value): (&str, Value)) -> bool {
+    let child = started_child(vm, actor, class);
+    assert!(vm.store.set(child, field, value), "{class} has no {field}");
+    assert!(vm.store.set(child, classes::ParticleEmitter::AllParticlesDead, Value::Bool(true)));
+    vm.call_native(native, Some(child), &mut args.to_vec()).unwrap();
+    !all_dead(vm, child)
+}
+
+fn job_reporting_death(vm: &mut TestVm, actor: ObjectId, child: ObjectId, script: impl Fn(&mut TestVm, usize)) {
+    vm.store.next_stamp();
+    let mut sent = report(actor, child, 0.5);
+    sent.emitters[0].all_particles_dead = true;
+    vm.set_emitter_reports(vec![sent]);
+    script(vm, 0);
+    for moment in 1..=2 {
+        vm.emitter_tick(actor, 0.0).unwrap();
+        script(vm, moment);
+    }
 }
 
 #[test]
@@ -157,19 +226,22 @@ fn replacing_reports_returns_only_the_previous_snapshot() {
 }
 
 #[test]
-fn report_gaps_release_particle_holds_and_disable_tracking() {
+fn a_report_gap_releases_particle_counts_but_keeps_newer_script_assignments() {
     let (mut vm, actor, emitter) = emitter_vm("report-gap");
     let mut first = report(actor, emitter, 0.1);
-    first.emitters[0].auto_disabled = true;
+    first.emitters[0].auto_disabled = Some(0);
     vm.set_emitter_reports(vec![first.clone()]);
     vm.emitter_tick(actor, 0.0).unwrap();
     let held = vm.actor_fx.emitters.active_holds[&emitter].until;
-    assert!(vm.actor_fx.emitters.disabled.contains(&emitter));
-    vm.set_emitter_reports(vec![first]);
+    assert_eq!(vm.store.particle_disable_revision(emitter), 1);
+    vm.set_emitter_reports(vec![first.clone()]);
     assert_eq!(vm.actor_fx.emitters.active_holds[&emitter].until, held);
     vm.set_emitter_reports(Vec::new());
-    assert!(vm.actor_fx.emitters.disabled.is_empty());
     assert!(vm.actor_fx.emitters.active_holds.is_empty());
+    assert!(vm.store.set(emitter, classes::ParticleEmitter::Disabled, Value::Bool(false)));
+    vm.set_emitter_reports(vec![first]);
+    vm.emitter_tick(actor, 0.0).unwrap();
+    assert!(!vm.store.read_or(emitter, classes::ParticleEmitter::Disabled, false));
 }
 
 #[test]
@@ -186,19 +258,56 @@ fn the_tick_writes_the_hosts_step_back_and_an_auto_destroy_disable_once() {
     assert_eq!(vm.store.vector(actor, classes::Emitter::GlobalOffset), Vector::new(1.0, 2.0, 3.0));
     assert!(!vm.store.read_or(particles, classes::ParticleEmitter::Disabled, false));
 
-    vm.set_emitter_reports(vec![auto_disabled(report(actor, particles, 0.75))]);
+    vm.set_emitter_reports(vec![auto_disabled(report(actor, particles, 0.75), 0)]);
     vm.emitter_tick(actor, 0.0).unwrap();
     assert!(vm.store.read_or(particles, classes::ParticleEmitter::Disabled, false));
     assert_eq!(vm.store.read_or(particles, classes::ParticleEmitter::InactiveTime, 0.0), 0.75);
 
-    vm.set_emitter_reports(vec![auto_disabled(report(actor, particles, 1.0))]);
+    vm.set_emitter_reports(vec![auto_disabled(report(actor, particles, 1.0), 0)]);
     vm.emitter_tick(actor, 0.0).unwrap();
     assert_eq!(vm.store.read_or(particles, classes::ParticleEmitter::InactiveTime, 0.0), 0.75, "a disabled emitter is left alone");
 
     vm.store.set(particles, classes::ParticleEmitter::Disabled, Value::Bool(false));
-    vm.set_emitter_reports(vec![auto_disabled(report(actor, particles, 1.0))]);
+    vm.set_emitter_reports(vec![auto_disabled(report(actor, particles, 1.0), 0)]);
     vm.emitter_tick(actor, 0.0).unwrap();
     assert!(!vm.store.read_or(particles, classes::ParticleEmitter::Disabled, false), "a report from before a script's enable does not undo it");
+
+    vm.set_emitter_reports(vec![auto_disabled(report(actor, particles, 1.0), 2)]);
+    vm.emitter_tick(actor, 0.0).unwrap();
+    assert!(vm.store.read_or(particles, classes::ParticleEmitter::Disabled, false), "the emitter ended again after the enable");
+    assert_eq!(vm.store.particle_disable_revision(particles), 3);
+}
+
+#[test]
+fn an_inherited_script_assignment_marks_only_the_child_it_restarts() {
+    use classes::ParticleEmitter as P;
+    let (mut vm, actor, beam) = beam_vm("script-enables-a-beam");
+    let other = vm.find_class("Fixture", "Other").unwrap();
+    let other = vm.new_object(other, None);
+    vm.store.next_stamp();
+    let old = vm.store.object(other).drawn();
+    assert!(vm.store.set(other, "Disabled", Value::Bool(false)));
+    assert_eq!(vm.store.object(other).drawn(), old);
+    assert_eq!(vm.store.particle_disable_revision(other), 0);
+    for revision in 1..=2 {
+        vm.store.next_stamp();
+        vm.event(beam, "EnableAgain", []).unwrap();
+        assert_eq!(vm.store.particle_disable_revision(beam), revision);
+        assert_eq!(vm.store.object(beam).drawn(), vm.store.stamp());
+    }
+    assert!(vm.store.set(beam, P::ActiveParticles, Value::Int(3)));
+    assert!(vm.store.set(beam, P::ParticleIndex, Value::Int(2)));
+    for _ in 0..4 {
+        vm.store.next_stamp();
+        vm.set_emitter_reports(vec![auto_disabled(report(actor, beam, 0.5), 1)]);
+        vm.emitter_tick(actor, 0.0).unwrap();
+        for field in [P::Disabled, P::Inactive, P::AllParticlesDead] {
+            assert!(!vm.store.read_or(beam, field, true), "{field:?}");
+        }
+        assert_eq!(vm.store.read_or(beam, P::ActiveParticles, -1), 3);
+        assert_eq!(vm.store.read_or(beam, P::ParticleIndex, -1), 2);
+    }
+    assert_eq!(hosted_tick(&mut vm, actor, beam, 1), 1);
 }
 
 #[test]
@@ -423,4 +532,98 @@ fn the_tick_fills_the_hit_list_of_a_beam_about_to_update() {
     vm.set_emitter_reports(vec![waiting]);
     vm.emitter_tick(actor, 0.25).unwrap();
     assert_eq!(hit_actors(&vm, beam), [Some(target)], "the delay ends in this step");
+}
+
+#[test]
+fn a_direct_spawn_wakes_a_sprite_emitter_at_once_only_when_a_particle_can_start() {
+    let (mut vm, actor, _) = emitter_vm("wake-sprites");
+    let lifetime = |min, max| ("LifetimeRange", Value::Struct(vec![Value::Float(min), Value::Float(max)]));
+    for class in [SPRITE, TRAIL] {
+        for (edit, expected) in [
+            (("MaxParticles", Value::Int(1)), true),
+            (lifetime(0.0, 1.0), true),
+            (("Owner", Value::Object(None)), false),
+            (("MaxParticles", Value::Int(0)), false),
+            (("MaxActiveParticles", Value::Int(0)), false),
+            (("KillPending", Value::Int(1)), false),
+            (lifetime(1.0, 0.0), false),
+        ] {
+            let case = format!("{class} {edit:?}");
+            assert_eq!(wakes(&mut vm, actor, class, (SPAWN, &[Value::Int(1)]), edit), expected, "{case}");
+        }
+    }
+    let forbidden = ("AllowParticleSpawn", Value::Bool(false));
+    assert!(wakes(&mut vm, actor, TRAIL, (SPAWN, &[Value::Int(1)]), forbidden), "a direct sprite spawn ignores AllowParticleSpawn");
+}
+
+#[test]
+fn a_strip_spawn_wakes_its_emitter_without_looking_at_kill_pending_or_lifetime() {
+    let (mut vm, actor, _) = emitter_vm("wake-strips");
+    let calls: [(&str, &[Value]); 2] = [(SPAWN, &[Value::Int(1)]), (FORCE_SPAWN, &[Value::Int(19), Value::Float(0.7)])];
+    for call in calls {
+        for (edit, expected) in [
+            (("MaxParticles", Value::Int(1)), true),
+            (("KillPending", Value::Int(1)), true),
+            (("LifetimeRange", Value::Struct(vec![Value::Float(0.0); 2])), true),
+            (("Owner", Value::Object(None)), false),
+            (("MaxParticles", Value::Int(0)), false),
+            (("AllowParticleSpawn", Value::Bool(false)), false),
+        ] {
+            let case = format!("{call:?} {edit:?}");
+            assert_eq!(wakes(&mut vm, actor, STRIP, call, edit), expected, "{case}");
+        }
+    }
+    assert!(!wakes(&mut vm, actor, STRIP, (SPAWN, &[Value::Int(1)]), ("MaxActiveParticles", Value::Int(0))), "no usable slots");
+}
+
+#[test]
+fn a_direct_spawn_of_no_particles_wakes_nothing() {
+    let (mut vm, actor, _) = emitter_vm("wake-no-amount");
+    for class in [SPRITE, TRAIL, STRIP] {
+        for amount in [0, -1] {
+            assert!(!wakes(&mut vm, actor, class, (SPAWN, &[Value::Int(amount)]), ("MaxParticles", Value::Int(4))), "{class} {amount}");
+        }
+    }
+}
+
+#[test]
+fn an_old_report_cannot_undo_a_restart_and_a_new_one_can_end_it() {
+    let (mut vm, actor, _) = emitter_vm("wake-report-lag");
+    let exact_spacing = vec![Value::Vector(Vector::ZERO), Value::Vector(Vector::new(2.0, 0.0, 0.0)), Value::Float(2.0)];
+    let calls = [
+        (SPRITE, SPAWN, vec![Value::Int(1)]),
+        (TRAIL, SPAWN, vec![Value::Int(1)]),
+        (TRAIL, SPAWN_LENGTH, exact_spacing),
+        (STRIP, SPAWN, vec![Value::Int(1)]),
+        (STRIP, FORCE_SPAWN, vec![Value::Int(19), Value::Float(0.7)]),
+        (TRAIL, RESIZE, vec![Value::Int(4)]),
+        (STRIP, RESIZE, vec![Value::Int(4)]),
+    ];
+    for (class, native, args) in calls {
+        for moment in 0..=2 {
+            for calling_jobs in [1, 2] {
+                let case = format!("{class} {native} at moment {moment} of {calling_jobs} jobs");
+                let child = started_child(&mut vm, actor, class);
+                for _ in 0..3 {
+                    job_reporting_death(&mut vm, actor, child, |_, _| {});
+                }
+                assert!(all_dead(&vm, child), "{case}: setup");
+                for job in 0..calling_jobs {
+                    job_reporting_death(&mut vm, actor, child, |vm, now| {
+                        if now == moment {
+                            vm.call_native(native, Some(child), &mut args.clone()).unwrap();
+                        }
+                    });
+                    assert!(!all_dead(&vm, child), "{case}: calling job {job}");
+                }
+                let edit_another_field = |vm: &mut TestVm, now: usize| {
+                    vm.store.set_vector(child, classes::ParticleEmitter::StartLocationOffset, Vector::new(now as f32, 0.0, 0.0));
+                };
+                job_reporting_death(&mut vm, actor, child, edit_another_field);
+                assert!(!all_dead(&vm, child), "{case}: overlapped job");
+                job_reporting_death(&mut vm, actor, child, edit_another_field);
+                assert!(all_dead(&vm, child), "{case}: a fresh death report was lost during an unrelated edit");
+            }
+        }
+    }
 }

@@ -74,8 +74,6 @@ pub type Collide<'a> = dyn FnMut(Vector, Vector) -> Option<CollisionHit> + 'a;
 
 const SURFACE_OFFSET: f32 = 0.01;
 
-const MAX_PARTICLE_SLOTS: usize = 65_536;
-
 const MAX_SPAWN_PASSES: u32 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

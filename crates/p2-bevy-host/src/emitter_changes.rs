@@ -1,4 +1,4 @@
-use p2_particles::{Emitter, EmitterProperties, FirstUpdate};
+use p2_particles::{Emitter, EmitterProperties, Range};
 use p2_unreal::{Kind, LoaderRef, ObjectId, ParticleCommand, ParticleSpawn, PropertyBlock, Vm, classes};
 use rustc_hash::FxHashMap;
 
@@ -154,18 +154,22 @@ impl EmitterBatch {
 
 pub fn apply_command(simulation: &mut Emitter, index: usize, command: ParticleCommand<EmitterProperties>) {
     match command {
-        ParticleCommand::Reset(_, properties) => simulation.reinitialize(index, properties),
-        ParticleCommand::Spawn { offset, kind, .. } => match kind {
-            ParticleSpawn::Forced => simulation.spawn_one(index, offset, FirstUpdate::Skip),
-            ParticleSpawn::Direct => simulation.spawn_one(index, offset, FirstUpdate::Run),
-            ParticleSpawn::Line([start, end]) => {
-                let Some(emitter) = simulation.emitters().get(index) else { return };
-                let (now_start, now_end) = (emitter.props().line_start, emitter.props().line_end);
-                simulation.set_line(index, start, end);
-                simulation.spawn_one(index, offset, FirstUpdate::Run);
-                simulation.set_line(index, now_start, now_end);
+        ParticleCommand::Reset { slots, properties, .. } => simulation.reinitialize(index, EmitterProperties { max_active_particles: Some(slots), ..properties }),
+        ParticleCommand::Spawn { offset, kind, lifetime, .. } => {
+            let Some(emitter) = simulation.emitters().get(index) else { return };
+            let lifetime = lifetime.map_or(emitter.props().lifetime_range, |[min, max]| Range::new(min, max));
+            match kind {
+                ParticleSpawn::Advance { limit } => simulation.advance_slot(index, limit),
+                ParticleSpawn::Forced { limit } => simulation.spawn_from_script(index, offset, lifetime, Some(limit)),
+                ParticleSpawn::Direct => simulation.spawn_from_script(index, offset, lifetime, None),
+                ParticleSpawn::Line([start, end]) => {
+                    let (now_start, now_end) = (emitter.props().line_start, emitter.props().line_end);
+                    simulation.set_line(index, start, end);
+                    simulation.spawn_from_script(index, offset, lifetime, None);
+                    simulation.set_line(index, now_start, now_end);
+                }
             }
-        },
+        }
         ParticleCommand::CapTime { time, .. } => simulation.cap_time(index, time),
         ParticleCommand::KeepAlive(_) => simulation.keep_alive(index),
         ParticleCommand::Kill(_) => simulation.kill(),

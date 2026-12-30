@@ -1252,7 +1252,7 @@ fn church_fire_emitters() {
     let Some(Value::Int(max)) = vm.store.get(emitter, "MaxParticles") else { panic!("MaxParticles") };
     assert_ne!(max, 15, "the default");
     assert_eq!(vm.store.get(emitter, "InitialParticlesPerSecond"), Some(Value::Float(4.0 * max as f32)));
-    assert!(take_particles(&mut vm).contains(&ParticleCommand::Reset(emitter, ())));
+    assert!(take_particles(&mut vm).contains(&ParticleCommand::Reset { emitter, slots: max, properties: () }));
 
     let vec = |v: [f32; 3]| Value::Vector(v.into());
     vm.call_native("SetProjectionNormal", Some(emitter), &mut [vec([0.0, 0.0, 2.0])]).unwrap();
@@ -1260,7 +1260,15 @@ fn church_fire_emitters() {
     assert_eq!(vector_of(&vm, emitter, "RealProjectionNormal", None), [0.0, 0.0, 1.0]);
     let line_start = vector_of(&vm, emitter, "LineStart", None);
     vm.call_native("SpawnParticleLength", Some(emitter), &mut [vec([0.0; 3]), vec([100.0, 0.0, 0.0]), Value::Float(30.0)]).unwrap();
-    assert_eq!(take_particles(&mut vm).iter().filter(|command| matches!(command, ParticleCommand::Spawn { .. })).count(), 3);
+    assert_eq!(object_of(&vm, emitter, "Owner"), None);
+    let mut advances = 0;
+    for command in take_particles(&mut vm) {
+        if let ParticleCommand::Spawn { kind, .. } = command {
+            assert_eq!(kind, p2_unreal::ParticleSpawn::Advance { limit: max });
+            advances += 1;
+        }
+    }
+    assert_eq!(advances, 3);
     assert_eq!(vector_of(&vm, emitter, "StartLocationOffset", None), [60.0, 0.0, 0.0]);
     assert_eq!(vector_of(&vm, emitter, "LineStart", None), [line_start[0] + 90.0, line_start[1], line_start[2]]);
     assert_eq!(vector_of(&vm, emitter, "LineEnd", None), [100.0, 0.0, 0.0]);

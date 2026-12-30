@@ -1,6 +1,11 @@
 use super::*;
 use crate::effects::liquids::drops::Sheet;
 use crate::gpu::shaders::shader_const;
+use crate::lighting::actor_light::LightEnvironment;
+use crate::world::view::ShownScene;
+use bevy::ecs::system::RunSystemOnce;
+use p2_host::settings::MODERN_GRAPHICS;
+use p2_render_cpu::MeshLight;
 
 const LOOK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_look.wesl"));
 const DROPS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_drops.wesl"));
@@ -108,6 +113,39 @@ fn drops_as_far_keep_their_order() {
     let mut records = [fall(3.0, 0.1), fall(-3.0, 0.2), fall(9.0, 0.3), fall(3.0, 0.4), fall(0.0, 0.5)];
     drops_back_to_front(&mut records, Vec3::ZERO);
     assert_eq!(records, [fall(9.0, 0.3), fall(3.0, 0.1), fall(-3.0, 0.2), fall(3.0, 0.4), fall(0.0, 0.5)]);
+}
+
+#[test]
+fn a_hidden_splash_follows_its_zone_and_script_lights_and_is_white_with_the_light_off() {
+    let ambient = Vec3::new(0.25, 0.5, 0.125);
+    let fire = MeshLight { dynamic: true, brightness: 128.0, ..MeshLight::default() };
+    let modern = || Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() });
+    let mut app = App::new();
+    let lighting = LightEnvironment::new(Default::default(), vec![ambient.to_array()], 1.0);
+    app.insert_resource(ShownScene { lighting: Some(lighting.into()), ..ShownScene::default() });
+    app.insert_resource(FrameFacts { in_play: true, ..FrameFacts::default() }).insert_resource(modern());
+    app.init_resource::<FrameLights>().init_resource::<GlowLights>().init_resource::<AirLiquids>();
+    let parent = app.world_mut().spawn_empty().id();
+    let liquid = Liquid { kind: FluidType::Blood, role: LiquidRole::Splash, burning: false, pour: None };
+    let hidden = |place| DrawnActor { parent, place, liquid: Some(liquid), ..DrawnActor::default() };
+    app.insert_resource(DrawnParticles { actors: vec![hidden(None)], ..DrawnParticles::default() });
+    app.add_systems(PostUpdate, follow_air_lights);
+    let shown = |app: &mut App| {
+        app.update();
+        app.world().resource::<AirLiquids>().sources[&parent.to_bits()].shown
+    };
+    assert_eq!(shown(&mut app), Vec3::ONE, "no place to sample yet");
+    app.world_mut().resource_mut::<DrawnParticles>().actors = vec![hidden(Some(Vector::ZERO))];
+    assert_eq!(shown(&mut app), ambient);
+    for (lights, light) in [(vec![fire], ambient + Vec3::from(fire.color(1.0)) * 0.5), (vec![], ambient)] {
+        let publish = move |frame: ResMut<FrameLights>| FrameLights::publish(frame, &lights);
+        app.world_mut().run_system_once(publish).expect("lights published");
+        assert_eq!(shown(&mut app), light);
+    }
+    app.insert_resource(Settings::read(|_| String::new()));
+    assert_eq!(shown(&mut app), Vec3::ONE, "the light is off");
+    app.insert_resource(modern());
+    assert_eq!(shown(&mut app), ambient);
 }
 
 #[test]

@@ -33,7 +33,7 @@ pub struct ActorSnapshot {
     pub gone: bool,
     pub seen: Seen,
     pub attachment: Option<BoneAttachment>,
-    pub emitters_disabled: Vec<bool>,
+    pub emitters_disabled: Vec<crate::actors::EmitterDisabled>,
     pub look: u64,
     pub glow: u8,
     pub brush: bool,

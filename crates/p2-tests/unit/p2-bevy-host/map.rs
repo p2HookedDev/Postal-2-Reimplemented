@@ -38,6 +38,55 @@ fn leaving_a_map_despawns_what_was_made_for_it() {
 }
 
 #[test]
+fn a_level_handed_back_after_a_failed_travel_still_watches_its_actors() {
+    use super::{FxHashSet, LeftLevel, LoadError, Loader, ObjectId, Play, PlayWorld, SceneTargets, Session, Vec3, Vm, particles};
+    use bevy::ecs::prelude::Res;
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_test_package::{PackageBuilder, PropertyType};
+
+    let mut package = PackageBuilder::new("Fixture");
+    let actor = package.class("Actor", None);
+    let emitter = package.class("Emitter", Some(actor));
+    package.array_property(emitter, "Emitters", PropertyType::Object, 0);
+    package.class("Projector", Some(actor));
+    let dir = package.write_to_temp("failed-travel-watches").unwrap();
+    let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load("Fixture").unwrap();
+    let loader = std::sync::Arc::new(loader);
+    let mut vm = Vm::new(loader.clone());
+    let [smoke, decal, detached] = ["Emitter", "Projector", "Projector"].map(|name| {
+        let class = vm.find_class("Fixture", name).unwrap();
+        vm.new_object(class, None)
+    });
+    let born = crate::actors::emitter_actor(&vm, smoke).unwrap();
+    let mut level = PlayWorld::new(vm, loader, Vec3::ZERO, None, PathBuf::new());
+    level.watch(decal);
+    level.watch(detached);
+    level.unwatch(detached);
+
+    let mut app = super::load::tests::host();
+    let world = app.world_mut();
+    world.resource_mut::<Play>().set(Some(level));
+    let mut born = Some(born);
+    world.run_system_once(move |mut t: SceneTargets| particles::add_particles(born.take().map(|born| (smoke, born)).into_iter().collect(), Vec3::ZERO, &mut t.spawn_targets())).unwrap();
+    let watched = |play: &Play| play.world().unwrap().watched().collect::<FxHashSet<ObjectId>>();
+    let expected = FxHashSet::from_iter([smoke, decal]);
+    assert_eq!(watched(world.resource::<Play>()), expected);
+
+    world
+        .run_system_once(|session: Res<Session>, mut t: SceneTargets| {
+            let left = LeftLevel::leave(&mut t.play).unwrap();
+            assert!(t.play.world().is_none());
+            let source = std::io::ErrorKind::PermissionDenied.into();
+            let error = LoadError::Resolve(p2_package::ResolveError::Io { path: "Broken.utx".into(), source });
+            session.take_back(Box::new(left), &error, &mut t);
+        })
+        .unwrap();
+    assert_eq!(world.resource::<super::Particles>().actors.len(), 1);
+    assert_eq!(watched(world.resource::<Play>()), expected, "the level kept on screen must keep its watched actors");
+}
+
+#[test]
 fn startup_resolves_game_options_and_expansion_ini_before_loading() {
     use super::{LoadMap, Loader, Vm};
     use p2_package::{Ini, LaunchOptions};

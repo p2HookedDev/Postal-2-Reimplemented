@@ -1,5 +1,5 @@
 use super::{
-    ActorForce, BeamPoints, BoundsReuse, Collide, CollisionHit, FirstUpdate, HitSound, Hits, MAX_PARTICLE_SLOTS, Others, Owner,
+    ActorForce, BeamPoints, BoundsReuse, Collide, CollisionHit, FirstUpdate, HitSound, Hits, Others, Owner,
     Particle, ParticleEmitter, SURFACE_OFFSET, SpawnContext,
 };
 use super::draw::{particle_color, size_scale};
@@ -41,7 +41,7 @@ impl ParticleEmitter {
         if !props.initialized {
             props.real_projection_normal = props.projection_normal.safe_normal();
         }
-        let slots = usize::try_from(props.max_particles).unwrap_or(0).min(MAX_PARTICLE_SLOTS);
+        let slots = props.slot_count();
         let beam_points = BeamPoints::new(&props, slots);
         let sparks = super::spark::Sparks::new(&props, slots);
         let strip_order = super::basefx::StripOrder::new(&props, slots);
@@ -84,7 +84,7 @@ impl ParticleEmitter {
 
     pub fn set_disabled(&mut self, disabled: bool) {
         self.props.disabled = disabled;
-        self.auto_disabled &= disabled;
+        self.auto_disabled = false;
     }
 
     pub fn auto_disabled(&self) -> bool {

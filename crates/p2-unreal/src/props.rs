@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::memory::{Field, Shape};
 use crate::native::DRAWN;
-use crate::object::Span;
+use crate::object::{Span, Stamp};
 use crate::{ClassId, NameId, ObjectStore};
 
 macro_rules! properties {
@@ -47,7 +47,7 @@ pub(crate) struct Resolved {
     slots: Box<[u32]>,
     words: Box<[(u32, Shape)]>,
     kinds: u128,
-    drawn_words: Box<[bool]>,
+    drawn_words: Box<[Stamp]>,
     drawn_heaps: Box<[bool]>,
 }
 
@@ -62,32 +62,45 @@ impl Resolved {
             })
             .collect();
         let own = KIND_NAMES.iter().position(|k| k.eq_ignore_ascii_case(name)).map_or(0, |bit| 1 << bit);
-        let (drawn_words, drawn_heaps) = drawn_flags(&slot_of, fields, natives);
-        Self { slots, words, kinds: super_kinds | own, drawn_words, drawn_heaps }
+        let kinds = super_kinds | own;
+        let (drawn_words, drawn_heaps) = drawn_flags(&slot_of, fields, natives, kinds);
+        Self { slots, words, kinds, drawn_words, drawn_heaps }
     }
 
     pub(crate) fn kinds(&self) -> u128 {
         self.kinds
     }
 
-    pub(crate) fn drawn(&self, span: Span) -> bool {
-        let flagged = |flags: &[bool], at: u32, len: u32| len > 0 && flags.get(at as usize).is_none_or(|&flag| flag);
-        (span.words == 0 && span.heaps == 0) || flagged(&self.drawn_words, span.word, span.words) || flagged(&self.drawn_heaps, span.heap, span.heaps)
+    pub(crate) fn stamp(&self, span: Span) -> Stamp {
+        if span.words == 0 && span.heaps == 0 {
+            return Stamp::Drawn;
+        }
+        if span.words > 0 {
+            match self.drawn_words.get(span.word as usize) {
+                Some(Stamp::Written) => {}
+                Some(Stamp::ParticleDisabled) if span.words == 1 && span.heaps == 0 => return Stamp::ParticleDisabled,
+                _ => return Stamp::Drawn,
+            }
+        }
+        if span.heaps > 0 && self.drawn_heaps.get(span.heap as usize) != Some(&false) { Stamp::Drawn } else { Stamp::Written }
     }
 }
 
-fn drawn_flags(slot_of: &impl Fn(&str) -> Option<usize>, fields: &[Field], natives: &[u16]) -> (Box<[bool]>, Box<[bool]>) {
+fn drawn_flags(slot_of: &impl Fn(&str) -> Option<usize>, fields: &[Field], natives: &[u16], kinds: u128) -> (Box<[Stamp]>, Box<[bool]>) {
     let spans = || fields.iter().map(Span::of);
-    let mut words = vec![false; spans().map(|s| s.word + s.words).max().unwrap_or(0) as usize];
+    let mut words = vec![Stamp::Written; spans().map(|s| s.word + s.words).max().unwrap_or(0) as usize];
     let mut heaps = vec![false; spans().map(|s| s.heap + s.heaps).max().unwrap_or(0) as usize];
     let slot = |drawn: crate::native::Field<crate::native::Untyped>| match natives {
         [] => slot_of(drawn.declared().name),
         _ => drawn.slot_among(natives, fields.len()),
     };
-    for field in DRAWN.iter().filter_map(|&drawn| fields.get(slot(drawn)?)) {
+    for &drawn in DRAWN.iter() {
+        let Some(field) = slot(drawn).and_then(|i| fields.get(i)) else { continue };
         let span = Span::of(field);
         if let Some(flags) = words.get_mut(span.word as usize..(span.word + span.words) as usize) {
-            flags.fill(true);
+            let particle_disabled = drawn.id() == crate::classes::ParticleEmitter::Disabled.id()
+                && kinds & (1 << Kind::ParticleEmitter as u32) != 0 && field.shape == Shape::Bool && field.dim == 1;
+            flags.fill(if particle_disabled { Stamp::ParticleDisabled } else { Stamp::Drawn });
         }
         if let Some(flags) = heaps.get_mut(span.heap as usize..(span.heap + span.heaps) as usize) {
             flags.fill(true);

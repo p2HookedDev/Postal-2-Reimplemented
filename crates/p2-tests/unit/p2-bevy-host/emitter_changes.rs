@@ -5,7 +5,7 @@ fn particle_commands_keep_the_spawn_mode_and_restore_the_current_line() {
 
     let start = Vector::new(1.0, 0.0, 0.0);
     let end = Vector::new(2.0, 0.0, 0.0);
-    for (kind, survivors) in [(ParticleSpawn::Direct, 0), (ParticleSpawn::Line([end, start]), 0), (ParticleSpawn::Forced, 1)] {
+    for (kind, survivors) in [(ParticleSpawn::Direct, 0), (ParticleSpawn::Line([end, start]), 0), (ParticleSpawn::Forced { limit: 1 }, 1)] {
         let props = EmitterProperties {
             max_particles: 1,
             automatic_initial_spawning: false,
@@ -16,7 +16,7 @@ fn particle_commands_keep_the_spawn_mode_and_restore_the_current_line() {
             ..EmitterProperties::default()
         };
         let mut simulation = Emitter::new(EmitterSettings::default(), vec![props], 1);
-        let command = ParticleCommand::Spawn { emitter: ObjectId(1), offset: Vector::ZERO, kind };
+        let command = ParticleCommand::Spawn { lifetime: None, emitter: ObjectId(1), offset: Vector::ZERO, kind };
         apply_command(&mut simulation, 0, command.with_properties(|_| unreachable!()));
         let current = simulation.emitters()[0].props();
         assert_eq!((current.line_start, current.line_end), (start, end));
@@ -24,6 +24,158 @@ fn particle_commands_keep_the_spawn_mode_and_restore_the_current_line() {
         simulation.tick(0.25, Vector::ZERO, Rotator::ZERO);
         assert_eq!(simulation.emitters()[0].live_particles(), survivors, "{kind:?}");
     }
+}
+
+#[test]
+fn refused_particle_commands_only_advance_allocated_slots() {
+    use p2_math::Vector;
+    for max_particles in [0, 3] {
+        let props = EmitterProperties { max_particles, ..Default::default() };
+        let mut simulation = Emitter::new(p2_particles::EmitterSettings::default(), vec![props], 1);
+        for n in 1..=4 {
+            apply_command(&mut simulation, 0, ParticleCommand::Spawn { lifetime: None, emitter: ObjectId(1), offset: Vector::ZERO, kind: ParticleSpawn::Advance { limit: max_particles } });
+            let e = &simulation.emitters()[0];
+            assert_eq!(e.last_serial(), 0);
+            assert_eq!(e.live_particles(), 0);
+            assert_eq!((e.active_particles(), e.particle_index()), if max_particles == 0 { (0, 0) } else { (n.min(3), n % 3) });
+        }
+    }
+}
+
+#[test]
+fn forced_strip_limits_cannot_address_slots_outside_the_pool() {
+    use p2_math::Vector;
+    for slots in [0, 3] {
+        let props = EmitterProperties { max_particles: 5, max_active_particles: Some(slots), kind: p2_particles::EmitterKind::Strip, ..Default::default() };
+        let mut simulation = Emitter::new(p2_particles::EmitterSettings::default(), vec![props], 1);
+        for limit in [-1, 0, 5, 5, 5, 5] {
+            let kind = ParticleSpawn::Forced { limit };
+            apply_command(&mut simulation, 0, ParticleCommand::Spawn { lifetime: None, emitter: ObjectId(1), offset: Vector::ZERO, kind });
+        }
+        let e = &simulation.emitters()[0];
+        let expected = if slots == 0 { (0, 0, 0) } else { (3, 1, 4) };
+        assert_eq!((e.active_particles(), e.particle_index(), e.last_serial()), expected);
+    }
+}
+
+#[test]
+fn live_emitter_readers_agree_with_the_native_field_table() {
+    use p2_unreal::{NativeRead, ROWS};
+    use std::{cell::RefCell, collections::BTreeSet};
+
+    let actor = RefCell::new(BTreeSet::from([classes::Emitter::Emitters.declared().name.to_owned()]));
+    let child = RefCell::new(BTreeSet::from([
+        classes::ParticleEmitter::Texture.declared().name.to_owned(),
+        classes::MeshEmitter::StaticMesh.declared().name.to_owned(),
+    ]));
+    p2_particles::EmitterSettings::from_lookup(|name| {
+        actor.borrow_mut().insert(name.to_owned());
+        None
+    });
+    EmitterProperties::from_lookup(|name| {
+        child.borrow_mut().insert(name.to_owned());
+        None
+    });
+
+    let (actor, child) = (actor.into_inner(), child.into_inner());
+    let mut unmatched = Vec::new();
+    let mut declared = BTreeSet::new();
+    for &(field, read) in ROWS {
+        let class = field.class().name;
+        let names = match class {
+            "Emitter" => &actor,
+            "ParticleEmitter" | "SpriteEmitter" | "SuperSpriteEmitter" | "StripEmitter" | "MeshEmitter" | "SparkEmitter" | "BeamEmitter" => &child,
+            _ => continue,
+        };
+        let name = field.declared().name;
+        declared.insert((class == "Emitter", name));
+        if names.contains(name) != matches!(read, NativeRead::Drawn | NativeRead::Tick | NativeRead::Written) {
+            unmatched.push((class, name, read));
+        }
+    }
+    assert!(unmatched.is_empty(), "{unmatched:?}");
+    for (owner, names) in [(true, actor), (false, child)] {
+        for name in names {
+            assert!(declared.contains(&(owner, name.as_str())), "undeclared emitter property {name}");
+        }
+    }
+}
+
+#[test]
+fn custom_emitters_inherit_each_draw_path_and_keep_per_instance_changes() {
+    use p2_particles::{DirectionUsage, EmitterKind, Range, ShapeExtend};
+    use p2_test_package::{DefaultValue as DefaultProp, PackageBuilder, PropertyType as Ty};
+    use p2_unreal::Value;
+    let mut pkg = PackageBuilder::new("Fixture");
+    let actor = pkg.class("Emitter", None);
+    pkg.array_property(actor, "Emitters", Ty::Object, 0);
+    pkg.class("Effect", Some(actor));
+    let range = pkg.struct_type("Range");
+    for member in ["Min", "Max"] {
+        pkg.property(range, member, Ty::Float, 0);
+    }
+    let particles = pkg.class("ParticleEmitter", None);
+    pkg.property(particles, "AlphaRef", Ty::Byte, 0);
+    pkg.default_value(particles, "AlphaRef", DefaultProp::Byte(37));
+    let sprite = pkg.class("SpriteEmitter", Some(particles));
+    pkg.property(sprite, "UseDirectionAs", Ty::Byte, 0);
+    pkg.default_value(sprite, "UseDirectionAs", DefaultProp::Byte(2));
+    let extended = pkg.class("SuperSpriteEmitter", Some(sprite));
+    pkg.property(extended, "LocationShapeExtend", Ty::Byte, 0);
+    let ribbon = pkg.class("StripEmitter", Some(particles));
+    pkg.property(ribbon, "AllowParticleSpawn", Ty::Bool, 0);
+    pkg.default_value(ribbon, "AllowParticleSpawn", DefaultProp::Bool(true));
+    let mesh = pkg.class("MeshEmitter", Some(particles));
+    pkg.property(mesh, "UseParticleColor", Ty::Bool, 0);
+    let beam = pkg.class("BeamEmitter", Some(particles));
+    pkg.property(beam, "RotatingSheets", Ty::Int, 0);
+    let spark = pkg.class("SparkEmitter", Some(particles));
+    pkg.property(spark, "LineSegmentsRange", Ty::Struct(range), 0);
+    let names = ["Dust", "Mist", "Ribbon", "Shards", "Ray", "Arc"];
+    let parents = [sprite, extended, ribbon, mesh, beam, spark];
+    let children: [_; 6] = std::array::from_fn(|i| pkg.class(names[i], Some(parents[i])));
+    pkg.default_value(children[1], "LocationShapeExtend", DefaultProp::Byte(2));
+    pkg.default_value(children[2], "AllowParticleSpawn", DefaultProp::Bool(false));
+    pkg.default_value(children[3], "UseParticleColor", DefaultProp::Bool(true));
+    pkg.default_int(children[4], "RotatingSheets", 3);
+    pkg.default_value(children[5], "LineSegmentsRange", DefaultProp::Struct {
+        name: "Range", fields: vec![("Min", DefaultProp::Float(3.0)), ("Max", DefaultProp::Float(7.0))],
+    });
+    let dir = pkg.write_to_temp("inherited-particle-settings").unwrap();
+    let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load("Fixture").unwrap();
+    let mut vm = Vm::new(std::sync::Arc::new(loader));
+    let mut make = |name| {
+        let class = vm.find_class("Fixture", name).unwrap();
+        vm.new_object(class, None)
+    };
+    let actor = make("Effect");
+    let members = names.map(&mut make);
+    let other = make("Ray");
+    assert!(vm.store.set(actor, classes::Emitter::Emitters, Value::Array(members.map(|id| Value::Object(Some(id))).into())));
+    let born = crate::actors::emitter_actor(&vm, actor).unwrap();
+    let kinds = [EmitterKind::Sprite, EmitterKind::SuperSprite, EmitterKind::Strip, EmitterKind::Mesh, EmitterKind::Beam, EmitterKind::Spark];
+    assert_eq!(born.emitters.len(), kinds.len());
+    for ((props, _), kind) in born.emitters.iter().zip(kinds) {
+        assert_eq!((props.kind, props.alpha_ref), (kind, 37));
+    }
+    let p = |i: usize| &born.emitters[i].0;
+    assert_eq!(p(0).use_direction_as, DirectionUsage::Right);
+    assert_eq!((p(1).use_direction_as, p(1).location_shape_extend), (DirectionUsage::Right, ShapeExtend::Circle));
+    assert!(!p(2).allow_particle_spawn);
+    assert!(p(3).use_particle_color);
+    assert_eq!(p(4).beam.sheets(), 3);
+    assert_eq!(p(5).spark.line_segments_range, Range::new(3.0, 7.0));
+
+    let mut values = EmitterValues::default();
+    let first = values.changes(&vm, &[actor], vm.store.stamp());
+    assert_eq!(first[0].children.len(), members.len());
+    vm.store.next_stamp();
+    assert!(vm.store.set(members[4], classes::BeamEmitter::RotatingSheets, Value::Int(5)));
+    let changed = values.changes(&vm, &[actor], vm.store.stamp());
+    let [item] = &changed[0].children[..] else { panic!("only the changed beam should be sent") };
+    assert_eq!((item.index, item.object, item.props.beam.sheets()), (4, members[4], 5));
+    assert_eq!(crate::actors::emitter_properties(&vm, other).beam.sheets(), 3);
 }
 
 #[test]

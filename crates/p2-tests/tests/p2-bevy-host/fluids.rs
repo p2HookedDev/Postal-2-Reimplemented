@@ -41,7 +41,7 @@ impl Host {
             .filter_map(|command| if let HostCommand::Particle(particle) = command { Some(particle) } else { None })
             .collect();
         for command in commands {
-            let (ParticleCommand::Reset(object, ())
+            let (ParticleCommand::Reset { emitter: object, .. }
             | ParticleCommand::Spawn { emitter: object, .. }
             | ParticleCommand::CapTime { emitter: object, .. }
             | ParticleCommand::KeepAlive(object)) = command

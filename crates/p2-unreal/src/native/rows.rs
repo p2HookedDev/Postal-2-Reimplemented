@@ -195,9 +195,9 @@ rows! {
             BeamDistanceRange, BeamEndPoints, DetermineEndPointBy, BeamTextureUScale, BeamTextureVScale, RotatingSheets,
             LowFrequencyNoiseRange, LowFrequencyPoints, HighFrequencyNoiseRange, HighFrequencyPoints, LFScaleFactors,
             HFScaleFactors, LFScaleRepeats, HFScaleRepeats, UseHighFrequencyScale, UseLowFrequencyScale,
-            NoiseDeterminesEndPoint, UseBranching,
+            NoiseDeterminesEndPoint, UseBranching, BranchProbability, BranchEmitter,
+            BranchSpawnAmountRange, LinkupLifetime,
         ],
-        load: [BranchProbability, BranchEmitter, BranchSpawnAmountRange, LinkupLifetime],
         vm: [HitActors],
         internal: [
             HFPoints, LFPoints, SheetsUsed, VerticesPerParticle, IndicesPerParticle, PrimitivesPerParticle,
@@ -300,8 +300,7 @@ rows! {
     }
     Emitter {
         drawn: [Emitters],
-        written: [AutoDestroy],
-        load: [AutoReset, GlobalOffsetRange, TimeTillResetRange, DisableFogging],
+        written: [AutoDestroy, AutoReset, GlobalOffsetRange, TimeTillResetRange, DisableFogging],
         internal: [
             Initialized, BoundingBox, GlobalOffset, TimeTillReset, UseParticleProjectors, ParticleMaterial,
             DeleteParticleEmitters, EmitterRadius, EmitterHeight, ActorForcesEnabled,
@@ -558,9 +557,7 @@ rows! {
         editor: [Icon, Desc],
     }
     MeshEmitter {
-        written: [UseMeshBlendMode, RenderTwoSided],
-        load: [UseParticleColor],
-        vm: [StaticMesh],
+        written: [UseMeshBlendMode, RenderTwoSided, UseParticleColor, StaticMesh],
         internal: [MeshExtent],
     }
     Modifier {
@@ -634,15 +631,14 @@ rows! {
             UseRandomSubdivision, SecondsBeforeInactive, MinSquaredVelocity, InitialTimeRange, LifetimeRange,
             InitialDelayRange, StartVelocityRange, StartVelocityRadialRange, MaxAbsVelocity, VelocityLossRange,
             AddVelocityFromOtherEmitter, AddVelocityMultiplierRange, GetVelocityDirectionFrom, WarmupTicksPerSecond,
-            RelativeWarmupTime, Texture,
+            RelativeWarmupTime, Texture, UseCollisionPlanes, CollisionPlanes, Initialized, MaxActiveParticles, KillPending,
         ],
-        load: [UseCollisionPlanes, CollisionPlanes],
-        vm: [Owner, ActiveParticles, ParticleIndex, Initialized],
+        vm: [Owner, ActiveParticles, ParticleIndex],
         editor: [ResetAfterChange, Name],
         internal: [
             Inactive, InactiveTime, Particles, PPSFraction, BoundingBox, RealDisableFogging,
-            AllParticlesDead, WarmedUp, OtherIndex, InitialDelay, GlobalOffset, TimeTillReset, MaxActiveParticles,
-            CurrentCollisionSoundIndex, MaxSizeScale, KillPending, ExtentMultiplier, RealExtentMultiplier,
+            AllParticlesDead, WarmedUp, OtherIndex, InitialDelay, GlobalOffset, TimeTillReset,
+            CurrentCollisionSoundIndex, MaxSizeScale, ExtentMultiplier, RealExtentMultiplier,
         ],
         unused: [PS2Data],
     }
@@ -828,7 +824,7 @@ rows! {
         unused: [bBlobShadow, ShadowDarkness, BlobShadow],
     }
     SparkEmitter {
-        load: [LineSegmentsRange, TimeBeforeVisibleRange, TimeBetweenSegmentsRange],
+        written: [LineSegmentsRange, TimeBeforeVisibleRange, TimeBetweenSegmentsRange],
         internal: [
             VertexBuffer, IndexBuffer, VerticesPerParticle, IndicesPerParticle, PrimitivesPerParticle, SparkData,
             NumSegments,

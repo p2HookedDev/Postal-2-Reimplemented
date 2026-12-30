@@ -651,7 +651,7 @@ fn update_projections(session: &mut Session, t: &mut ProjectionParams) {
     for actor in gone {
         projectors.drop_decal(actor, &mut t.commands, world);
     }
-    let mover_gone: Vec<ObjectId> = projectors.mover_decals.iter().filter(|(_, decal)| world.actor(decal.mover).is_none_or(|frame| frame.gone)).map(|(&projector, _)| projector).collect();
+    let mover_gone: Vec<ObjectId> = projectors.mover_decals.iter().filter(|(_, decal)| world.is_gone(decal.mover)).map(|(&projector, _)| projector).collect();
     for projector in mover_gone {
         projectors.drop_decal(projector, &mut t.commands, world);
     }

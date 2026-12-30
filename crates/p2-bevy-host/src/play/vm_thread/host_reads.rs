@@ -56,7 +56,7 @@ impl Simulation {
                 && store.object(actor).drawn() <= sent.read_at
                 && sent.others.iter().all(|&other| store.object(other).drawn() <= sent.read_at)
         };
-        let quiet = |steady: bool, disabled: &[bool]| steady && !distance_limited && (disabled.is_empty() || time_dilation == 1.0f32.to_bits());
+        let quiet = |steady: bool, disabled: &[crate::actors::EmitterDisabled]| steady && !distance_limited && (disabled.is_empty() || time_dilation == 1.0f32.to_bits());
         let sent = actors.sent.get_mut(&actor);
         if sent.as_deref().is_some_and(undrawn) {
             self.diagnostics.reads[0] += 1;

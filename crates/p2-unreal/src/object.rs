@@ -6,6 +6,7 @@ use crate::{ClassId, NameId, memory};
 pub(crate) enum Stamp {
     Written,
     Drawn,
+    ParticleDisabled,
 }
 
 const COMPARED_WORDS: usize = 4;
@@ -56,7 +57,7 @@ impl Object {
     #[inline]
     pub(crate) fn mem_mut(&mut self, stamp: u64, kind: Stamp) -> &mut memory::Mem {
         self.written = stamp;
-        if kind == Stamp::Drawn {
+        if kind != Stamp::Written {
             self.drawn = stamp;
         }
         &mut self.mem
@@ -70,10 +71,10 @@ impl Object {
                 copy[..w.len()].copy_from_slice(w);
                 copy
             }),
-            Stamp::Written => None,
+            Stamp::Written | Stamp::ParticleDisabled => None,
         };
         apply(self.mem_mut(stamp, Stamp::Written));
-        if kind == Stamp::Drawn && before.is_none_or(|before| self.mem.words.get(words.clone()) != Some(&before[..words.len()])) {
+        if kind != Stamp::Written && before.is_none_or(|before| self.mem.words.get(words.clone()) != Some(&before[..words.len()])) {
             self.drawn = stamp;
         }
     }

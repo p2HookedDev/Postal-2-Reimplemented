@@ -10,14 +10,15 @@ const LENGTH_SPAWN_LIMIT: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParticleSpawn {
     Direct,
-    Forced,
+    Forced { limit: i32 },
     Line([Vector; 2]),
+    Advance { limit: i32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParticleCommand<Properties = ()> {
-    Reset(ObjectId, Properties),
-    Spawn { emitter: ObjectId, offset: Vector, kind: ParticleSpawn },
+    Reset { emitter: ObjectId, slots: i32, properties: Properties },
+    Spawn { emitter: ObjectId, offset: Vector, kind: ParticleSpawn, lifetime: Option<[f32; 2]> },
     KeepAlive(ObjectId),
     CapTime { emitter: ObjectId, time: f32 },
     Kill(ObjectId),
@@ -26,8 +27,8 @@ pub enum ParticleCommand<Properties = ()> {
 impl ParticleCommand {
     pub fn with_properties<Properties>(self, read: impl FnOnce(ObjectId) -> Properties) -> ParticleCommand<Properties> {
         match self {
-            Self::Reset(emitter, ()) => ParticleCommand::Reset(emitter, read(emitter)),
-            Self::Spawn { emitter, offset, kind } => ParticleCommand::Spawn { emitter, offset, kind },
+            Self::Reset { emitter, slots, .. } => ParticleCommand::Reset { emitter, slots, properties: read(emitter) },
+            Self::Spawn { emitter, offset, kind, lifetime } => ParticleCommand::Spawn { emitter, offset, kind, lifetime },
             Self::KeepAlive(emitter) => ParticleCommand::KeepAlive(emitter),
             Self::CapTime { emitter, time } => ParticleCommand::CapTime { emitter, time },
             Self::Kill(actor) => ParticleCommand::Kill(actor),
@@ -75,7 +76,7 @@ impl<L: LoaderRef> Vm<L> {
                 if max <= 0 || self.store.read_or(emitter, classes::ParticleEmitter::Owner, None).is_none() {
                     return;
                 }
-                self.queue_particles(emitter, ParticleSpawn::Forced, 1, max);
+                self.queue_particles(emitter, ParticleSpawn::Forced { limit: max }, 1, max);
             }
             group::Game::SetProjectionNormal => {
                 let value = vec3(args.first());
@@ -97,25 +98,46 @@ impl<L: LoaderRef> Vm<L> {
         for field in [P::ActiveParticles, P::ParticleIndex, P::OtherIndex, classes::StripEmitter::RealActiveParticles] {
             self.store.set(emitter, field, Value::Int(0));
         }
-        for field in [P::AllParticlesDead, P::WarmedUp] {
-            self.store.set(emitter, field, Value::Bool(false));
-        }
+        self.wake_particles(emitter);
+        self.store.set(emitter, P::WarmedUp, Value::Bool(false));
         self.store.set(emitter, P::Owner, Value::Object(None));
-        crate::emitter::initialize_particle_fields(&mut self.store, emitter);
-        self.host.commands.push(HostCommand::Particle(ParticleCommand::Reset(emitter, ())));
+        let slots = crate::emitter::initialize_particle_fields(&mut self.store, emitter);
+        self.host.commands.push(HostCommand::Particle(ParticleCommand::Reset { emitter, slots, properties: () }));
     }
 
     pub(crate) fn queue_particles(&mut self, emitter: ObjectId, kind: ParticleSpawn, amount: i32, slots: i32) {
         use classes::ParticleEmitter as P;
+        let lifetime = match self.store.members(emitter, P::LifetimeRange) {
+            Some([Value::Float(min), Value::Float(max)]) => Some([min, max]),
+            _ => None,
+        };
+        // A script can restore the owner or change a spawn gate before the host sees the call.
+        let kind = if self.can_start_particle(emitter, lifetime) {
+            self.wake_particles(emitter);
+            kind
+        } else {
+            ParticleSpawn::Advance { limit: slots }
+        };
         let offset = self.store.vector(emitter, P::StartLocationOffset);
         let mut index = self.store.read_or(emitter, P::ParticleIndex, 0);
         let mut active = self.store.read_or(emitter, P::ActiveParticles, 0);
         for _ in 0..amount {
-            self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter, offset, kind }));
+            self.host.commands.push(HostCommand::Particle(ParticleCommand::Spawn { emitter, offset, kind, lifetime }));
             (index, active) = next_particle_slot(index, active, slots);
         }
         self.store.set(emitter, P::ActiveParticles, Value::Int(active));
         self.store.set(emitter, P::ParticleIndex, Value::Int(index));
+    }
+
+    fn can_start_particle(&self, emitter: ObjectId, lifetime: Option<[f32; 2]>) -> bool {
+        use classes::ParticleEmitter as P;
+        if self.store.read_or(emitter, P::MaxParticles, 0) == 0 || self.store.read_or(emitter, P::Owner, None).is_none() {
+            return false;
+        }
+        if self.store.is_a(emitter, Kind::StripEmitter) {
+            return self.store.read_or(emitter, classes::StripEmitter::AllowParticleSpawn, true);
+        }
+        self.store.read_or(emitter, P::KillPending, 0) == 0 && lifetime.is_none_or(|[_, max]| max > 0.0)
     }
 
     fn spawn_particle_length(&mut self, emitter: ObjectId, start: Vector, end: Vector, size_step: f32) {
@@ -135,7 +157,7 @@ impl<L: LoaderRef> Vm<L> {
             spawned += 1;
         }
         if below_max(self) {
-            self.store.set(emitter, classes::ParticleEmitter::AllParticlesDead, Value::Bool(false));
+            self.wake_particles(emitter);
             self.host.commands.push(HostCommand::Particle(ParticleCommand::KeepAlive(emitter)));
         }
         if spawned > 0 {

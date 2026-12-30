@@ -1,4 +1,4 @@
-use super::{Field, Ordered, Resolved, Shape, Slot, Span};
+use super::{Field, Ordered, Resolved, Shape, Slot, Span, Stamp};
 
 #[test]
 fn drawn_flags_cover_each_element_and_the_heap_of_a_drawn_property() {
@@ -12,13 +12,13 @@ fn drawn_flags_cover_each_element_and_the_heap_of_a_drawn_property() {
     let names = ["TimerCounter", "Location", "Skins", "MoveTimer"];
     let slot_of = |name: &str| names.iter().position(|n| *n == name);
     let resolved = Resolved::new(slot_of, &fields, ("Thing", &[]), 0);
-    let scalar = |word, heap| resolved.drawn(Span::place(word, heap, (1, 0), 1));
-    assert!(!scalar(0, 0));
-    assert!(scalar(2, 0));
-    assert!(scalar(3, 0));
-    assert!(!scalar(4, 1));
-    assert!(resolved.drawn(Span::place(4, 0, (0, 1), 1)));
-    assert!(scalar(99, 0));
+    let scalar = |word, heap| resolved.stamp(Span::place(word, heap, (1, 0), 1));
+    assert_eq!(scalar(0, 0), Stamp::Written);
+    assert_eq!(scalar(2, 0), Stamp::Drawn);
+    assert_eq!(scalar(3, 0), Stamp::Drawn);
+    assert_eq!(scalar(4, 1), Stamp::Written);
+    assert_eq!(resolved.stamp(Span::place(4, 0, (0, 1), 1)), Stamp::Drawn);
+    assert_eq!(scalar(99, 0), Stamp::Drawn);
 }
 
 fn resolve(name: &str) -> Option<Slot> {

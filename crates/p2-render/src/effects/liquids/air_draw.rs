@@ -325,7 +325,8 @@ fn pour_of(actor: &DrawnActor) -> Option<(Liquid, Pour)> {
     Some((liquid, pour))
 }
 
-fn follow_air_lights(settings: Option<Res<Settings>>, drawn: Option<Res<DrawnParticles>>, lights: ParticleLights, mut air: ResMut<AirLiquids>, mut live: Local<FxHashSet<u64>>) {
+fn follow_air_lights(settings: Option<Res<Settings>>, drawn: Option<Res<DrawnParticles>>, mut lights: ParticleLights, mut air: ResMut<AirLiquids>, mut live: Local<FxHashSet<u64>>) {
+    lights.forget_changed_lamps(air.sources.values_mut().map(|source| &mut source.light));
     let Some(drawn) = drawn else { return };
     let glow = lights.wanted(settings.as_deref());
     for actor in &drawn.actors {
@@ -336,7 +337,7 @@ fn follow_air_lights(settings: Option<Res<Settings>>, drawn: Option<Res<DrawnPar
         }
         let source = air.sources.entry(id).or_default();
         lights.follow(&mut source.light, actor, glow);
-        source.shown = if glow.is_some() { source.light.header()[0] } else { Vec3::ONE };
+        source.shown = glow.and(source.light.header()).map_or(Vec3::ONE, |[light, _]| light);
     }
     if air.sources.is_empty() {
         return;

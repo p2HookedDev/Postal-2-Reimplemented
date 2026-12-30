@@ -460,6 +460,59 @@ mod emitter_drawing {
 
     #[test]
     #[ignore = "needs a GPU"]
+    fn sprite_pixels_follow_live_particle_lighting_without_confusing_dark_and_unlit() {
+        use p2_host::settings::MODERN_SOFT_PARTICLES;
+        use p2_render::lighting::actor_light::LightEnvironment;
+        use p2_render::world::{frame_facts::FrameFacts, view::ShownScene};
+
+        let mut app = scene();
+        let simulation = simulated();
+        let world = app.world_mut();
+        let image = solid(world, [255; 3]).image;
+        let parent = world.spawn((Transform::default(), Visibility::default())).id();
+        let props = simulation.emitters()[1].props().clone();
+        let emitters = vec![drawn_child(&simulation, 1)];
+        let mut drawn = world.resource_mut::<DrawnParticles>();
+        drawn.born.push(EmitterLook { parent, order: 0, after_serial: 0, image, props, name: String::new(), fogless: false });
+        drawn.actors = vec![DrawnActor { parent, seen: true, drawn: true, emitters, ..DrawnActor::default() }];
+
+        let check = |app: &mut App, expected, why: &str| {
+            let at = |frame: &[u8]| pixel_at(frame, 2.5, 2.0);
+            let shown = at(&still_frame(app, |frame| at(frame) != CLEAR));
+            assert!(near(shown, expected), "{why} gave {shown:?}, expected {expected:?}");
+        };
+        let modern = |level: &str| Settings::read(|query| match query {
+            MODERN_GRAPHICS => "True".to_owned(),
+            MODERN_PARTICLE_LIGHT => level.to_owned(),
+            MODERN_SOFT_PARTICLES => "0".to_owned(),
+            _ => String::new(),
+        });
+        let room = |color| ShownScene {
+            lighting: Some(LightEnvironment::new(Default::default(), vec![color], 1.0).into()),
+            ..Default::default()
+        };
+        app.insert_resource(FrameFacts { in_play: true, ..Default::default() });
+        app.insert_resource(room([0.0; 3]));
+        check(&mut app, [255; 3], "Classic");
+        app.insert_resource(ModernFlags { bits: 1, ..Default::default() });
+        app.insert_resource(modern("1"));
+        check(&mut app, [255; 3], "Modern before the first light sample");
+        app.world_mut().resource_mut::<DrawnParticles>().actors[0].place = Some([0.0; 3].into());
+        check(&mut app, [0; 3], "a dark room");
+        app.insert_resource(room([0.25, 0.5, 0.125]));
+        app.world_mut().resource_mut::<DrawnParticles>().actors[0].place = Some([32.0, 0.0, 0.0].into());
+        check(&mut app, [64, 128, 32], "zone ambient");
+        app.insert_resource(modern("0"));
+        check(&mut app, [255; 3], "lighting off");
+        app.insert_resource(modern("1"));
+        check(&mut app, [64, 128, 32], "lighting back on");
+        app.insert_resource(ModernFlags::default());
+        app.insert_resource(Settings::default());
+        check(&mut app, [255; 3], "Classic again");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
     fn simulated_sprites_strips_beams_and_sparks_draw_in_place_then_clear() {
         let mut app = scene();
         let simulation = simulated();

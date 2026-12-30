@@ -22,16 +22,16 @@ impl ParticleEmitter {
             let p = &mut self.particles[index];
             p.velocity += add_velocity;
         }
-        self.advance_slot();
+        self.advance_slot(self.particles.len());
     }
 
-    pub(super) fn advance_slot(&mut self) {
+    pub(super) fn advance_slot(&mut self, limit: usize) {
         // Script, collision and branch spawns may arrive after the bounds walk.
         self.live_count = None;
         self.sprite_bounds = None;
         let next = self.particle_index + 1;
         self.active_particles = self.active_particles.max(next);
-        self.particle_index = next % self.particles.len();
+        self.particle_index = next % limit;
     }
 
     pub(super) fn spawn_particles(&mut self, fraction: f32, pps: f32, dt: f32, owner: &Owner, rng: &mut Rng, others: &Others) -> f32 {
@@ -46,22 +46,29 @@ impl ParticleEmitter {
         let count = (whole.max(0.0) as usize).min(max);
         for k in 0..count {
             self.spawn_particle(self.particle_index, first - k as f32 * interval, FirstUpdate::Skip, None, SpawnContext { owner, rng: &mut *rng, others });
-            self.advance_slot();
+            self.advance_slot(max);
         }
         // An infinite rate fills the pool at once; inf - inf would leave a NaN fraction that blocks every later spawn.
         if total.is_finite() { total - whole } else { 0.0 }
     }
 
-    pub(super) fn spawn_particle(&mut self, index: usize, time: f32, first_update: FirstUpdate, at: Option<Vector>, context: SpawnContext) {
-        let SpawnContext { owner, rng, others } = context;
+    pub(super) fn accepts_spawn(&self) -> bool {
         let props = &self.props;
-        let strip = props.kind == EmitterKind::Strip;
-        if strip && !basefx::strip_spawns(props) {
-            return;
+        if props.kind == EmitterKind::Strip {
+            basefx::strip_spawns(props)
+        } else {
+            props.max_particles != 0 && !props.kill_pending && props.lifetime_range.max > 0.0
         }
-        if !strip && (props.max_particles == 0 || props.kill_pending || props.lifetime_range.max <= 0.0) {
-            return;
+    }
+
+    pub(super) fn spawn_particle(&mut self, index: usize, time: f32, first_update: FirstUpdate, at: Option<Vector>, context: SpawnContext) {
+        if self.accepts_spawn() {
+            self.spawn_accepted(index, time, first_update, at, context);
         }
+    }
+
+    pub(super) fn spawn_accepted(&mut self, index: usize, time: f32, first_update: FirstUpdate, at: Option<Vector>, context: SpawnContext) {
+        let SpawnContext { owner, rng, others } = context;
         let (mut time, mut fresh, mut at) = (time, first_update == FirstUpdate::Skip, at);
         let mut passes = 0;
         loop {
@@ -269,7 +276,7 @@ pub(super) fn spawn_branches(emitters: &mut [ParticleEmitter], target: usize, br
             if let (Some((time, max_lifetime)), Some(p)) = (branch.life, other.particles.get_mut(index)) {
                 (p.time, p.max_lifetime) = (time, max_lifetime);
             }
-            other.advance_slot();
+            other.advance_slot(other.particles.len());
         }
     }
 }

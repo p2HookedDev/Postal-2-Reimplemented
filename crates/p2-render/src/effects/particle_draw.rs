@@ -92,7 +92,7 @@ pub fn draw_particles(
     parents: Query<(), With<Transform>>,
     mut pool_slots: Query<&mut Transform, (With<PoolSlot>, Without<crate::lighting::lamps::Lamp>)>,
     settings: Option<Res<Settings>>,
-    lights: ParticleLights,
+    mut lights: ParticleLights,
     projectors: Option<Res<sprites::ParticleProjectors>>,
     mut times: ResMut<FrameTimes>,
 ) {
@@ -120,14 +120,18 @@ pub fn draw_particles(
     }
     let flow = settings.as_deref().is_some_and(|settings| settings.modern_level(ModernLevel::LiquidFlow) > 0);
     let liquids = settings.as_deref().is_some_and(|settings| settings.modern_level(ModernLevel::Liquids) > 0);
+    let lit = settings.as_deref().is_some_and(|settings| settings.modern_level(ModernLevel::ParticleLight) > 0);
     let lit_by = lights.wanted(settings.as_deref());
+    lights.forget_changed_lamps(draws.actors.values_mut().map(|actor| &mut actor.light));
     let mut records = std::mem::take(&mut draws.records);
     records.clear();
     let projectors = projectors.as_deref().map_or(&[][..], |projectors| projectors.list.as_slice());
     records.extend(projectors.iter().map(|projector| projector.record));
     for slot in drawn.actors.iter().chain(drawn.repeats.iter().map(|repeat| &repeat.shown)) {
         let Some(actor) = draws.actors.get_mut(&slot.parent) else { continue };
-        lights.follow(&mut actor.light, slot, lit_by);
+        if slot.seen || slot.drawn {
+            lights.follow(&mut actor.light, slot, lit_by);
+        }
         if actor.overlay != slot.overlay {
             actor.overlay = slot.overlay;
             let layer = OverlaySlot(slot.overlay);
@@ -149,7 +153,7 @@ pub fn draw_particles(
             }
         }
         let mut writes =
-            MeshWrites { commands: &mut commands, meshes: &mut assets.meshes, records: &mut records, liquid_flow: flow, liquids };
+            MeshWrites { commands: &mut commands, meshes: &mut assets.meshes, records: &mut records, liquid_flow: flow, liquids, lit };
         let (bounds, newly_shown) = fill_emitter_meshes(&mut writes, actor, slot, slot.eye.unwrap_or(drawn.eye));
         write_sprite_records(&mut writes, actor, slot, bounds, projectors);
         let previous = actor.drawn_bounds;
@@ -173,7 +177,7 @@ impl crate::gpu::records::RecordSource for ParticleDraws {
 
 impl ParticleDraws {
     pub(crate) fn light_of(&self, parent: Entity) -> Option<Vec3> {
-        self.actors.get(&parent).map(|actor| actor.light.header()[0])
+        self.actors.get(&parent).and_then(|actor| actor.light.header()).map(|[light, _]| light)
     }
 
     fn add_emitter(&mut self, look: EmitterLook, assets: &mut ParticleAssets, commands: &mut Commands) {
@@ -324,6 +328,7 @@ struct MeshWrites<'a, 'w, 's> {
     records: &'a mut Vec<[u32; RECORD_WORDS]>,
     liquid_flow: bool,
     liquids: bool,
+    lit: bool,
 }
 
 fn union(bounds: Option<(Vec3, Vec3)>, (min, max): (Vec3, Vec3)) -> (Vec3, Vec3) {

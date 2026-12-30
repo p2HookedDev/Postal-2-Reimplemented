@@ -1,5 +1,5 @@
 use p2_math::Vector;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::native_id::group;
 use crate::{Error, Kind, LoaderRef, ObjectId, ObjectStore, Value, Vm};
@@ -20,7 +20,6 @@ pub struct EmitterReport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(clippy::struct_excessive_bools, reason = "mirrors the emitter's independent flags")]
 pub struct ParticleReport {
     pub emitter: ObjectId,
     pub inactive: bool,
@@ -29,7 +28,7 @@ pub struct ParticleReport {
     pub time_till_reset: f32,
     pub warmed_up: bool,
     pub all_particles_dead: bool,
-    pub auto_disabled: bool,
+    pub auto_disabled: Option<u32>,
     pub global_offset: Vector,
     pub active_particles: i32,
     pub particle_index: i32,
@@ -39,7 +38,6 @@ pub struct ParticleReport {
 pub(crate) struct HostEmitters {
     reports: Vec<EmitterReport>,
     report_index: FxHashMap<ObjectId, usize>,
-    disabled: FxHashSet<ObjectId>,
     settings: FxHashMap<ObjectId, (u64, Settings)>,
     settings_changed: Vec<ObjectId>,
     ticks: u64,
@@ -52,6 +50,7 @@ struct ActiveHold {
     reported_at: u64,
     looked_at: u64,
     until: u64,
+    accept_dead_at: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -79,21 +78,22 @@ impl<L: LoaderRef> Vm<L> {
         host.report_index.clear();
         host.report_index.extend(reports.iter().enumerate().map(|(i, report)| (report.actor, i)));
         host.ticks += 1;
-        let mut disabled = FxHashSet::default();
-        if !host.active_holds.is_empty() || !host.disabled.is_empty() {
+        if !host.active_holds.is_empty() {
             for p in reports.iter().flat_map(|report| &report.emitters) {
                 if let Some(hold) = host.active_holds.get_mut(&p.emitter) {
                     hold.reported_at = host.ticks;
                 }
-                if p.auto_disabled && !host.disabled.is_empty() {
-                    disabled.insert(p.emitter);
-                }
             }
         }
-        host.disabled.retain(|emitter| disabled.contains(emitter));
         host.settings.retain(|actor, _| !store.is_deleted(*actor));
         host.active_holds.retain(|_, hold| hold.reported_at == host.ticks);
         std::mem::replace(&mut host.reports, reports)
+    }
+
+    pub(crate) fn wake_particles(&mut self, emitter: ObjectId) {
+        self.store.set(emitter, classes::ParticleEmitter::AllParticlesDead, Value::Bool(false));
+        let host = &mut self.actor_fx.emitters;
+        host.active_holds.entry(emitter).or_default().accept_dead_at = host.ticks + REPORT_LAG_TICKS;
     }
 
     pub fn take_changed_emitter_settings(&mut self) -> Vec<ObjectId> {
@@ -152,8 +152,7 @@ impl<L: LoaderRef> Vm<L> {
         if !report.emitters.iter().map(|p| p.emitter).eq(emitters.iter().copied()) {
             return Ok(());
         }
-        write_back(&mut self.store, &mut host.disabled, report);
-        write_active_particles(&mut self.store, &mut host.active_holds, host.ticks, report);
+        write_back(&mut self.store, &mut host.active_holds, host.ticks, report);
         let (finished, cylinder) = (report.finished, report.cylinder);
         // Looking tags up before the start delay ends would miss actors spawned during it.
         let store = &self.store;
@@ -208,7 +207,7 @@ fn beam_hit_list_outdated(store: &ObjectStore, emitter: ObjectId) -> bool {
     store.array_len(emitter, classes::BeamEmitter::HitActors) != store.array_len(emitter, classes::BeamEmitter::BeamEndPoints)
 }
 
-pub(crate) fn initialize_particle_fields(store: &mut ObjectStore, emitter: ObjectId) {
+pub(crate) fn initialize_particle_fields(store: &mut ObjectStore, emitter: ObjectId) -> i32 {
     use classes::{ParticleEmitter as P, SpriteEmitter as S, StripEmitter as T};
     let max = store.read_or(emitter, P::MaxParticles, 0);
     let extent = store.vector(emitter, P::ExtentMultiplier);
@@ -217,6 +216,7 @@ pub(crate) fn initialize_particle_fields(store: &mut ObjectStore, emitter: Objec
     store.set_unstamped(emitter, P::RealExtentMultiplier, Value::Vector(extent));
     store.set_unstamped(emitter, (S::RealProjectionNormal, T::RealProjectionNormal), Value::Vector(normal.safe_normal()));
     store.set_unstamped(emitter, P::Initialized, Value::Bool(true));
+    max
 }
 
 fn own_emitters(store: &mut ObjectStore, actor: ObjectId, emitters: &[ObjectId]) {
@@ -238,10 +238,21 @@ fn own_emitters(store: &mut ObjectStore, actor: ObjectId, emitters: &[ObjectId])
     store.set_unstamped(actor, classes::Emitter::UseParticleProjectors, Value::Bool(projectors));
 }
 
-fn write_back(store: &mut ObjectStore, disabled: &mut FxHashSet<ObjectId>, report: &EmitterReport) {
+fn write_back(store: &mut ObjectStore, holds: &mut FxHashMap<ObjectId, ActiveHold>, tick: u64, report: &EmitterReport) {
     for p in &report.emitters {
-        let disables = p.auto_disabled && !disabled.contains(&p.emitter);
-        if !disables && store.read_or(p.emitter, classes::ParticleEmitter::Disabled, false) {
+        let hold = holds.entry(p.emitter).or_default();
+        if store.object(p.emitter).written() >= hold.looked_at {
+            hold.until = tick + REPORT_LAG_TICKS;
+        }
+        hold.looked_at = store.stamp();
+        if p.auto_disabled.is_some_and(|revision| revision != store.particle_disable_revision(p.emitter)) {
+            continue;
+        }
+        if tick >= hold.until {
+            store.set_unstamped(p.emitter, classes::ParticleEmitter::ActiveParticles, Value::Int(p.active_particles));
+            store.set_unstamped(p.emitter, classes::ParticleEmitter::ParticleIndex, Value::Int(p.particle_index));
+        }
+        if store.read_or(p.emitter, classes::ParticleEmitter::Disabled, false) {
             continue;
         }
         store.set_unstamped(p.emitter, classes::ParticleEmitter::InitialDelay, Value::Float(p.initial_delay));
@@ -249,11 +260,12 @@ fn write_back(store: &mut ObjectStore, disabled: &mut FxHashSet<ObjectId>, repor
         store.set_unstamped(p.emitter, classes::ParticleEmitter::WarmedUp, Value::Bool(p.warmed_up));
         store.set_unstamped(p.emitter, classes::ParticleEmitter::InactiveTime, Value::Float(p.inactive_time));
         store.set_unstamped(p.emitter, classes::ParticleEmitter::Inactive, Value::Bool(p.inactive));
-        store.set_unstamped(p.emitter, classes::ParticleEmitter::AllParticlesDead, Value::Bool(p.all_particles_dead));
+        if tick >= hold.accept_dead_at {
+            store.set_unstamped(p.emitter, classes::ParticleEmitter::AllParticlesDead, Value::Bool(p.all_particles_dead));
+        }
         store.set_unstamped(p.emitter, classes::ParticleEmitter::TimeTillReset, Value::Float(p.time_till_reset));
-        if disables {
+        if p.auto_disabled.is_some() {
             store.set(p.emitter, classes::ParticleEmitter::Disabled, Value::Bool(true));
-            disabled.insert(p.emitter);
         }
     }
     let (min, max) = report.bounding_box.unwrap_or_default();
@@ -261,20 +273,6 @@ fn write_back(store: &mut ObjectStore, disabled: &mut FxHashSet<ObjectId>, repor
     store.set_unstamped(report.actor, classes::Emitter::BoundingBox, bounds);
     store.set_unstamped(report.actor, classes::Emitter::GlobalOffset, Value::Vector(report.global_offset));
     store.set_unstamped(report.actor, classes::Emitter::TimeTillReset, Value::Float(report.time_till_reset));
-}
-
-fn write_active_particles(store: &mut ObjectStore, holds: &mut FxHashMap<ObjectId, ActiveHold>, tick: u64, report: &EmitterReport) {
-    for p in &report.emitters {
-        let hold = holds.entry(p.emitter).or_default();
-        if store.object(p.emitter).written() >= hold.looked_at {
-            hold.until = tick + REPORT_LAG_TICKS;
-        }
-        hold.looked_at = store.stamp();
-        if tick >= hold.until {
-            store.set_unstamped(p.emitter, classes::ParticleEmitter::ActiveParticles, Value::Int(p.active_particles));
-            store.set_unstamped(p.emitter, classes::ParticleEmitter::ParticleIndex, Value::Int(p.particle_index));
-        }
-    }
 }
 
 #[cfg(test)]

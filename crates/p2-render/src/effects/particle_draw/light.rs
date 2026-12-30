@@ -1,4 +1,4 @@
-use bevy::ecs::prelude::{Query, Res, With};
+use bevy::ecs::prelude::{Changed, Or, Query, RemovedComponents, Res, With};
 use bevy::ecs::system::SystemParam;
 use bevy::math::Vec3;
 use bevy::transform::components::Transform;
@@ -19,28 +19,28 @@ const LAMP_RECHECK_UNITS: f32 = 16.0;
 const LAMP_RECHECK_FRAMES: u8 = 30;
 const LAMP_CLEARANCE: f32 = 16.0;
 
+#[derive(Default)]
 pub(crate) struct ActorLight {
-    lamp_light: Vec3,
-    lamps_alone: Vec3,
-    lamp_at: Vec3,
-    lamp_age: u8,
+    lamps: Option<LampLight>,
     fire_light: Vec3,
-    drawn_before: bool,
 }
 
-impl Default for ActorLight {
-    fn default() -> Self {
-        Self { lamp_light: Vec3::ZERO, lamps_alone: Vec3::ZERO, lamp_at: Vec3::ZERO, lamp_age: u8::MAX, fire_light: Vec3::ZERO, drawn_before: true }
-    }
+struct LampLight {
+    light: Vec3,
+    alone: Vec3,
+    at: Vec3,
+    age: u8,
 }
 
 impl ActorLight {
-    pub(crate) fn header(&self) -> [Vec3; 2] {
-        [self.lamp_light + self.fire_light, self.lamps_alone + self.fire_light]
+    pub(crate) fn header(&self) -> Option<[Vec3; 2]> {
+        self.lamps.as_ref().map(|lamps| [lamps.light + self.fire_light, lamps.alone + self.fire_light])
     }
+}
 
+impl LampLight {
     fn due(&self, here: Vec3) -> bool {
-        self.lamp_age >= LAMP_RECHECK_FRAMES || here.distance_squared(self.lamp_at) > LAMP_RECHECK_UNITS * LAMP_RECHECK_UNITS
+        self.age >= LAMP_RECHECK_FRAMES || here.distance_squared(self.at) > LAMP_RECHECK_UNITS * LAMP_RECHECK_UNITS
     }
 }
 
@@ -48,6 +48,8 @@ impl ActorLight {
 pub struct ParticleLights<'w, 's> {
     facts: Res<'w, FrameFacts>,
     lamps: Query<'w, 's, (&'static Transform, &'static Placed), With<Lamp>>,
+    changed_lamps: Query<'w, 's, (), (With<Lamp>, Or<(Changed<Transform>, Changed<Placed>)>)>,
+    gone_lamps: RemovedComponents<'w, 's, Lamp>,
     shown: Option<Res<'w, ShownScene>>,
     collision: Option<Res<'w, LevelCollision>>,
     lights: DynamicLightList<'w>,
@@ -59,17 +61,26 @@ impl ParticleLights<'_, '_> {
             .then(|| if modern_level(settings, ModernLevel::FireLight) > 0 { LitBy::ScriptLightsToo } else { LitBy::Lamps })
     }
 
+    /// Call on every run, even with the light off, since a lamp change is only seen by the next run.
+    pub(crate) fn forget_changed_lamps<'a>(&mut self, held: impl Iterator<Item = &'a mut ActorLight>) {
+        let gone = self.gone_lamps.read().count() > 0;
+        if gone || !self.changed_lamps.is_empty() {
+            held.for_each(|light| light.lamps = None);
+        }
+    }
+
     pub(crate) fn follow(&self, light: &mut ActorLight, slot: &DrawnActor, glow: Option<LitBy>) {
-        let drawn_before = std::mem::replace(&mut light.drawn_before, slot.drawn);
-        let Some(glow) = glow.filter(|_| drawn_before) else { return };
-        light.lamp_age = light.lamp_age.saturating_add(1);
-        let Some(location) = slot.place else { return };
+        let (Some(glow), Some(location)) = (glow, slot.place) else { return };
         let lighting = self.shown.as_deref().and_then(|shown| shown.lighting.as_deref());
         let brightness = lighting.map_or(1.0, |lighting| lighting.level_brightness);
         light.fire_light = if glow == LitBy::ScriptLightsToo { glow_at(self.lights.iter(), location, brightness) } else { Vec3::ZERO };
         let origin = self.facts.origin;
         let here = Vec3::from(to_bevy(location)) + origin;
-        if light.due(here) {
+        light.lamps.take_if(|lamps| {
+            lamps.age += 1;
+            lamps.due(here)
+        });
+        if light.lamps.is_none() {
             let level = self.collision.as_deref().and_then(|collision| collision.0.as_deref());
             let reaches = |at: Vec3| {
                 level.is_none_or(|level| {
@@ -82,7 +93,7 @@ impl ParticleLights<'_, '_> {
             let zone_ambients = lighting.map_or(&[][..], |lighting| &lighting.zone_ambients[..]);
             let ambient = Vec3::from(zone_ambients.get(usize::from(zone)).copied().unwrap_or_default());
             let sum = lamp_sum(self.lamps.iter().map(|(at, placed)| (at.translation, placed)), here, reaches);
-            (light.lamp_light, light.lamps_alone, light.lamp_at, light.lamp_age) = (emitter_light(ambient, sum), lamps_shown(sum), here, 0);
+            light.lamps = Some(LampLight { light: emitter_light(ambient, sum), alone: lamps_shown(sum), at: here, age: 0 });
         }
     }
 }

@@ -471,8 +471,17 @@ pub fn emitter_look(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> (EmitterPrope
     (properties, object_path(vm, emitter, resource))
 }
 
-pub fn emitters_disabled(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<bool> {
-    vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().map(|emitter| vm.store.read_or(emitter, classes::ParticleEmitter::Disabled, false)).collect()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmitterDisabled {
+    pub disabled: bool,
+    pub revision: u32,
+}
+
+pub fn emitters_disabled(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<EmitterDisabled> {
+    vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().map(|emitter| EmitterDisabled {
+        disabled: vm.store.read_or(emitter, classes::ParticleEmitter::Disabled, false),
+        revision: vm.store.particle_disable_revision(emitter),
+    }).collect()
 }
 
 pub fn emitter_objects(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<ObjectId> {

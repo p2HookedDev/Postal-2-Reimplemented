@@ -103,14 +103,14 @@ impl Particles {
             }
             let previous = std::mem::take(&mut p.draws);
             for (index, (old, path)) in looks.into_iter().enumerate() {
-                let (source, disabled) = if let Some(was) = old {
-                    (previous[was].source, previous[was].disabled)
+                let (source, disable_revision) = if let Some(was) = old {
+                    (previous[was].source, previous[was].disable_revision)
                 } else {
                     let source = p.next_source;
                     p.next_source += 1;
-                    (source, p.simulation.emitters()[index].props().disabled)
+                    (source, 0)
                 };
-                p.draws.push(EmitterDraw { source, disabled, path, ..Default::default() });
+                p.draws.push(EmitterDraw { source, disable_revision, path, ..Default::default() });
                 self.look_updates.push((actor, index));
             }
         }

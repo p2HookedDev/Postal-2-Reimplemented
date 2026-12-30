@@ -2,6 +2,9 @@ use super::*;
 use super::repeats::place_repeats;
 use super::sprites::drawn_location;
 
+#[path = "particles/lifecycle.rs"]
+mod lifecycle;
+
 #[path = "particles/looks.rs"]
 mod look_tests;
 
@@ -200,6 +203,30 @@ fn step_frame(app: &mut bevy::app::App) {
 }
 
 #[test]
+fn a_missing_first_snapshot_does_not_repeat_the_last_particle_step() {
+    let mut app = sprite_emitter_app();
+    step_frame(&mut app);
+    let sample = |app: &bevy::app::App| {
+        let pool = app.world().resource::<Particles>();
+        let actor = &pool.actors[0];
+        actor.simulation.sprites(0, p2_particles::View::default()).map(|p| (p.serial, p.location, p.previous)).collect::<Vec<_>>()
+    };
+    let before = sample(&app);
+    assert!(!before.is_empty());
+    app.world_mut().resource_mut::<Play>().set(Some(PlayWorld::with_actors([])));
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(sample(&app), before);
+        assert_eq!(app.world().resource::<Particles>().particle_counts(), (1, before.len()));
+    }
+    let actor = ObjectId::from_index(1);
+    let restored = PlayWorld::with_actors([(actor, crate::play::ActorSnapshot::kept_at([0.0; 3], None))]);
+    app.world_mut().resource_mut::<Play>().set(Some(restored));
+    step_frame(&mut app);
+    assert_ne!(sample(&app), before);
+}
+
+#[test]
 fn direct_beam_spawns_use_the_current_childs_target_even_after_a_reset() {
     use p2_particles::{BeamEnd, BeamEndPoint, BeamProperties, EmitterProperties, EmitterSettings};
     use p2_unreal::ParticleSpawn;
@@ -214,8 +241,8 @@ fn direct_beam_spawns_use_the_current_childs_target_even_after_a_reset() {
     particles.index_particle_emitters(0);
     let targets = [(a, Vector::new(30.0, 0.0, 5.0)), (b, Vector::new(0.0, 60.0, 10.0))]
         .map(|(child, at)| BeamTargets { actor, child, locations: vec![Some(at)] });
-    let spawn = |emitter| ParticleCommand::Spawn { emitter, offset: Vector::ZERO, kind: ParticleSpawn::Direct };
-    particles.apply_commands(Endings::Decide, vec![spawn(a), ParticleCommand::Reset(b, props), spawn(b)], &targets);
+    let spawn = |emitter| ParticleCommand::Spawn { lifetime: None, emitter, offset: Vector::ZERO, kind: ParticleSpawn::Direct };
+    particles.apply_commands(Endings::Decide, vec![spawn(a), ParticleCommand::Reset { emitter: b, slots: 1, properties: props }, spawn(b)], &targets);
     let simulation = &particles.actors[0].simulation;
     for (index, target) in targets.iter().rev().enumerate() {
         let beams = simulation.beams(index);

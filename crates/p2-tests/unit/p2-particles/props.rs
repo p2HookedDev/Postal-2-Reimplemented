@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn initialized_capacity_sets_the_particle_pool_and_the_refill_rate() {
+    use crate::{Emitter, EmitterSettings, FirstUpdate};
+    for (initialized, allocated, slots) in [(false, Some(0), 2), (true, Some(0), 0), (true, Some(4), 4), (true, None, 2)] {
+        let props = EmitterProperties::from_lookup(|name| match name {
+            "Initialized" => Some(PropertyValue::Bool(initialized)),
+            "MaxParticles" => Some(PropertyValue::Int(2)),
+            "MaxActiveParticles" => allocated.map(PropertyValue::Int),
+            _ => None,
+        });
+        let mut sim = Emitter::new(EmitterSettings::default(), vec![props], 1);
+        for _ in 0..5 {
+            sim.spawn_one(0, Vector::ZERO, FirstUpdate::Run);
+        }
+        let child = &sim.emitters()[0];
+        assert_eq!(child.active_particles(), slots, "{initialized} {allocated:?}");
+        assert_eq!(child.props().max_particles, 2);
+        let rate = slots as f32 / child.props().lifetime_range.center();
+        assert_eq!(child.props().flow_rate(), rate);
+        sim.set_properties(0, EmitterProperties { max_particles: 6, ..Default::default() });
+        assert_eq!(sim.emitters()[0].props().flow_rate(), rate);
+        for (limit, expected) in [(0, 0.0), (6, if slots > 0 { 40.0 } else { 0.0 })] {
+            sim.set_properties(0, EmitterProperties { max_particles: limit, particles_per_second: 40.0, ..Default::default() });
+            assert_eq!(sim.emitters()[0].props().flow_rate(), expected);
+        }
+    }
+}
+
+#[test]
 fn lookup_overrides_defaults() {
     let lookup = |name: &str| match name {
         "MaxParticles" => Some(PropertyValue::Int(30)),

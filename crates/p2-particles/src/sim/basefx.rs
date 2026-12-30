@@ -95,8 +95,11 @@ pub(super) fn independent_origin(props: &EmitterProperties, owner: &Owner, time:
 }
 
 impl ParticleEmitter {
-    pub(super) fn set_properties(&mut self, props: EmitterProperties) {
+    pub(super) fn set_properties(&mut self, mut props: EmitterProperties) {
         self.sprite_bounds = None;
+        if props.slot_count() != self.particles.len() {
+            props.max_active_particles = Some(self.particles.len() as i32);
+        }
         let disabled = self.props.disabled;
         let real_projection_normal = if !props.initialized && props.real_projection_normal == Vector::ZERO {
             self.props.real_projection_normal

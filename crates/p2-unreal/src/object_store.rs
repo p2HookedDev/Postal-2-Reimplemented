@@ -30,6 +30,7 @@ pub struct ObjectStore {
     pub(crate) stamp: u64,
     drawn_reads: AtomicBool,
     written_log: Option<Vec<ObjectId>>,
+    particle_disable_revisions: FxHashMap<ObjectId, u32>,
 }
 
 #[inline]
@@ -68,7 +69,15 @@ impl ObjectStore {
         let Some(slot) = self.objects.get_mut(object.0 as usize) else { return };
         note_write(&mut self.written_log, slot, object, self.stamp);
         let memory = &self.memory;
+        if kind == Stamp::ParticleDisabled {
+            let revision = self.particle_disable_revisions.entry(object).or_default();
+            *revision = revision.wrapping_add(1);
+        }
         slot.write(self.stamp, kind, span, |mem| apply(memory, mem));
+    }
+
+    pub fn particle_disable_revision(&self, emitter: ObjectId) -> u32 {
+        self.particle_disable_revisions.get(&emitter).copied().unwrap_or_default()
     }
 
     pub fn stamp(&self) -> u64 {
@@ -96,15 +105,15 @@ impl ObjectStore {
 
     pub(crate) fn stamp_at(&self, object: ObjectId, span: Span) -> Stamp {
         match self.objects.get(object.0 as usize).and_then(|object| object.class) {
-            Some(class) if !self.class(class).resolved.drawn(span) => Stamp::Written,
-            _ => Stamp::Drawn,
+            Some(class) => self.class(class).resolved.stamp(span),
+            None => Stamp::Drawn,
         }
     }
 
     fn write_span(&mut self, object: ObjectId, span: Span, most: Stamp, apply: impl FnOnce(&memory::MemLayouts, &mut memory::Mem)) {
         let kind = match most {
             Stamp::Drawn => self.stamp_at(object, span),
-            Stamp::Written => Stamp::Written,
+            kind => kind,
         };
         self.write_mem(object, kind, span, apply);
     }

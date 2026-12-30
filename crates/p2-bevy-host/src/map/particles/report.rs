@@ -7,7 +7,7 @@ pub(super) fn emitter_report(p: &ParticleActor, mut emitters: Vec<ParticleReport
     let cylinder = simulation.actor_cylinder();
     let single = p.cached_live.filter(|_| simulation.emitters().len() == 1);
     emitters.clear();
-    emitters.extend(p.objects.iter().zip(simulation.emitters()).map(|(&emitter, e)| ParticleReport {
+    emitters.extend(p.objects.iter().zip(simulation.emitters()).zip(&p.draws).map(|((&emitter, e), draw)| ParticleReport {
         emitter,
         inactive: e.inactive() && !(p.drawn || single.unwrap_or_else(|| e.live_particles()) == 0),
         inactive_time: e.inactive_time(),
@@ -15,7 +15,7 @@ pub(super) fn emitter_report(p: &ParticleActor, mut emitters: Vec<ParticleReport
         time_till_reset: e.time_till_reset(),
         warmed_up: e.warmed_up(),
         all_particles_dead: e.all_particles_dead(),
-        auto_disabled: e.auto_disabled(),
+        auto_disabled: e.auto_disabled().then_some(draw.disable_revision),
         global_offset: e.global_offset(),
         active_particles: i32::try_from(e.active_particles()).unwrap_or(i32::MAX),
         particle_index: i32::try_from(e.particle_index()).unwrap_or(i32::MAX),

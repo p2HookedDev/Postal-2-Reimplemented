@@ -391,6 +391,15 @@ struct LeftLevel {
     vm: Vm<Arc<Loader>>,
     loader: Arc<Loader>,
     origin: Vec3,
+    watched: Vec<ObjectId>,
+}
+
+impl LeftLevel {
+    fn leave(play: &mut Play) -> Option<Self> {
+        let world = play.world()?;
+        let (loader, origin, watched) = (Arc::clone(world.loader()), world.origin(), world.watched().collect());
+        Some(Self { vm: play.take_vm()?, loader, origin, watched })
+    }
 }
 
 impl From<LoadError> for LoadFailed {
@@ -663,9 +672,8 @@ impl Session {
                 world.hud(canvas);
             }
         }
-        let left = url.as_ref().and_then(|_| t.play.world()).map(|world| (Arc::clone(world.loader()), world.origin()));
-        let previous = url.as_ref().and_then(|_| t.play.take_vm());
-        let played = previous.as_ref().map(|vm| Loader::clone(vm.loader()));
+        let left = url.as_ref().and_then(|_| LeftLevel::leave(&mut t.play));
+        let played = left.as_ref().map(|left| Loader::clone(left.vm.loader()));
         let configs = configs(&system);
         let progress = Arc::new(LoadProgress::default());
         let thread_progress = Arc::clone(&progress);
@@ -673,13 +681,10 @@ impl Session {
         let task = spawn_play_loader(game, map_name, played, Arc::clone(&progress), move |loaded| {
             let (loader, id) = match loaded {
                 Ok(loaded) => loaded,
-                Err(error) => {
-                    let left = previous.zip(left).map(|(vm, (loader, origin))| Box::new(LeftLevel { vm, loader, origin }));
-                    return Err(LoadFailed { error, left });
-                }
+                Err(error) => return Err(LoadFailed { error, left: left.map(Box::new) }),
             };
             let started = std::time::Instant::now();
-            let vm = start_vm(previous, url.as_deref(), loader, id, configs, &thread_progress, fixed_random);
+            let vm = start_vm(left.map(|left| left.vm), url.as_deref(), loader, id, configs, &thread_progress, fixed_random);
             bevy::log::info!("load: VM started in {} ms", started.elapsed().as_millis());
             Ok(prepare(vm, &thread_progress)?)
         });
@@ -714,9 +719,13 @@ impl Session {
     }
 
     fn take_back(&self, left: Box<LeftLevel>, error: &LoadError, t: &mut SceneTargets) -> String {
-        let LeftLevel { vm, loader, origin } = *left;
+        let LeftLevel { vm, loader, origin, watched } = *left;
         let player = vm.player().map(|controller| (controller, vm.store.read_or(controller, p2_unreal::classes::Controller::Pawn, None)));
-        t.play.set(Some(PlayWorld::new(vm, loader, -origin, player, self.root.join("Music"))));
+        let mut world = PlayWorld::new(vm, loader, -origin, player, self.root.join("Music"));
+        for actor in watched {
+            world.watch(actor);
+        }
+        t.play.set(Some(world));
         load::keep_level(t, error);
         error.to_string()
     }

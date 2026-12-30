@@ -182,6 +182,35 @@ fn particles_move_by_each_frames_own_step() {
 }
 
 #[test]
+fn refused_direct_spawns_advance_the_cursor_without_reviving_a_dead_emitter() {
+    let empty = EmitterProperties { max_particles: 4, respawn_dead_particles: false, automatic_initial_spawning: false, ..props() };
+    let mut emitter = Emitter::new(EmitterSettings { auto_destroy: true, ..Default::default() }, vec![empty.clone()], 1);
+    emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    assert!(emitter.emitters()[0].all_particles_dead());
+    for props in [
+        EmitterProperties { kill_pending: true, ..empty.clone() },
+        EmitterProperties { lifetime_range: Range::new(0.0, 0.0), ..empty.clone() },
+        EmitterProperties { max_particles: 0, ..empty.clone() },
+        EmitterProperties { kind: EmitterKind::Strip, allow_particle_spawn: false, ..empty },
+    ] {
+        let mut rejected = emitter.clone();
+        rejected.set_properties(0, props);
+        rejected.spawn_one(0, Vector::ZERO, FirstUpdate::Run);
+        let child = &rejected.emitters()[0];
+        assert_eq!((child.active_particles(), child.particle_index(), child.live_particles()), (1, 1, 0));
+        assert!(child.all_particles_dead());
+        rejected.tick(0.1, Vector::ZERO, Rotator::ZERO);
+        assert!(rejected.destroyed());
+    }
+    let mut kept = emitter.clone();
+    kept.keep_alive(0);
+    assert!(!kept.emitters()[0].all_particles_dead());
+    emitter.spawn_one(0, Vector::ZERO, FirstUpdate::Run);
+    assert_eq!(emitter.emitters()[0].live_particles(), 1);
+    assert!(!emitter.emitters()[0].all_particles_dead());
+}
+
+#[test]
 fn an_empty_emitter_ends_only_on_a_game_tick_so_the_next_tick_can_fill_it() {
     let trail = EmitterProperties {
         max_particles: 4,
@@ -638,7 +667,19 @@ fn every_force_the_game_sends_from_the_touching_list_pushes_the_particles() {
 }
 
 #[test]
-fn an_emitter_its_own_auto_destroy_disabled_stays_marked_until_enabled_again() {
+fn resizing_a_disabled_child_keeps_its_new_particles_hidden_until_enabled() {
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![EmitterProperties { disabled: true, ..props() }], 1);
+    emitter.reinitialize(0, EmitterProperties { max_particles: 4, ..props() });
+    emitter.spawn_one(0, Vector::ZERO, FirstUpdate::Run);
+    assert_eq!(emitter.emitters()[0].particles.len(), 4);
+    assert_eq!(emitter.emitters()[0].live_particles(), 1);
+    assert_eq!(emitter.sprites(0, View::default()).count(), 0);
+    emitter.emitters_mut()[0].set_disabled(false);
+    assert_eq!(emitter.sprites(0, View::default()).count(), 1);
+}
+
+#[test]
+fn an_auto_destroy_disable_waits_for_the_game_to_answer() {
     let burst = EmitterProperties { max_particles: 2, respawn_dead_particles: false, auto_destroy: true, lifetime_range: Range::new(0.2, 0.2), ..props() };
     let mut emitter = Emitter::new(EmitterSettings::default(), vec![burst], 1);
     let mut ticks = 0;
@@ -647,10 +688,14 @@ fn an_emitter_its_own_auto_destroy_disabled_stays_marked_until_enabled_again() {
         ticks += 1;
     }
     assert!(emitter.emitters()[0].auto_disabled());
+    emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    assert!(emitter.emitters()[0].auto_disabled());
     emitter.emitters_mut()[0].set_disabled(true);
-    assert!(emitter.emitters()[0].auto_disabled(), "the game writing the same flag back keeps the mark");
+    assert!(emitter.emitters()[0].props().disabled && !emitter.emitters()[0].auto_disabled());
     emitter.emitters_mut()[0].set_disabled(false);
-    assert!(!emitter.emitters()[0].auto_disabled());
+    assert!(!emitter.emitters()[0].props().disabled && !emitter.emitters()[0].auto_disabled());
+    emitter.tick(0.1, Vector::ZERO, Rotator::ZERO);
+    assert!(emitter.emitters()[0].auto_disabled());
 }
 
 #[test]

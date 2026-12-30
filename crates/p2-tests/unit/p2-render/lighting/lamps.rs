@@ -1,7 +1,10 @@
 use super::*;
 use super::bake::lamp_record;
 use p2_render_cpu::LightEffect;
+use crate::effects::particle_draw::sprites::emitter_light;
 use crate::gpu::shaders::shader_const;
+
+include!("../effects/particle_draw/light/support.rs");
 
 #[test]
 fn the_lamp_sum_adds_the_lamps_in_range_by_their_falloff() {
@@ -102,4 +105,112 @@ fn suns_dynamic_and_special_lights_are_not_lamps() {
     assert!(!is_lamp(&MeshLight { special_lit: true, ..MeshLight::default() }));
     assert!(!is_lamp(&MeshLight { effect: LightEffect::Sunlight, ..MeshLight::default() }));
     assert!(!is_lamp(&MeshLight { brightness: 0.0, ..MeshLight::default() }));
+}
+
+fn add_lamp(sprite: &mut LitSprite) {
+    let light = MeshLight { location: [200.0, 0.0, 0.0].into(), radius: 15.0, ..MeshLight::default() };
+    let world = sprite.app.world_mut();
+    let environment = world.resource::<ShownScene>().lighting.clone().expect("a lit scene");
+    let zone = ZoneCulled { zones: Vec::new(), min: [0.0; 3], max: [0.0; 3], only_from: None };
+    spawn_lamp(&mut world.commands(), 0, &light, &environment, Vec3::ZERO, zone);
+    world.flush();
+}
+
+fn remove_lamps(sprite: &mut LitSprite) {
+    let world = sprite.app.world_mut();
+    let lamps: Vec<Entity> = world.query_filtered::<Entity, With<Lamp>>().iter(world).collect();
+    for lamp in lamps {
+        world.despawn(lamp);
+    }
+}
+
+fn light_at(sprite: &mut LitSprite, place: Option<[f32; 3]>) -> Option<Vec3> {
+    let here = Vec3::from(p2_bevy_assets::to_bevy(place?));
+    let world = sprite.app.world_mut();
+    let mut lamps = world.query::<(&Transform, &Placed)>();
+    Some(emitter_light(AMBIENT, lamp_sum(lamps.iter(world).map(|(at, placed)| (at.translation, placed)), here, |_| true)))
+}
+
+#[test]
+fn a_still_sprite_lit_before_the_lamps_were_made_takes_them_on_its_next_frame_in_view() {
+    for frames_away in [0, 2] {
+        let mut sprite = LitSprite::new(modern());
+        for _ in 0..2 {
+            assert_eq!(sprite.frame(IN_VIEW, HERE), Some(AMBIENT));
+        }
+        add_lamp(&mut sprite);
+        let lit = light_at(&mut sprite, HERE);
+        assert_ne!(lit, Some(AMBIENT), "the lamp reaches it");
+        for _ in 0..frames_away {
+            assert_eq!(sprite.frame(OUT_OF_VIEW, HERE), None);
+        }
+        assert_eq!(sprite.frame(IN_VIEW, HERE), lit, "{frames_away} frames away");
+    }
+}
+
+#[test]
+fn a_still_sprite_loses_a_removed_lamp_on_its_next_frame_in_view() {
+    for frames_away in [0, 2] {
+        let mut sprite = LitSprite::new(modern());
+        add_lamp(&mut sprite);
+        let lit = light_at(&mut sprite, HERE);
+        for _ in 0..2 {
+            assert_eq!(sprite.frame(IN_VIEW, HERE), lit);
+        }
+        remove_lamps(&mut sprite);
+        for _ in 0..frames_away {
+            assert_eq!(sprite.frame(OUT_OF_VIEW, HERE), None);
+        }
+        assert_eq!(sprite.frame(IN_VIEW, HERE), Some(AMBIENT), "{frames_away} frames away");
+    }
+}
+
+#[test]
+fn a_still_sprite_follows_a_moved_or_recolored_lamp_with_no_change_in_count() {
+    let mut sprite = LitSprite::new(modern());
+    add_lamp(&mut sprite);
+    let start = light_at(&mut sprite, HERE);
+    assert_eq!(sprite.frame(IN_VIEW, HERE), start);
+    let world = sprite.app.world_mut();
+    let mut lamps = world.query_filtered::<&mut Transform, With<Lamp>>();
+    lamps.single_mut(world).unwrap().translation *= 0.5;
+    let closer = light_at(&mut sprite, HERE);
+    assert_ne!(closer, start);
+    assert_eq!(sprite.frame(IN_VIEW, HERE), closer);
+    let world = sprite.app.world_mut();
+    let mut lamps = world.query_filtered::<&mut Placed, With<Lamp>>();
+    lamps.single_mut(world).unwrap().color *= 0.25;
+    let dimmer = light_at(&mut sprite, HERE);
+    assert_ne!(dimmer, closer);
+    assert_eq!(sprite.frame(IN_VIEW, HERE), dimmer);
+}
+
+#[test]
+fn a_still_sprite_does_not_keep_a_lamp_removed_while_lighting_was_off() {
+    let mut sprite = LitSprite::new(modern());
+    add_lamp(&mut sprite);
+    let lit = light_at(&mut sprite, HERE);
+    assert_ne!(lit, Some(AMBIENT));
+    assert_eq!(sprite.frame(IN_VIEW, HERE), lit);
+    sprite.app.insert_resource(Settings::read(|_| String::new()));
+    remove_lamps(&mut sprite);
+    for _ in 0..4 {
+        assert_eq!(sprite.frame(OUT_OF_VIEW, HERE), None);
+    }
+    sprite.app.insert_resource(modern());
+    assert_eq!(sprite.frame(IN_VIEW, HERE), Some(AMBIENT));
+}
+
+#[test]
+fn unchanged_lamps_are_summed_again_only_after_30_frames_or_past_16_units() {
+    let mut sprite = LitSprite::new(modern());
+    add_lamp(&mut sprite);
+    let [start, near, far] = [0.0, 16.0, 33.0].map(|x| light_at(&mut sprite, Some([x, 0.0, 0.0])));
+    assert!(start != near && near != far, "each place has its own light");
+    assert_eq!(sprite.frame(IN_VIEW, HERE), start);
+    for frame in 1..30 {
+        assert_eq!(sprite.frame(IN_VIEW, Some([16.0, 0.0, 0.0])), start, "frame {frame}");
+    }
+    assert_eq!(sprite.frame(IN_VIEW, Some([16.0, 0.0, 0.0])), near, "after 30 frames");
+    assert_eq!(sprite.frame(IN_VIEW, Some([33.0, 0.0, 0.0])), far, "17 units on");
 }

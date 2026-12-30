@@ -301,6 +301,65 @@ fn a_decal_moves_and_turns_with_its_mover() {
     assert!(on_mover.place(Transform::from_xyz(10.0, 0.0, 0.0)).translation.abs_diff_eq(decal.translation, 1e-4));
 }
 
+const DECAL_MOVER: ObjectId = ObjectId(1);
+const DECAL_PROJECTOR: ObjectId = ObjectId(2);
+
+fn cast_on_mover(world: &mut bevy::ecs::world::World, mover: crate::play::ActorSnapshot) -> Entity {
+    let mut play = PlayWorld::with_actors([(DECAL_MOVER, mover)]);
+    play.watch(DECAL_PROJECTOR);
+    world.resource_mut::<Play>().set(Some(play));
+    let decal = world.spawn_empty().id();
+    let mut projectors = world.resource_mut::<Projectors>();
+    projectors.dynamic_decals.insert(DECAL_PROJECTOR, decal);
+    projectors.mover_decals.insert(DECAL_PROJECTOR, MoverDecal::new(DECAL_MOVER, Transform::IDENTITY, Transform::IDENTITY));
+    decal
+}
+
+fn decal_state(world: &bevy::ecs::world::World, decal: Entity) -> [bool; 4] {
+    let projectors = world.resource::<Projectors>();
+    [
+        world.get_entity(decal).is_ok(),
+        projectors.dynamic_decals.get(&DECAL_PROJECTOR) == Some(&decal),
+        projectors.mover_decals.contains_key(&DECAL_PROJECTOR),
+        world.resource::<Play>().world().unwrap().watched().any(|actor| actor == DECAL_PROJECTOR),
+    ]
+}
+
+#[test]
+fn a_mover_keeps_its_decal_until_its_first_snapshot_after_a_failed_travel() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = load::tests::host();
+    let world = app.world_mut();
+    let decal = cast_on_mover(world, crate::play::ActorSnapshot::kept_at([0.0; 3], None));
+    world.run_system_once(present_projections).unwrap();
+    assert_eq!(decal_state(world, decal), [true; 4]);
+
+    world
+        .run_system_once(|session: Res<Session>, mut t: SceneTargets| {
+            let left = LeftLevel::leave(&mut t.play).unwrap();
+            let source = std::io::ErrorKind::PermissionDenied.into();
+            let error = LoadError::Resolve(p2_package::ResolveError::Io { path: "Broken.utx".into(), source });
+            session.take_back(Box::new(left), &error, &mut t);
+        })
+        .unwrap();
+    assert!(world.resource::<Play>().world().unwrap().actor(DECAL_MOVER).is_none());
+    world.run_system_once(present_projections).unwrap();
+    assert_eq!(decal_state(world, decal), [true; 4], "wait for the mover snapshot before removing the decal");
+}
+
+#[test]
+fn a_destroyed_mover_takes_its_decal_with_it() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = load::tests::host();
+    let world = app.world_mut();
+    let mut destroyed = crate::play::ActorSnapshot::kept_at([0.0; 3], None);
+    destroyed.gone = true;
+    let decal = cast_on_mover(world, destroyed);
+    assert_eq!(decal_state(world, decal), [true; 4]);
+    world.run_system_once(present_projections).unwrap();
+    assert_eq!(decal_state(world, decal), [false; 4]);
+}
+
 #[test]
 fn travel_retires_pending_sections_before_reusing_an_actor_and_mesh_key() {
     use bevy::ecs::system::RunSystemOnce;

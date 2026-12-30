@@ -4,7 +4,7 @@ use super::{
 };
 use super::spawn::{spawn_branches, spawn_hits};
 use crate::math::{Rotator, Vector};
-use crate::props::{EmitterKind, EmitterProperties, EmitterSettings};
+use crate::props::{EmitterKind, EmitterProperties, EmitterSettings, Range};
 use crate::Rng;
 use p2_math::SRand;
 
@@ -245,7 +245,9 @@ impl Emitter {
 
     pub fn reinitialize(&mut self, index: usize, props: EmitterProperties) {
         if let Some(slot) = self.emitters.get_mut(index) {
-            *slot = ParticleEmitter { spawned: slot.spawned, ..ParticleEmitter::new(props, &mut self.rng) };
+            // Only a Disabled assignment can answer a pending shutdown, so a reset keeps the flag.
+            let props = EmitterProperties { disabled: slot.props.disabled, ..props };
+            *slot = ParticleEmitter { spawned: slot.spawned, auto_disabled: slot.auto_disabled, ..ParticleEmitter::new(props, &mut self.rng) };
         }
     }
 
@@ -271,20 +273,44 @@ impl Emitter {
         self.cylinder.collide &= self.emitters.iter().any(|e| !e.props.disabled && e.props.use_actor_forces);
     }
 
+    pub fn advance_slot(&mut self, index: usize, limit: i32) {
+        if limit > 0 && let Some(child) = self.emitters.get_mut(index) && !child.particles.is_empty() {
+            child.advance_slot((limit as usize).min(child.particles.len()));
+        }
+    }
+
     pub fn spawn_one(&mut self, index: usize, offset: Vector, first_update: FirstUpdate) {
-        let owner = self.owner;
+        let Some(child) = self.emitters.get(index) else { return };
+        let limit = child.particles.len();
+        if child.accepts_spawn() {
+            self.spawn_at_cursor(index, offset, first_update, child.props.lifetime_range, limit);
+        } else if limit > 0 {
+            self.emitters[index].advance_slot(limit);
+        }
+    }
+
+    pub fn spawn_from_script(&mut self, index: usize, offset: Vector, lifetime: Range, forced_limit: Option<i32>) {
+        let (first, limit) = match forced_limit {
+            Some(n) => (FirstUpdate::Skip, usize::try_from(n).unwrap_or(0)),
+            None => (FirstUpdate::Run, usize::MAX),
+        };
+        self.spawn_at_cursor(index, offset, first, lifetime, limit);
+    }
+
+    fn spawn_at_cursor(&mut self, index: usize, offset: Vector, first_update: FirstUpdate, lifetime: Range, limit: usize) {
         let count = self.emitters.len();
         let (before, rest) = self.emitters.split_at_mut(index.min(count));
         let Some((e, after)) = rest.split_first_mut() else { return };
-        let max = e.particles.len();
-        if max == 0 {
+        let limit = limit.min(e.particles.len());
+        if limit == 0 {
             return;
         }
         let current = std::mem::replace(&mut e.props.start_location_offset, offset);
-        e.spawn_particle(e.particle_index, 0.0, first_update, None, SpawnContext { owner: &owner, rng: &mut self.rng, others: &Others { before, after } });
+        let range = std::mem::replace(&mut e.props.lifetime_range, lifetime);
+        e.spawn_accepted(e.particle_index, 0.0, first_update, None, SpawnContext { owner: &self.owner, rng: &mut self.rng, others: &Others { before, after } });
         e.props.start_location_offset = current;
-        e.advance_slot();
-        e.all_particles_dead = false;
+        e.props.lifetime_range = range;
+        e.advance_slot(limit);
     }
 
     pub fn keep_alive(&mut self, index: usize) {

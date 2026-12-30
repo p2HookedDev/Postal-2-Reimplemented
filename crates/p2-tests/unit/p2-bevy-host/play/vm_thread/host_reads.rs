@@ -57,7 +57,10 @@ fn fixture(dir: &str) -> Fixture {
     package.property(actor, "StaticMesh", PropertyType::Object, 0);
     package.array_property(actor, "Emitters", PropertyType::Object, 0);
     package.property(actor, "Disabled", PropertyType::Bool, 0);
+    let particle = package.class("ParticleEmitter", None);
+    package.property(particle, "Disabled", PropertyType::Bool, 0);
     package.array_property(actor, "Skins", PropertyType::Object, 0);
+    package.class("Emitter", Some(actor));
     let color = package.struct_type("Color");
     for member in ["B", "G", "R", "A"] {
         package.property(color, member, PropertyType::Byte, 0);
@@ -338,9 +341,41 @@ fn steady_emitter_read_throughput() {
         *sample = start.elapsed().as_nanos();
     }
     assert_eq!(frame.actor_changes.len(), actors.len());
-    assert_eq!(frame.actor_changes[0].1.emitters_disabled, [false]);
+    assert_eq!(frame.actor_changes[0].1.emitters_disabled, [crate::actors::EmitterDisabled { disabled: false, revision: 0 }]);
     samples.sort_unstable();
     eprintln!("1000 steady emitter reads median={} ns p95={} ns", samples[150], samples[285]);
+}
+
+#[test]
+fn a_disable_a_script_undoes_before_the_read_is_sent_once() {
+    use crate::actors::EmitterDisabled;
+    use p2_unreal::emitter::{EmitterReport, ParticleReport};
+    let Fixture { mut sim, .. } = fixture("undone-emitter-disable");
+    let class = sim.vm.find_class("Quiet", "ParticleEmitter").unwrap();
+    let emitter = sim.vm.find_class("Quiet", "Emitter").unwrap();
+    let (actor, child) = (sim.vm.new_object(emitter, None), sim.vm.new_object(class, None));
+    assert!(sim.vm.store.set(actor, classes::Emitter::Emitters, Value::Array(vec![Value::Object(Some(child))])));
+    let sent = |sim: &mut Simulation| {
+        let changes = read_one(sim, actor).changes;
+        assert!(sim.actors.quiet.actors.contains(&actor));
+        changes.into_iter().flat_map(|(_, now)| now.emitters_disabled).collect::<Vec<_>>()
+    };
+    assert_eq!(sent(&mut sim), [EmitterDisabled { disabled: false, revision: 0 }]);
+    for revision in [0, 2] {
+        let global_offset = Vector::ZERO;
+        let ended = ParticleReport { emitter: child, inactive: false, inactive_time: 0.0, initial_delay: 0.0, time_till_reset: 0.0, warmed_up: false, all_particles_dead: true, auto_disabled: Some(revision), global_offset, active_particles: 0, particle_index: 0 };
+        let tick = |sim: &mut Simulation| {
+            let report = EmitterReport { actor, finished: false, cylinder: None, bounding_box: None, global_offset, time_till_reset: 0.0, emitters: vec![ended] };
+            sim.vm.replace_emitter_reports(vec![report]);
+            sim.vm.tick_actor(actor, 0.1).unwrap();
+            sim.vm.store.read_or(child, classes::ParticleEmitter::Disabled, false)
+        };
+        assert!(tick(&mut sim));
+        assert!(sim.vm.store.set(child, classes::ParticleEmitter::Disabled, Value::Bool(false)));
+        assert_eq!(sent(&mut sim), [EmitterDisabled { disabled: false, revision: revision + 2 }]);
+        assert!(!tick(&mut sim));
+        assert!(sent(&mut sim).is_empty(), "a repeated report changes nothing");
+    }
 }
 
 #[test]
