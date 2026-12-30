@@ -344,14 +344,14 @@ pub fn resolve_mesh_paths(
 }
 
 
-pub fn antiportal_actors(game: &mut Game, model: &Model, paths: &[(String, MeshPlacement)]) -> Vec<AntiportalActor> {
+pub fn antiportal_actors(game: &mut Game, model: &Model, paths: &[(ObjectId, String, MeshPlacement)]) -> Vec<AntiportalActor> {
     paths
         .iter()
-        .filter_map(|(path, placement)| {
+        .filter_map(|(actor, path, placement)| {
             let (package, export) = game.export_by_path_of_class(path, "ConvexVolume")?;
             let (pkg, file) = game.data(package);
             let volume = read_convex_volume(pkg, file, &pkg.exports[export]).ok()?;
-            AntiportalActor::new(&volume, placement, |min, max| p2_collision::box_zones(model, min, max))
+            AntiportalActor::new(*actor, &volume, placement, |min, max| p2_collision::box_zones(model, min, max))
         })
         .collect()
 }

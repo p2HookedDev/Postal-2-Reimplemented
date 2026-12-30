@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use p2_assets::{BspNode, ConvexVolume, Model, poly_flags};
+use p2_handoff::ObjectId;
 
 use crate::MeshPlacement;
 pub use p2_math::Plane;
@@ -34,6 +35,7 @@ struct Face {
 }
 
 pub struct AntiportalActor {
+    actor: ObjectId,
     faces: Vec<Face>,
     centre: Vector,
     zones: Vec<u8>,
@@ -42,7 +44,7 @@ pub struct AntiportalActor {
 }
 
 impl AntiportalActor {
-    pub fn new(volume: &ConvexVolume, placement: &MeshPlacement, zones: impl FnOnce(Vector, Vector) -> Vec<u8>) -> Option<Self> {
+    pub fn new(actor: ObjectId, volume: &ConvexVolume, placement: &MeshPlacement, zones: impl FnOnce(Vector, Vector) -> Vec<u8>) -> Option<Self> {
         let faces: Vec<Vec<Vector>> =
             volume.faces.iter().map(|face| face.vertices.iter().map(|&v| placement.transform_point(v.into())).collect()).collect();
         let points = || faces.iter().flatten();
@@ -73,7 +75,7 @@ impl AntiportalActor {
             .map(|(_, vertices)| (0..vertices.len()).map(|i| sharing(vertices[i], vertices[(i + 1) % vertices.len()])).collect())
             .collect();
         let faces = faces.into_iter().zip(neighbours).map(|((plane, vertices), neighbours)| Face { plane, vertices, neighbours }).collect();
-        Some(Self { faces, centre, zones: zones(min, max), min, max })
+        Some(Self { actor, faces, centre, zones: zones(min, max), min, max })
     }
 
     fn occluders(&self, eye: Vector, planes: &mut Vec<Plane>, mut each: impl FnMut(Range<usize>)) {
@@ -175,7 +177,7 @@ impl ZonePortals {
         Self { portals, antiportals, actors, members }
     }
 
-    pub fn visible(&self, eye: Vector, zone: u8, view: &[Plane], seen: &mut VisibleZones) {
+    pub fn visible(&self, eye: Vector, zone: u8, view: &[Plane], filtered: &[ObjectId], seen: &mut VisibleZones) {
         let VisibleZones { walked, capped, stats, planes, volumes, open, occluders, antiportals_used, actors_used, antiportal_sides, portal_sides, whole, queue, clip_scratch } =
             seen;
         *walked = false;
@@ -195,7 +197,7 @@ impl ZonePortals {
         antiportals_used.clear();
         antiportals_used.resize(self.antiportals.len(), false);
         actors_used.clear();
-        actors_used.resize(self.actors.len(), false);
+        actors_used.extend(self.actors.iter().map(|antiportal| filtered.contains(&antiportal.actor)));
         antiportal_sides.clear();
         antiportal_sides.extend(self.antiportals.iter().map(|anti| anti.plane.distance(eye)));
         portal_sides.clear();

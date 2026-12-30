@@ -11,7 +11,7 @@ fn doorway() -> ZonePortals {
 
 fn walk(portals: &ZonePortals, eye: [f32; 3], zone: u8, view: &[Plane]) -> VisibleZones {
     let mut seen = VisibleZones::default();
-    portals.visible(eye.into(), zone, view, &mut seen);
+    portals.visible(eye.into(), zone, view, &[], &mut seen);
     seen
 }
 
@@ -20,7 +20,7 @@ fn reached_words_match_the_full_walk_after_each_reset_and_fallback() {
     let portals = doorway();
     let mut seen = VisibleZones::default();
     for zone in [0, 1, 2, 31, 32, 63, 128, 255, 0, 1] {
-        portals.visible([-10.0, 0.0, 0.0].into(), zone, &[], &mut seen);
+        portals.visible([-10.0, 0.0, 0.0].into(), zone, &[], &[], &mut seen);
         let mut reference = [0u32; 8];
         for index in 0..=u8::MAX {
             let reached = !seen.walked || !seen.volumes[usize::from(index)].is_empty();
@@ -62,7 +62,7 @@ fn cube() -> ConvexVolume {
 #[test]
 fn an_antiportal_actor_hides_its_shadow_in_its_zones() {
     let placement = MeshPlacement { location: [-2.5, 0.0, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
-    let actor = AntiportalActor::new(&cube(), &placement, |_, _| vec![1]).unwrap();
+    let actor = AntiportalActor::new(ObjectId::from_index(1), &cube(), &placement, |_, _| vec![1]).unwrap();
     let portals = ZonePortals::indexed(vec![door()], Vec::new(), vec![actor]);
     let seen = walk(&portals, [-10.0, 0.0, 0.0], 1, &[]);
     assert!(!seen.reached(2));
@@ -73,9 +73,31 @@ fn an_antiportal_actor_hides_its_shadow_in_its_zones() {
 }
 
 #[test]
+fn a_filtered_antiportal_actor_blocks_no_portal_and_shadows_no_zone() {
+    let [covering, beside] = [1, 2].map(ObjectId::from_index);
+    let actor = |id, y| {
+        let placement = MeshPlacement { location: [-2.5, y, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
+        AntiportalActor::new(id, &cube(), &placement, |_, _| vec![1, 2]).unwrap()
+    };
+    let portals = ZonePortals::indexed(vec![door()], vec![wall(-20.0, 2.0)], vec![actor(covering, 0.0), actor(beside, 20.0)]);
+    let mut seen = VisibleZones::default();
+    let both = [beside, covering];
+    for filtered in [&[][..], &[covering], &[beside], &both, &[]] {
+        portals.visible([-10.0, 0.0, 0.0].into(), 1, &[], filtered, &mut seen);
+        let [covering_off, beside_off] = [covering, beside].map(|id| filtered.contains(&id));
+        assert_eq!(seen.reached(2), covering_off, "{filtered:?}");
+        assert_eq!(seen.sees(1, [-0.4, -0.5, -0.5].into(), [-0.2, 0.5, 0.5].into()), covering_off, "{filtered:?}");
+        assert_eq!(seen.sees(2, [3.0, -0.5, -0.5].into(), [4.0, 0.5, 0.5].into()), covering_off, "{filtered:?}");
+        assert_eq!(seen.sees(1, [1.2, 29.9, -0.1].into(), [1.3, 30.1, 0.1].into()), beside_off, "{filtered:?}");
+        assert!(!seen.sees(1, [-0.9, -24.0, -0.1].into(), [-0.8, -23.0, 0.1].into()), "a surface stays: {filtered:?}");
+        assert_eq!(seen.occluders[2].is_empty(), covering_off && beside_off, "{filtered:?}");
+    }
+}
+
+#[test]
 fn what_lies_inside_an_antiportal_actor_stays_seen() {
     let placement = MeshPlacement { location: [-2.5, 0.0, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
-    let actor = AntiportalActor::new(&cube(), &placement, |_, _| vec![1]).unwrap();
+    let actor = AntiportalActor::new(ObjectId::from_index(1), &cube(), &placement, |_, _| vec![1]).unwrap();
     let portals = ZonePortals::indexed(vec![door()], Vec::new(), vec![actor]);
     let seen = walk(&portals, [-10.0, 0.0, 0.0], 1, &[]);
     assert!(seen.sees(1, [-4.0, -0.5, -0.5].into(), [-4.0, 0.5, 0.5].into()));
@@ -88,7 +110,7 @@ fn a_flat_face_of_an_antiportal_actor_hides_nothing() {
     let mut volume = cube();
     volume.faces.push(p2_assets::ConvexFace { plane: [0.0; 4], vertices: vec![[-1.0, -1.0, -1.0], [0.0, -1.0, -1.0], [1.0, -1.0, -1.0]] });
     let placement = MeshPlacement { location: [-2.5, 0.0, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
-    let actor = AntiportalActor::new(&volume, &placement, |_, _| vec![1]).unwrap();
+    let actor = AntiportalActor::new(ObjectId::from_index(1), &volume, &placement, |_, _| vec![1]).unwrap();
     let portals = ZonePortals::indexed(vec![door()], Vec::new(), vec![actor]);
     let seen = walk(&portals, [-10.0, 0.0, 0.0], 1, &[]);
     assert!(seen.sees(1, [-8.0, -0.1, -0.1].into(), [-7.0, 0.1, 0.1].into()));
@@ -100,7 +122,7 @@ fn an_antiportal_actor_with_an_open_edge_hides_no_more_than_its_cone() {
     let mut volume = cube();
     volume.faces.retain(|face| face.plane[1] <= 0.0);
     let placement = MeshPlacement { location: [-2.5, 0.0, 0.0].into(), rotation: [0; 3].into(), scale: [2.0; 3].into(), pre_pivot: [0.0; 3].into() };
-    let actor = AntiportalActor::new(&volume, &placement, |_, _| vec![1]).unwrap();
+    let actor = AntiportalActor::new(ObjectId::from_index(1), &volume, &placement, |_, _| vec![1]).unwrap();
     let portals = ZonePortals::indexed(vec![door()], Vec::new(), vec![actor]);
     let seen = walk(&portals, [-10.0, 0.0, 0.0], 1, &[]);
     assert!(!seen.sees(1, [-0.4, -0.5, -0.5].into(), [-0.2, 0.5, 0.5].into()));

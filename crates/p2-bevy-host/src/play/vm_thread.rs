@@ -244,6 +244,7 @@ pub(super) struct SceneReads {
     zone_fogs_sent: Vec<Option<p2_render::world::scene::ZoneFog>>,
     warps: Vec<ObjectId>,
     warp_links_sent: Vec<p2_render::world::scene::WarpLink>,
+    antiportals: Vec<ObjectId>,
     sky_fallback: Option<ObjectId>,
     sky_sent: Option<p2_render::world::scene::SkyPlace>,
     switches: FxHashMap<ObjectId, Option<ObjectId>>,

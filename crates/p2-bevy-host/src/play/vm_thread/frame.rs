@@ -80,6 +80,7 @@ pub(in crate::play) struct SceneFrame {
     pub(in crate::play) zone_fogs: Option<Vec<Option<ZoneFog>>>,
     pub(in crate::play) sky_place: Option<SkyPlace>,
     pub(in crate::play) warp_links: Option<Vec<WarpLink>>,
+    pub(in crate::play) filtered_antiportals: p2_render::world::frame_facts::FilteredAntiportals,
 }
 
 #[derive(Default)]
@@ -228,13 +229,15 @@ impl HudFrame {
 
 impl SceneFrame {
     fn recycle(&mut self) {
-        let Self { volume_fog: _, material_switches, zone_fogs, sky_place, warp_links } = self;
+        let Self { volume_fog: _, material_switches, zone_fogs, sky_place, warp_links, filtered_antiportals } = self;
         material_switches.clear();
+        filtered_antiportals.main.clear();
+        filtered_antiportals.child.clear();
         (*zone_fogs, *sky_place, *warp_links) = (None, None, None);
     }
 
     fn carry_from(&mut self, old: &mut Self) {
-        let Self { volume_fog: _, material_switches, zone_fogs, sky_place, warp_links } = old;
+        let Self { volume_fog: _, material_switches, zone_fogs, sky_place, warp_links, filtered_antiportals: _ } = old;
         self.material_switches.splice(0..0, material_switches.drain(..));
         self.zone_fogs = self.zone_fogs.take().or_else(|| zone_fogs.take());
         self.sky_place = self.sky_place.take().or_else(|| sky_place.take());

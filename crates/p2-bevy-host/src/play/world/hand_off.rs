@@ -43,6 +43,10 @@ impl PlayWorld {
         &self.frame.lights.glows
     }
 
+    pub fn filtered_antiportals(&self) -> &p2_render::world::frame_facts::FilteredAntiportals {
+        &self.frame.scene.filtered_antiportals
+    }
+
     pub fn level_time(&self) -> f32 {
         self.frame.level_time
     }

@@ -16,7 +16,7 @@ pub(super) struct MapActors {
     pub(super) played: (Vm<Arc<Loader>>, Arc<Loader>, Option<(ObjectId, Option<ObjectId>)>),
     pub(super) pawns: HashMap<(String, Vec<Option<SkinMaterial>>), Vec<SkeletalActor>>,
     pub(super) projectors: Vec<ProjectorActor>,
-    pub(super) antiportal_paths: Vec<(String, MeshPlacement)>,
+    pub(super) antiportal_paths: Vec<(ObjectId, String, MeshPlacement)>,
     pub(super) emitters: Vec<(ObjectId, EmitterActor)>,
     pub(super) sprites: Vec<SpriteActor>,
     pub(super) coronas: Vec<CoronaActor>,
@@ -104,7 +104,7 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
     for object in vm.actors().filter(|&o| !vm.store.is_deleted(o)) {
         let effects = projectors.len() + antiportal_paths.len() + emitters.len() + sprites.len() + coronas.len() + fluids.len();
         projectors.extend(projector_actor(&vm, object));
-        antiportal_paths.extend(antiportal_actor(&vm, object));
+        antiportal_paths.extend(antiportal_actor(&vm, object).map(|(path, placement)| (object, path, placement)));
         emitters.extend(emitter_actor(&vm, object).map(|emitter| (object, emitter)));
         sprites.extend(sprite_actor(&vm, object));
         coronas.extend(corona_actor(&vm, object));

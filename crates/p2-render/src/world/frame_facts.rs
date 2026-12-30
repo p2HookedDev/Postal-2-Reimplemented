@@ -17,6 +17,7 @@ pub struct FrameFacts {
     pub eye_to_view_target: Option<f32>,
     pub cull_distances: FxHashMap<ObjectId, f32>,
     pub cull_version: u32,
+    pub filtered_antiportals: FilteredAntiportals,
     pub person_hits: Vec<PersonHit>,
     pub heads_lost: Vec<HeadLoss>,
     pub fluid_hits: Vec<FluidHit>,
@@ -37,6 +38,12 @@ impl FrameFacts {
     pub(crate) fn capped_step(&self, real: f32, most: f32) -> f32 {
         if self.paused { 0.0 } else { real.min(most) }
     }
+}
+
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct FilteredAntiportals {
+    pub main: Vec<ObjectId>,
+    pub child: Vec<ObjectId>,
 }
 
 #[derive(Resource, Default, Debug, Clone, PartialEq)]

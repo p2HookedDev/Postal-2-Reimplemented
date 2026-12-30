@@ -4294,6 +4294,7 @@ version = "0.7.0"
 dependencies = [
  "p2-assets",
  "p2-collision",
+ "p2-handoff",
  "p2-math",
 ]
 

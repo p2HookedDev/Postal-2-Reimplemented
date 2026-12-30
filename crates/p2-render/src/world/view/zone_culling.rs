@@ -10,6 +10,7 @@ use bevy::light::ClusteredDecal;
 use p2_host::trace_sink::{self, NoteKind};
 
 use crate::world::components::SunCasts;
+use crate::world::frame_facts::FilteredAntiportals;
 use crate::lighting::lamps::sun_caster_reach;
 use crate::world::world_pass::WorldZoneVolumes;
 
@@ -176,11 +177,12 @@ struct WalkKey {
     eye: [f32; 3],
     zone: u8,
     planes: Vec<Plane>,
+    filtered: Vec<ObjectId>,
 }
 
 impl WalkKey {
-    fn matches(&self, portals: &Arc<ZonePortals>, eye: [f32; 3], zone: u8, planes: &[Plane]) -> bool {
-        self.portals.as_ptr() == Arc::as_ptr(portals) && self.eye == eye && self.zone == zone && self.planes == planes
+    fn matches(&self, portals: &Arc<ZonePortals>, eye: [f32; 3], zone: u8, planes: &[Plane], filtered: &[ObjectId]) -> bool {
+        self.portals.as_ptr() == Arc::as_ptr(portals) && self.eye == eye && self.zone == zone && self.planes == planes && self.filtered == filtered
     }
 }
 
@@ -192,12 +194,14 @@ struct PortalWalk {
 
 impl PortalWalk {
     // The weak reference in the key prevents address reuse on travel.
-    fn update(&mut self, portals: &Arc<ZonePortals>, eye: [f32; 3], zone: u8, planes: Vec<Plane>) -> bool {
-        if self.previous.as_ref().is_some_and(|key| key.matches(portals, eye, zone, &planes)) {
+    fn update(&mut self, portals: &Arc<ZonePortals>, eye: [f32; 3], zone: u8, planes: Vec<Plane>, filtered: &[ObjectId]) -> bool {
+        if self.previous.as_ref().is_some_and(|key| key.matches(portals, eye, zone, &planes, filtered)) {
             return false;
         }
-        portals.visible(eye.into(), zone, &planes, &mut self.visible);
-        self.previous = Some(WalkKey { portals: Arc::downgrade(portals), eye, zone, planes });
+        portals.visible(eye.into(), zone, &planes, filtered, &mut self.visible);
+        let mut held = self.previous.take().map_or_else(Vec::new, |key| key.filtered);
+        filtered.clone_into(&mut held);
+        self.previous = Some(WalkKey { portals: Arc::downgrade(portals), eye, zone, planes, filtered: held });
         true
     }
 }
@@ -272,12 +276,13 @@ fn zone_visibility(
         Option<Res<PortalViews>>,
         Option<Res<MainView>>,
     ),
-    (mut child_volumes, mut backdrop_seen, mut backdrops, mut filled, hold): (
+    (mut child_volumes, mut backdrop_seen, mut backdrops, mut filled, hold, facts): (
         Option<ResMut<ChildZoneVolumes>>,
         Option<ResMut<BackdropSeen>>,
         Local<Backdrops>,
         Local<FilledVolumes>,
         Option<Res<crate::gpu::compiling::LoadHold>>,
+        Option<Res<FrameFacts>>,
     ),
 ) {
     shadow_only.0.clear();
@@ -288,12 +293,14 @@ fn zone_visibility(
     let mut eye_seen = None;
     let all = VisibleZones::default();
     let holding = hold.is_some_and(|hold| hold.0);
+    let unfiltered = FilteredAntiportals::default();
+    let filtered = facts.as_deref().map_or(&unfiltered, |facts| &facts.filtered_antiportals);
     let (seen, changed) = match (&shown.portals, cameras.iter().next(), view_zone) {
         (Some(portals), Some((transform, projection)), Some(zone)) if !holding => {
             let eye = to_bevy(transform.translation - shown.origin);
             let view = walk_view(transform, projection, shown.origin);
             eye_seen = Some(eye);
-            let changed = walk.update(portals, eye, zone, view);
+            let changed = walk.update(portals, eye, zone, view, &filtered.main);
             use p2_host::frame_stats::{Stat, add};
             add(if changed { Stat::PortalWalks } else { Stat::PortalWalkHits }, 1);
             (&walk.visible, changed)
@@ -335,7 +342,7 @@ fn zone_visibility(
         if far_walks.len() == far_used {
             far_walks.push(PortalWalk::default());
         }
-        let changed = far_walks[far_used].update(portals, eye, zone, planes);
+        let changed = far_walks[far_used].update(portals, eye, zone, planes, &filtered.child);
         use p2_host::frame_stats::{Stat, add};
         add(if changed { Stat::ChildWalks } else { Stat::ChildWalkHits }, 1);
         far_changed |= changed;

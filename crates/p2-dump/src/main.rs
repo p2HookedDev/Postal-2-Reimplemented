@@ -399,7 +399,7 @@ fn walk_check(pkg: &Package, data: &[u8], loader: &Loader, out: &mut impl Write)
             for forward in headings {
                 let right = forward.cross(level);
                 let sides = view_sides(eye, forward, right, level);
-                portals.visible(eye, zone, &sides, &mut seen);
+                portals.visible(eye, zone, &sides, &[], &mut seen);
                 if kind == 0 {
                     for polygon in &drawn {
                         let node = &model.nodes[polygon.node];

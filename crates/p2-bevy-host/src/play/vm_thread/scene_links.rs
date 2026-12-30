@@ -1,6 +1,7 @@
 use super::*;
+use p2_assets::EDrawType;
 use p2_render::world::scene::{SkyPlace, WarpLink};
-use p2_unreal::classes;
+use p2_unreal::{ViewScene, classes};
 
 impl SceneReads {
     pub(super) fn new(vm: &Vm<Arc<Loader>>) -> Self {
@@ -8,6 +9,7 @@ impl SceneReads {
             zone_fogs_sent: Vec::new(),
             warps: vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::WarpZoneInfo) && !vm.store.is_deleted(actor)).collect(),
             warp_links_sent: Vec::new(),
+            antiportals: vm.actors().filter(|&actor| vm.draw_type_of(actor) == Some(EDrawType::AntiPortal) && !vm.store.is_deleted(actor)).collect(),
             sky_fallback: vm.actors().find(|&actor| vm.store.is_a(actor, Kind::SkyZoneInfo) && !vm.store.is_deleted(actor)),
             sky_sent: None,
             switches: FxHashMap::default(),
@@ -20,6 +22,16 @@ impl SceneReads {
         }
         if let Some(place) = self.sky_place(vm, view).and_then(|place| changed(&mut self.sky_sent, Some(place))).flatten() {
             frame.scene.sky_place = Some(place);
+        }
+        for &actor in &self.antiportals {
+            let gone = vm.store.is_deleted(actor) || vm.draw_type_of(actor) != Some(EDrawType::AntiPortal);
+            let filtered = |scene| gone || vm.filtered_from_view(actor, view.as_ref(), scene, &[]);
+            if filtered(ViewScene::Main) {
+                frame.scene.filtered_antiportals.main.push(actor);
+            }
+            if filtered(ViewScene::Child) {
+                frame.scene.filtered_antiportals.child.push(actor);
+            }
         }
     }
 

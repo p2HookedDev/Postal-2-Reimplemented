@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 p2-assets.workspace = true
 p2-collision.workspace = true
+p2-handoff.workspace = true
 p2-math.workspace = true
 
 [lints]

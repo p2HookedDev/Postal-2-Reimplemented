@@ -36,10 +36,12 @@ fn a_skip_drops_the_scene_sounds_an_untaken_frame_still_holds() {
 
 #[test]
 fn a_newer_frame_keeps_what_each_part_left_untaken_and_its_recycle_clears_it() {
+    use p2_render::world::frame_facts::FilteredAntiportals;
     let id = ObjectId::from_index(1);
     let mut old = VmFrame::default();
     old.kept.travel = Some("Next".into());
     old.scene.material_switches.push(("Older".into(), None));
+    old.scene.filtered_antiportals = FilteredAntiportals { main: vec![id], child: vec![id] };
     old.render.projector_actors = Some(FxHashSet::from_iter([id]));
     old.particles.emitter_changes.push(crate::emitter_changes::EmitterBatch { actor: id, slots: Some(crate::emitter_changes::EmitterSlots::default()), children: vec![] });
     old.lights.corona_shown.push((id, p2_math::Vector::ZERO, [0; 3].into()));
@@ -50,8 +52,10 @@ fn a_newer_frame_keeps_what_each_part_left_untaken_and_its_recycle_clears_it() {
     assert_eq!(new.scene.material_switches.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Older", "Newer"]);
     assert_eq!(new.render.projector_actors, Some(FxHashSet::from_iter([id])));
     assert_eq!(new.particles.emitter_changes.len(), 1);
-    assert!(new.lights.corona_shown.is_empty(), "a tick's own facts do not carry");
+    assert!(new.lights.corona_shown.is_empty() && new.scene.filtered_antiportals == FilteredAntiportals::default(), "a tick's own facts do not carry");
+    new.scene.filtered_antiportals = FilteredAntiportals { main: vec![id], child: vec![id] };
     let new = new.recycle(0.25);
+    assert_eq!(new.scene.filtered_antiportals, FilteredAntiportals::default());
     assert!(new.kept.travel.is_none() && new.scene.material_switches.is_empty() && new.render.projector_actors.is_none() && new.particles.emitter_changes.is_empty());
     assert_eq!(new.step, 0.25);
 }
@@ -649,6 +653,41 @@ fn cull_distances_are_rebuilt_only_for_a_new_world_or_a_changed_actor() {
     let next = world.resource::<FrameFacts>().world_generation;
     assert_ne!(first, next);
     assert_eq!(next, world.resource::<Play>().generation());
+}
+
+#[test]
+fn filtered_antiportals_last_as_long_as_the_scene_they_belong_to() {
+    use p2_render::world::frame_facts::{FilteredAntiportals, FrameFacts};
+    let [first, second] = [1, 2].map(ObjectId::from_index);
+    let playing = |filtered: &FilteredAntiportals| {
+        let mut shown = PlayWorld::with_actors([]);
+        shown.frame.scene.filtered_antiportals = filtered.clone();
+        Some(shown)
+    };
+    let start = FilteredAntiportals { main: vec![first, second], child: vec![second] };
+    let later = FilteredAntiportals { main: vec![first], child: vec![first, second] };
+    let none = FilteredAntiportals::default();
+    let mut world = World::new();
+    world.init_resource::<Play>();
+    world.init_resource::<FrameFacts>();
+    let system = world.register_system(publish_frame_facts);
+    let published = |world: &mut World| {
+        world.run_system(system).unwrap();
+        world.resource::<FrameFacts>().filtered_antiportals.clone()
+    };
+    world.resource_mut::<Play>().set(playing(&start));
+    assert_eq!(published(&mut world), start);
+    assert_eq!(published(&mut world), start, "a frame without a new tick keeps the list");
+    world.resource_mut::<Play>().world_mut().unwrap().frame.scene.filtered_antiportals = later.clone();
+    assert_eq!(published(&mut world), later);
+    world.resource_mut::<Play>().take_vm();
+    assert_eq!(published(&mut world), later, "travel keeps the old scene as it was");
+    world.resource_mut::<Play>().set(playing(&none));
+    assert_eq!(published(&mut world), none);
+    world.resource_mut::<Play>().set(playing(&start));
+    assert_eq!(published(&mut world), start);
+    world.resource_mut::<Play>().set(None);
+    assert_eq!(published(&mut world), none);
 }
 
 #[test]

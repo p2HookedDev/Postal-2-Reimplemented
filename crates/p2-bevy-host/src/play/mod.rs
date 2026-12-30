@@ -781,6 +781,9 @@ fn publish_frame_facts(play: Res<Play>, facts: ResMut<p2_render::world::frame_fa
     facts.cutscene = world.cutscene();
     facts.eye_to_view_target = world.eye_to_view_target();
     update_cull_distances(world, facts, new_world);
+    let filtered = world.filtered_antiportals();
+    facts.filtered_antiportals.main.clone_from(&filtered.main);
+    facts.filtered_antiportals.child.clone_from(&filtered.child);
     facts.person_hits.clear();
     facts.person_hits.extend_from_slice(world.person_hits());
     facts.heads_lost.clear();

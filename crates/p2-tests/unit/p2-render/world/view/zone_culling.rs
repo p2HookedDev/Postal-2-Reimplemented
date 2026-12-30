@@ -5,13 +5,15 @@ fn portal_walk_requires_the_same_map_eye_zone_and_planes() {
     let map = || Arc::new(ZonePortals::new(&two_zone_model(), Vec::new()));
     let portals = map();
     let planes = vec![Plane::from([1.0, 0.0, 0.0, 1.0])];
-    let key = WalkKey { portals: Arc::downgrade(&portals), eye: [0.0; 3], zone: 1, planes: planes.clone() };
-    assert!(key.matches(&portals, [0.0; 3], 1, &planes));
-    assert!(!key.matches(&portals, [1.0; 3], 1, &planes));
-    assert!(!key.matches(&portals, [0.0; 3], 2, &planes));
-    assert!(!key.matches(&portals, [0.0; 3], 1, &[]));
+    let key = WalkKey { portals: Arc::downgrade(&portals), eye: [0.0; 3], zone: 1, planes: planes.clone(), filtered: vec![ObjectId::from_index(1)] };
+    let filtered = [ObjectId::from_index(1)];
+    assert!(key.matches(&portals, [0.0; 3], 1, &planes, &filtered));
+    assert!(!key.matches(&portals, [1.0; 3], 1, &planes, &filtered));
+    assert!(!key.matches(&portals, [0.0; 3], 2, &planes, &filtered));
+    assert!(!key.matches(&portals, [0.0; 3], 1, &[], &filtered));
+    assert!(!key.matches(&portals, [0.0; 3], 1, &planes, &[]));
     drop(portals);
-    assert!(!key.matches(&map(), [0.0; 3], 1, &planes));
+    assert!(!key.matches(&map(), [0.0; 3], 1, &planes, &filtered));
 }
 
 #[test]
@@ -20,12 +22,135 @@ fn child_walk_rejects_a_moved_portal_and_a_replaced_level() {
     let mut walk = PortalWalk::default();
     let portals = map();
     let through = || vec![Plane::from([1.0, 0.0, 0.0, 1.0])];
-    assert!(walk.update(&portals, [0.0; 3], 1, through()));
-    assert!(!walk.update(&portals, [0.0; 3], 1, through()));
-    assert!(walk.update(&portals, [0.0; 3], 1, Vec::new()));
-    assert!(walk.update(&portals, [0.0; 3], 2, Vec::new()));
-    assert!(walk.update(&portals, [1.0; 3], 2, Vec::new()));
-    assert!(walk.update(&map(), [1.0; 3], 2, Vec::new()));
+    assert!(walk.update(&portals, [0.0; 3], 1, through(), &[]));
+    assert!(!walk.update(&portals, [0.0; 3], 1, through(), &[]));
+    assert!(walk.update(&portals, [0.0; 3], 1, Vec::new(), &[]));
+    assert!(walk.update(&portals, [0.0; 3], 2, Vec::new(), &[]));
+    assert!(walk.update(&portals, [1.0; 3], 2, Vec::new(), &[]));
+    assert!(walk.update(&map(), [1.0; 3], 2, Vec::new(), &[]));
+}
+
+#[test]
+fn a_still_eye_walks_again_only_when_the_filtered_antiportals_change() {
+    let portals = Arc::new(ZonePortals::new(&two_zone_model(), Vec::new()));
+    let ids = [1, 2].map(ObjectId::from_index);
+    let mut walk = PortalWalk::default();
+    for (filtered, walks) in [(&ids[..1], true), (&ids[..1], false), (&ids[..], true), (&ids[..], false), (&ids[1..], true), (&ids[..0], true), (&ids[..0], false)] {
+        assert_eq!(walk.update(&portals, [0.0; 3], 1, Vec::new(), filtered), walks, "{filtered:?}");
+    }
+}
+
+fn box_volume() -> p2_assets::ConvexVolume {
+    let face = |axis: usize, side: f32| {
+        let vertices = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[a, b]| {
+            let mut corner = [side; 3];
+            (corner[(axis + 1) % 3], corner[(axis + 2) % 3]) = (a, b);
+            corner
+        });
+        p2_assets::ConvexFace { plane: [0.0; 4], vertices: vertices.to_vec() }
+    };
+    p2_assets::ConvexVolume { faces: (0..3).flat_map(|axis| [face(axis, -1.0), face(axis, 1.0)]).collect(), edges: Vec::new() }
+}
+
+const DOWN: f32 = -std::f32::consts::FRAC_PI_2;
+const UP: f32 = std::f32::consts::FRAC_PI_2;
+
+fn door_level() -> LevelCollision {
+    let mut collision = two_zone_collision();
+    let model = &mut collision.0.as_mut().and_then(Arc::get_mut).unwrap().model;
+    model.zones = vec![p2_assets::Zone { actor: 0, connectivity: [0; 4], last_render_time: 0.0 }; 3];
+    model.points = vec![[-20.0, -20.0, 0.0], [20.0, -20.0, 0.0], [20.0, 20.0, 0.0], [-20.0, 20.0, 0.0]];
+    model.verts = (0..4).map(|point| p2_assets::Vert { point, side: None }).collect();
+    model.nodes[0].num_vertices = 4;
+    model.surfaces = vec![p2_assets::BspSurface {
+        material: 0, poly_flags: p2_assets::poly_flags::PORTAL, base: 0, normal: 0, texture_u: 0, texture_v: 0,
+        brush_poly: None, actor: 0, plane: [0.0, 0.0, 1.0, 0.0], light_map_scale: 1.0,
+    }];
+    collision
+}
+
+fn covered_door(level: &LevelCollision, antiportal: ObjectId) -> Arc<ZonePortals> {
+    let placement = p2_render_cpu::MeshPlacement { location: [0.0, 0.0, 20.0].into(), rotation: [0; 3].into(), scale: [10.0; 3].into(), pre_pivot: [0.0; 3].into() };
+    let actor = p2_render_cpu::AntiportalActor::new(antiportal, &box_volume(), &placement, |_, _| vec![1, 2]).unwrap();
+    Arc::new(ZonePortals::new(level.model().unwrap(), vec![actor]))
+}
+
+fn eye_over_door(antiportal: ObjectId, turn: f32, far: Vec<PortalView>) -> App {
+    bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+    let level = door_level();
+    let mut app = App::new();
+    app.insert_resource(ShownScene { portals: Some(covered_door(&level, antiportal)), ..Default::default() }).insert_resource(level);
+    app.init_resource::<ShadowOnly>().init_resource::<WorldSeenZones>().insert_resource(PortalViews(far));
+    app.insert_resource(MainView { viewport: Some((UVec2::ZERO, UVec2::new(800, 800))), ..Default::default() });
+    app.add_systems(Update, zone_visibility);
+    app.world_mut().spawn((SceneView::default(), Transform::from_xyz(0.0, 50.0, 0.0).with_rotation(Quat::from_rotation_x(turn)), Projection::default()));
+    app
+}
+
+fn far_view_down() -> PortalView {
+    PortalView { rect: [0.0, 0.0, 1.0, 1.0], location: [0.0, 0.0, 50.0].into(), rotation: Rotator { pitch: -16384, yaw: 0, roll: 0 }, fov: 45.0 }
+}
+
+fn filter(app: &mut App, main: &[ObjectId], child: &[ObjectId]) {
+    app.world_mut().resource_mut::<FrameFacts>().filtered_antiportals = FilteredAntiportals { main: main.to_vec(), child: child.to_vec() };
+}
+
+#[test]
+fn main_and_far_views_follow_their_own_filtered_antiportals_from_a_still_eye() {
+    use crate::gpu::compiling::LoadHold;
+    let [antiportal, other] = [1, 2].map(ObjectId::from_index);
+    for (name, turn, far) in [("main view", DOWN, Vec::new()), ("far view", UP, vec![far_view_down()])] {
+        let main_only = far.is_empty();
+        let filter_own = |app: &mut App, own: &[ObjectId], unused: &[ObjectId]| {
+            let (main, child) = if main_only { (own, unused) } else { (unused, own) };
+            filter(app, main, child);
+        };
+        let mut app = eye_over_door(antiportal, turn, far);
+        let room = ZoneCulled { zones: vec![1], min: [-2.0, -2.0, -12.0], max: [2.0, 2.0, -10.0], only_from: None };
+        let root = app.world_mut().spawn((room, Visibility::default())).id();
+        let shown = |app: &mut App| {
+            app.update();
+            *app.world().get::<Visibility>(root).unwrap() == Visibility::Inherited
+        };
+        assert!(!shown(&mut app), "{name}: without a running game every antiportal hides");
+        app.init_resource::<FrameFacts>();
+        for (own, expected) in [(vec![], false), (vec![antiportal], true), (vec![antiportal], true), (vec![other], false), (vec![other, antiportal], true)] {
+            for unused in [&[][..], &[antiportal]] {
+                filter_own(&mut app, &own, unused);
+                assert_eq!(shown(&mut app), expected, "{name}: {own:?}, the other view {unused:?}");
+            }
+        }
+        let next = covered_door(app.world().resource::<LevelCollision>(), antiportal);
+        app.world_mut().resource_mut::<ShownScene>().portals = Some(next);
+        filter_own(&mut app, &[], &[]);
+        assert!(!shown(&mut app), "{name}: the next map starts with its own list");
+        app.insert_resource(LoadHold(true));
+        assert!(shown(&mut app), "{name}: a load hold shows all");
+        filter_own(&mut app, &[antiportal], &[]);
+        app.insert_resource(LoadHold(false));
+        assert!(shown(&mut app), "{name}: the list that changed during the hold applies");
+        filter_own(&mut app, &[], &[]);
+        assert!(!shown(&mut app), "{name}: active again");
+    }
+}
+
+#[test]
+fn an_antiportal_filtered_in_one_view_still_blocks_the_other_in_the_same_frame() {
+    let antiportal = ObjectId::from_index(1);
+    let mut app = eye_over_door(antiportal, DOWN, vec![far_view_down()]);
+    app.init_resource::<FrameFacts>().init_resource::<WorldZoneVolumes>().init_resource::<ChildZoneVolumes>();
+    let ids = [antiportal];
+    let (off, on) = (&ids[..], &ids[..0]);
+    for (main, child) in [(on, on), (off, on), (on, off), (off, off), (off, on), (on, on)] {
+        filter(&mut app, main, child);
+        app.update();
+        let [child_volumes] = app.world().resource::<ChildZoneVolumes>().0.as_slice() else { panic!("one far view") };
+        let opened = [app.world().resource::<WorldZoneVolumes>(), child_volumes].map(|volumes| {
+            let [_, lower_room_volumes, ..] = volumes.sets[1];
+            lower_room_volumes > 0
+        });
+        assert_eq!(opened, [!main.is_empty(), !child.is_empty()], "main {main:?}, child {child:?}");
+    }
 }
 
 #[test]
