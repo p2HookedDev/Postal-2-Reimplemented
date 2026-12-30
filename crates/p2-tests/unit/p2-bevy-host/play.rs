@@ -1,5 +1,5 @@
 use bevy::app::{Last, TaskPoolPlugin};
-use bevy::asset::{AssetApp, AssetEvent, AssetPlugin, RenderAssetUsages};
+use bevy::asset::{AssetApp, AssetEvent, AssetPlugin, Handle, RenderAssetUsages};
 use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::prelude::{MessageReader, World};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
@@ -37,17 +37,43 @@ fn gain_is_full_inside_the_radius_then_inverse() {
 fn a_skip_drops_the_scene_sounds_an_untaken_frame_still_holds() {
     let sound = |in_scene| {
         let played = PlayedSound { actor: None, sound: String::new(), slot: 0, volume: 1.0, radius: 1.0, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: p2_unreal::ESoundOcclusion::Default, flashbang: None, location: None, max_priority: false, in_scene, place: p2_unreal::SoundPlace::FollowsActor };
-        (played, None)
+        AudioCommand::Sound(played, None)
     };
-    let mut old = AudioFrame { sounds: vec![sound(true), sound(false)], ..Default::default() };
-    let mut new = AudioFrame { sounds: vec![sound(true)], sound_stop: Some(p2_unreal::SoundStop::Scene), ..Default::default() };
+    let mut old = AudioFrame { commands: vec![sound(true), sound(false)], ..Default::default() };
+    let mut new = AudioFrame { commands: vec![sound(true)], sound_stop: Some(p2_unreal::SoundStop::Scene), ..Default::default() };
     new.carry_from(&mut old);
-    assert_eq!(new.sounds.iter().map(|(played, _)| played.in_scene).collect::<Vec<_>>(), [false, true]);
+    let in_scene: Vec<_> = new.commands.iter().map(|command| matches!(command, AudioCommand::Sound(played, _) if played.in_scene)).collect();
+    assert_eq!(in_scene, [false, true]);
     assert_eq!(new.sound_stop, Some(p2_unreal::SoundStop::Scene));
     let mut restarted = AudioFrame { sound_stop: Some(p2_unreal::SoundStop::All), ..Default::default() };
     restarted.carry_from(&mut new);
-    assert!(restarted.sounds.is_empty());
+    assert!(restarted.commands.is_empty());
     assert_eq!(restarted.sound_stop, Some(p2_unreal::SoundStop::All));
+}
+
+#[test]
+fn a_stop_drops_the_covered_songs_of_an_untaken_frame_and_keeps_its_music_controls_in_order() {
+    use p2_unreal::SoundStop::{All, Scene};
+    let song = |handle, in_scene| MusicCommand::Play {
+        handle, song: String::new(), actor: None, fade_in: 0.0, volume: 1.0, radius: 0.0, pitch: 1.0, legacy: true, in_scene, allow_pause: true,
+    };
+    let stop_song = || MusicCommand::Stop { handle: 1, fade_out: 0.0 };
+    let set_volume = || MusicCommand::SetVolume { volume: 0.5 };
+    let stop_all = || MusicCommand::StopAll { fade_out: 0.0 };
+    for (stop, kept) in [
+        (Scene, vec![stop_song(), song(2, false), set_volume(), stop_all(), song(4, true)]),
+        (All, vec![stop_song(), set_volume(), stop_all(), song(4, true)]),
+    ] {
+        let frame = |commands: Vec<MusicCommand>| AudioFrame { commands: commands.into_iter().map(|command| AudioCommand::Music(command, None, None)).collect(), ..Default::default() };
+        let mut old = frame(vec![song(1, true), stop_song(), song(2, false), set_volume(), song(3, true), stop_all()]);
+        let mut new = AudioFrame { sound_stop: Some(stop), ..frame(vec![song(4, true)]) };
+        new.carry_from(&mut old);
+        let carried: Vec<_> = new.commands.into_iter().map(|command| match command {
+            AudioCommand::Music(command, ..) => command,
+            AudioCommand::Sound(played, _) => panic!("{played:?}"),
+        }).collect();
+        assert_eq!(carried, kept, "{stop:?}");
+    }
 }
 
 #[test]

@@ -106,11 +106,17 @@ fn heard_sound<L: LoaderRef>(vm: &Vm<L>, native: group::Sound, this: ObjectId, a
 }
 
 fn client_hear_sound<L: LoaderRef>(vm: &mut Vm<L>, this: Option<ObjectId>, args: &[Value]) {
-    let Some(this) = this.filter(|&this| vm.player() == Some(this)) else { return };
+    let Some(receiver) = this else { return };
+    let local = if vm.viewport().is_some() { vm.local_player_controller(receiver) } else { vm.player() == Some(receiver) };
+    if !local {
+        return;
+    }
     let Some(&Value::Object(Some(sound))) = args.get(2) else { return };
     let actor = object_arg(args, 0).filter(|&actor| !vm.store.is_deleted(actor));
-    let viewer = vm.view_target(this);
-    let unpositioned = !bool_arg(args, 5) && actor.is_some_and(|actor| vm.is_owned_by(actor, viewer));
+    let unpositioned = !bool_arg(args, 5) && vm.viewport_actor(vm.player()).is_some_and(|controller| {
+        let viewer = vm.view_target(controller);
+        actor.is_some_and(|actor| vm.is_owned_by(actor, viewer))
+    });
     let parameters = vec3(args.get(4));
     let (slot, no_override) = sound_id_slot(int_arg(args, 1));
     let sound = vm.store.object(sound).path.clone();

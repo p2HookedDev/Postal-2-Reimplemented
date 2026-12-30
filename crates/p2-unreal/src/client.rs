@@ -85,6 +85,10 @@ impl<L: LoaderRef> Vm<L> {
         Ok(self.add_interaction(master, &format!("{package}.{class}"), Some(viewport))?.is_some())
     }
 
+    pub(crate) fn local_player_controller(&self, controller: ObjectId) -> bool {
+        self.store.read_or(controller, classes::PlayerController::Player, None).is_some_and(|player| self.is_viewport(player))
+    }
+
     pub(crate) fn is_viewport(&self, player: ObjectId) -> bool {
         self.viewport() == Some(player) || self.store.is_a(player, crate::Kind::Viewport)
     }

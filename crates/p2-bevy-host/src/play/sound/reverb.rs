@@ -173,6 +173,7 @@ pub(in crate::play) struct ReverbChoice {
 impl ReverbChoice {
     pub(in crate::play) fn choose<L: LoaderRef>(&mut self, vm: &mut Vm<L>, listener: Vector) -> Option<ReverbSetting> {
         if !vm.config_value(p2_unreal::ConfigFile::System, AUDIO_SECTION, USE_EAX).is_some_and(|value| p2_unreal::ini_truthy(value.trim())) {
+            *self = Self::default();
             return None;
         }
         let effect = vm.zone_at(listener).and_then(|zone| vm.store.read_or(zone, classes::ZoneInfo::ZoneEffect, None)).filter(|&effect| !vm.store.is_deleted(effect));
@@ -198,8 +199,23 @@ pub(super) struct ListenerReverb {
 }
 
 impl ListenerReverb {
+    fn update(&mut self, play: &Play, bus: &Bus) {
+        if play.retaining_scene || play.world.as_ref().is_some_and(|world| !world.fresh) {
+            return;
+        }
+        let audio = play.world.as_ref().map(|world| &world.frame.audio);
+        let wanted = audio.and_then(|audio| audio.zone_reverb);
+        let restart = audio.and_then(|audio| audio.sound_stop) == Some(p2_unreal::SoundStop::All);
+        if (restart || wanted.is_none()) && self.heard.take().is_some() {
+            bus.set(ReverbSetting::off(1.0));
+        }
+        if let Some(next) = wanted.and_then(|setting| self.hear(setting)) {
+            bus.set(next);
+        }
+    }
+
     fn hear(&mut self, wanted: ReverbSetting) -> Option<ReverbSetting> {
-        let plain = self.heard.is_none_or(|heard| heard.environment == PLAIN_ENVIRONMENT);
+        let plain = self.heard.is_none_or(|heard| !heard.zoned && heard.environment == PLAIN_ENVIRONMENT);
         let next = if !wanted.zoned && plain { ReverbSetting::PLAIN } else { wanted };
         (self.heard != Some(next)).then(|| {
             self.heard = Some(next);
@@ -215,7 +231,8 @@ impl Plugin for ReverbPlugin {
         app.init_resource::<ListenerReverb>()
             .add_audio_source::<ReverbOutput>()
             .add_systems(Startup, start_reverb)
-            .add_systems(Update, (hear_zone_reverb, send_levels).chain().after(SoundSystems::Mix));
+            .add_systems(Update, hear_zone_reverb.in_set(SoundSystems::Start).after(hand_off).before(start_sounds))
+            .add_systems(Update, send_levels.after(SoundSystems::Mix));
     }
 }
 
@@ -224,21 +241,18 @@ fn start_reverb(mut commands: Commands, mut outputs: ResMut<Assets<ReverbOutput>
 }
 
 fn hear_zone_reverb(play: Res<Play>, mut reverb: ResMut<ListenerReverb>) {
-    let Some(wanted) = play.world.as_ref().and_then(|world| world.frame.audio.zone_reverb) else { return };
-    if let Some(next) = reverb.hear(wanted) {
-        BUS.set(next);
-    }
+    reverb.update(&play, &BUS);
 }
 
 fn send_levels(
     play: Res<Play>,
     reverb: Res<ListenerReverb>,
     sounds: Res<Assets<PannedSound>>,
-    cameras: Query<&Transform, With<SceneView>>,
-    sinks: Query<(&AudioPlayer<PannedSound>, &AudioSink, Option<&HeardSound>)>,
+    cameras: Query<&SceneView>,
+    sinks: Query<(&AudioPlayer<PannedSound>, &AudioSink, Option<&HeardSound>), Without<Background>>,
 ) {
     let Some(setting) = reverb.heard.filter(|setting| !setting.is_off()) else { return };
-    let camera = cameras.iter().next().map(|camera| camera.translation);
+    let camera = cameras.iter().next().map(|camera| camera.position);
     let rolloff = play.world.as_ref().map_or(1.0, |world| world.frame.audio.rolloff);
     for (player, sink, heard) in &sinks {
         let Some(sound) = sounds.get(&player.0) else { continue };
@@ -253,13 +267,18 @@ fn millibels(level: f32) -> f32 {
     10f32.powf(level / 2000.0)
 }
 
+struct RoomChange {
+    setting: ReverbSetting,
+    clear: bool,
+}
+
 pub(super) struct Bus {
     frames: AtomicU64,
     slots: [AtomicU32; SLOTS],
     active: AtomicBool,
     hf_reference: AtomicU32,
     pending: AtomicBool,
-    setting: Mutex<Option<ReverbSetting>>,
+    setting: Mutex<Option<RoomChange>>,
 }
 
 #[derive(Default)]
@@ -291,7 +310,8 @@ impl Bus {
 
     fn set(&self, setting: ReverbSetting) {
         if let Ok(mut next) = self.setting.lock() {
-            *next = Some(setting);
+            let clear = setting.is_off() || next.as_ref().is_some_and(|change| change.clear);
+            *next = Some(RoomChange { setting, clear });
         }
         self.hf_reference.store(setting.hf_reference.to_bits(), Ordering::Relaxed);
         self.active.store(!setting.is_off(), Ordering::Relaxed);
@@ -350,18 +370,30 @@ impl Iterator for ReverbReturn {
         if let Some(right) = self.right.take() {
             return Some(right);
         }
-        let input = self.bus.take();
         if self.bus.pending.swap(false, Ordering::Acquire) {
-            match self.bus.setting.try_lock().ok().and_then(|next| *next) {
-                Some(setting) => {
-                    self.on = !setting.is_off();
-                    if self.on {
-                        self.reverb.get_or_insert_with(|| Box::new(Reverb::new())).set(&setting);
+            let change = match self.bus.setting.try_lock() {
+                Ok(mut next) => next.take(),
+                Err(_) => {
+                    self.bus.pending.store(true, Ordering::Release);
+                    None
+                }
+            };
+            if let Some(RoomChange { setting, clear }) = change {
+                if clear {
+                    if let Some(reverb) = &mut self.reverb {
+                        reverb.silence();
+                    }
+                    for _ in 0..=LEAD {
+                        self.bus.take();
                     }
                 }
-                None => self.bus.pending.store(true, Ordering::Release),
+                self.on = !setting.is_off();
+                if self.on {
+                    self.reverb.get_or_insert_with(|| Box::new(Reverb::new())).set(&setting);
+                }
             }
         }
+        let input = self.bus.take();
         let [left, right] = match (&mut self.reverb, self.on) {
             (Some(reverb), true) => reverb.frame(input),
             _ => [0.0; 2],
@@ -542,6 +574,19 @@ impl Reverb {
             phase: 0.0,
             phase_step: 0.0,
             wobble: 0.0,
+        }
+    }
+
+    fn silence(&mut self) {
+        self.input = Bands::default();
+        self.damping = Default::default();
+        self.phase = 0.0;
+        for line in [&mut self.pre, &mut self.early_diffuser.line, &mut self.echo].into_iter()
+            .chain(self.late_diffusers.iter_mut().map(|diffuser| &mut diffuser.line))
+            .chain(&mut self.lines)
+        {
+            line.samples.fill(0.0);
+            line.at = 0;
         }
     }
 

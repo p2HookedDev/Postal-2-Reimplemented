@@ -6,9 +6,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use bevy::app::{App, AppExit, First, Last, Plugin, PostUpdate, Startup, Update};
-use bevy::asset::{AssetEventSystems, Assets, Handle};
+use bevy::asset::{AssetEventSystems, Assets};
 use bevy::audio::{
-    AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume,
+    AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackSettings, Volume,
 };
 use bevy::camera::Camera;
 use bevy::camera::visibility::{ViewVisibility, Visibility, VisibleEntities};
@@ -529,7 +529,8 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         use p2_render::world::frame_facts::Glow;
         let flashes = world.frame.lights.glows.iter().filter(|glow| matches!(glow.kind, Glow::Flash { .. } | Glow::ShotFlash(_)));
         counter("shot frame flashes", flashes.count() as f64);
-        counter("shot frame sounds", world.frame.audio.sounds.len() as f64);
+        let effects = world.frame.audio.commands.iter().filter(|command| matches!(command, AudioCommand::Sound(..)));
+        counter("shot frame sounds", effects.count() as f64);
         counter("shot frame hits", world.person_hits().len() as f64);
     }
     if world.frame.kept.travel.is_none()

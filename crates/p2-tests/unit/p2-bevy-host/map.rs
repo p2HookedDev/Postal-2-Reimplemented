@@ -38,6 +38,27 @@ fn leaving_a_map_despawns_what_was_made_for_it() {
 }
 
 #[test]
+fn only_ordinary_travel_within_one_game_carries_the_live_music_handles() {
+    use super::{LeftLevel, MusicFrom, Play, PlayWorld, travel_music};
+    use p2_bevy_assets::library::{PARADISE_LOST_FOLDER, SYSTEM_FOLDER};
+
+    let mut play = Play::default();
+    let level = PlayWorld::with_actors([]);
+    let origin = level.origin();
+    play.set(Some(level));
+    let generation = play.generation();
+    let left = LeftLevel::leave(&mut play).expect("the VM leaves its level");
+    let system = std::path::Path::new(SYSTEM_FOLDER);
+    let other = PathBuf::from(PARADISE_LOST_FOLDER).join(SYSTEM_FOLDER);
+    let travel = Some("Town?peer");
+    assert_eq!(travel_music(Some(&left), Some(system), system, travel), MusicFrom::Travel { generation, origin });
+    assert_eq!(travel_music(None, Some(system), system, travel), MusicFrom::Fresh);
+    assert_eq!(travel_music(Some(&left), Some(system), system, None), MusicFrom::Fresh);
+    assert_eq!(travel_music(Some(&left), Some(system), system, Some("Town?LOAD=2")), MusicFrom::Fresh);
+    assert_eq!(travel_music(Some(&left), Some(system), &other, travel), MusicFrom::Fresh);
+}
+
+#[test]
 fn a_level_handed_back_after_a_failed_travel_still_watches_its_actors() {
     use super::{FxHashSet, LeftLevel, LoadError, Loader, ObjectId, Play, PlayWorld, SceneTargets, Session, Vec3, Vm, particles};
     use bevy::ecs::prelude::Res;
@@ -75,11 +96,13 @@ fn a_level_handed_back_after_a_failed_travel_still_watches_its_actors() {
 
     world
         .run_system_once(|session: Res<Session>, mut t: SceneTargets| {
+            let generation = t.play.generation();
             let left = LeftLevel::leave(&mut t.play).unwrap();
             assert!(t.play.world().is_none());
             let source = std::io::ErrorKind::PermissionDenied.into();
             let error = LoadError::Resolve(p2_package::ResolveError::Io { path: "Broken.utx".into(), source });
             session.take_back(Box::new(left), &error, &mut t);
+            assert_eq!(t.play.world().unwrap().music_from, super::MusicFrom::Returned { generation });
         })
         .unwrap();
     assert_eq!(world.resource::<super::Particles>().actors.len(), 1);

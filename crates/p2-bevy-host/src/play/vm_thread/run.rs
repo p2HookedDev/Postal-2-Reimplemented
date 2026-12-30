@@ -180,18 +180,17 @@ impl Simulation {
             match command {
                 HostCommand::Sound(played) => {
                     let position = played.location.or_else(|| played.actor.map(|actor| self.vm.store.location(actor)));
-                    frame.audio.sounds.push((played, position));
+                    frame.audio.commands.push(AudioCommand::Sound(played, position));
                 }
                 HostCommand::Music(command) => {
                     let (actor, song) = match &command {
                         MusicCommand::Play { actor, song, .. } => (*actor, self.vm.open_song(song)),
                         _ => (None, None),
                     };
-                    frame.music.commands.push((command, actor.map(|actor| self.vm.store.location(actor)), song));
+                    frame.audio.commands.push(AudioCommand::Music(command, actor.map(|actor| self.vm.store.location(actor)), song));
                 }
                 HostCommand::StopSounds(stop) => {
-                    frame.audio.sounds.retain(|(played, _)| !stop.stops(played.in_scene));
-                    frame.music.commands.retain(|(command, ..)| !matches!(command, MusicCommand::Play { in_scene, .. } if stop.stops(*in_scene)));
+                    frame.audio.commands.retain(|command| !command.stopped_by(stop));
                     frame.audio.sound_stop = frame.audio.sound_stop.max(Some(stop));
                 }
                 _ => {}

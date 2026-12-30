@@ -11,14 +11,14 @@ impl PlayWorld {
 }
 
 /// `None` when Bevy cannot decode the file: `AudioSource::decoder` unwraps, so such a sound would panic when played.
-pub(in crate::play) fn loaded_sound(path: &str, sound: p2_assets::Sound, sources: &mut Assets<AudioSource>) -> Option<LoadedSound> {
+pub(in crate::play) fn loaded_sound(path: &str, sound: p2_assets::Sound) -> Option<LoadedSound> {
     let (duration, looping) = (sound.duration().unwrap_or(0.0), sound.loops());
     let bytes: Arc<[u8]> = pcm_format_trimmed(sound.data).into();
     let Some(channels) = channel_count(&bytes) else {
         bevy::log::warn!("sound {path}: {} file the audio decoder cannot open; not played", sound.file_type);
         return None;
     };
-    Some(LoadedSound { source: sources.add(AudioSource { bytes: Arc::clone(&bytes) }), bytes, channels, duration, looping })
+    Some(LoadedSound { bytes, channels, duration, looping })
 }
 
 /// The decoder opens a PCM `fmt ` chunk only at 16, 18 or 40 bytes; retail also plays longer ones, whose extra
@@ -69,7 +69,6 @@ fn decodable(data: &[u8]) -> bool {
 
 #[derive(Clone)]
 pub(in crate::play) struct LoadedSound {
-    pub(in crate::play) source: Handle<AudioSource>,
     pub(in crate::play) bytes: Arc<[u8]>,
     pub(in crate::play) channels: rodio::ChannelCount,
     pub(in crate::play) duration: f32,

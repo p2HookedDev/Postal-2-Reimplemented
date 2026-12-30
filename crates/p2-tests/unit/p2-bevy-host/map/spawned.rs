@@ -433,6 +433,7 @@ fn travel_retires_pending_sections_before_reusing_an_actor_and_mesh_key() {
         assert!(spawned.building());
         world.resource_mut::<Session>().pending = Some(PendingLoad {
             package: map_package(path),
+            music_from: Default::default(),
             progress: Arc::default(),
             task: std::thread::spawn(|| Err(LoadFailed { error: LoadError::Panicked { package: PANEL.into() }, left: None })),
         });

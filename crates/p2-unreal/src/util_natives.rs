@@ -414,7 +414,7 @@ impl<L: LoaderRef> Vm<L> {
                 return Ok(None);
             }
             group::Util::ResetKeyboard => {
-                if this.and_then(|this| self.store.read_or(this, classes::PlayerController::Player, None)).is_some_and(|player| self.is_viewport(player)) {
+                if this.is_some_and(|controller| self.local_player_controller(controller)) {
                     self.reset_key_bindings()?;
                 }
                 return Ok(None);
@@ -631,9 +631,7 @@ impl<L: LoaderRef> Vm<L> {
         use std::ops::Bound::{Excluded, Unbounded};
         let mut start = Unbounded;
         while let Some(controller) = self.store.actor_ids.range((start, Unbounded)).copied().find(|&actor| {
-            self.store.is_a(actor, crate::Kind::PlayerController)
-                && self.store.read_or(actor, classes::PlayerController::Player, None)
-                    .is_some_and(|player| self.is_viewport(player))
+            self.store.is_a(actor, crate::Kind::PlayerController) && self.local_player_controller(actor)
         }) {
             start = Excluded(controller);
             self.event(controller, crate::states::Event::CallSubtitle, args.clone())?;

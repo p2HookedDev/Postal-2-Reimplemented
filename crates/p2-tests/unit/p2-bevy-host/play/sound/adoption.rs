@@ -24,11 +24,11 @@ impl MusicStage {
             legacy: true, in_scene: false, allow_pause: true,
         };
         let song = self.song.clone();
-        self.played().frame.music.commands.push((play, actor.map(|_| SINGER_AT.into()), Some(song)));
+        self.played().frame.audio.commands.push(AudioCommand::Music(play, actor.map(|_| SINGER_AT.into()), Some(song)));
     }
 
     fn cue_stop(&mut self, stop: MusicCommand) {
-        self.played().frame.music.commands.push((stop, None, None));
+        self.played().frame.audio.commands.push(AudioCommand::Music(stop, None, None));
     }
 
     fn voices_after_start(&mut self) -> Vec<Entity> {
@@ -169,7 +169,7 @@ fn a_scene_stop_ends_a_shared_song_only_if_the_scene_started_it() {
         let mut stage = MusicStage::with_vm_answer(None);
         stage.look_from_distance(400.0);
         stage.cue_script_song(Some(singer()));
-        let Some((MusicCommand::Play { in_scene, .. }, ..)) = stage.played().frame.music.commands.last_mut() else { panic!("the song is cued") };
+        let Some(AudioCommand::Music(MusicCommand::Play { in_scene, .. }, ..)) = stage.played().frame.audio.commands.last_mut() else { panic!("the song is cued") };
         *in_scene = of_the_scene;
         let song = only(&stage.voices_after_start());
         assert_eq!(stage.voices_in_zone(Some(zone_song(STREET, PART_OF_IT, ENTRY_VOLUME))), [song]);

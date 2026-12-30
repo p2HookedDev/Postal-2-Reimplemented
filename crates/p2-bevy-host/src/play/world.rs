@@ -77,11 +77,21 @@ impl ActorSnapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum MusicFrom {
+    #[default]
+    Fresh,
+    Returned { generation: u64 },
+    Travel { generation: u64, origin: Vec3 },
+}
+
 pub struct PlayWorld {
+    pub(crate) music_from: MusicFrom,
     pub(super) sim: Slot,
     pub(super) worker: Option<Worker>,
     pub(super) loader: Arc<Loader>,
     pub(super) frame: VmFrame,
+    pub(super) listener_velocity: Vector,
     pub(super) ready: Option<VmFrame>,
     pub(super) presented: bool,
     pub(super) reveal: Option<RevealHold>,
@@ -152,10 +162,12 @@ impl PlayWorld {
     ) -> Self {
         let audio = AudioFrame { sound_volume: vm.audio().sound_volume, scene_running: vm.running_scene().is_some(), ..Default::default() };
         Self {
+            music_from: MusicFrom::Fresh,
             sim: Slot::Here(Box::new(Simulation::new(vm, player))),
             worker: None,
             loader,
             frame: VmFrame { audio, ..Default::default() },
+            listener_velocity: Vector::default(),
             ready: None,
             presented: false,
             reveal: None,
@@ -231,6 +243,11 @@ impl PlayWorld {
     pub(super) fn present(&mut self, gore: u8) -> bool {
         self.changed.clear();
         let Some(mut frame) = self.ready.take() else { return false };
+        // Use the time covered by the new view before hand_off changes the presentation step.
+        self.listener_velocity = match (self.frame.view, frame.view) {
+            (Some(old), Some(new)) if frame.step > 0.0 => (new.location - old.location) / frame.step.clamp(0.0001, 1.0),
+            _ => Vector::default(),
+        };
         self.shown.tick(&self.frame, &frame, &self.actors, &mut self.changed);
         let mut old = std::mem::take(&mut self.frame);
         frame.carry_from(&mut old);
@@ -345,10 +362,6 @@ impl PlayWorld {
 
     pub fn view_location(&self) -> Option<Vector> {
         self.frame.view.as_ref().map(|view| view.location)
-    }
-
-    pub fn view_target_velocity(&self) -> Vector {
-        self.frame.view.as_ref().and_then(|view| view.actor).map_or(Vector::default(), |actor| self.natives.read(actor, classes::Actor::Velocity))
     }
 
     pub fn view_target_location(&self) -> Option<Vector> {

@@ -595,6 +595,13 @@ fn a_particle_reset_sends_its_enabled_collision_clips_without_a_watched_edit() {
 }
 
 #[test]
+fn the_first_empty_zone_list_releases_any_music_from_the_previous_level() {
+    let mut rooms = Rooms::new("zone-empty");
+    assert!(rooms.read(OPEN_LANE, &[]).zone_sounds.is_some_and(|entries| entries.is_empty()));
+    assert!(rooms.read(OPEN_LANE, &[]).zone_sounds.is_none());
+}
+
+#[test]
 fn an_actor_song_gets_one_live_wall_check_before_its_first_mix() {
     let mut rooms = Rooms::new("song-occlusion");
     let [source, missing] = rooms.ambients(WALLED_LANE, [RAW_REACH + 20.0, RAW_REACH + 40.0]);
@@ -605,7 +612,7 @@ fn an_actor_song_gets_one_live_wall_check_before_its_first_mix() {
             handle, song: String::new(), actor: Some(actor), fade_in: 0.0, volume: 1.0, radius: ONE_PORTAL_REACH, pitch: 1.0,
             legacy: true, in_scene: false, allow_pause: true,
         };
-        frame.music.commands.push((play, Some(rooms.sim.vm.store.location(actor)), data));
+        frame.audio.commands.push(AudioCommand::Music(play, Some(rooms.sim.vm.store.location(actor)), data));
     }
     let photo = photo::PhotoMode::read(&mut rooms.sim.vm);
     rooms.sim.read_after_hud(&mut frame, &[], &[], photo);
@@ -716,6 +723,7 @@ fn a_volume_song_needs_the_view_target_inside_not_the_camera() {
     rooms.set_song(volume, HYMN);
     assert_eq!([OPEN_LANE, outside].map(|point| rooms.sim.vm.encompasses(volume, point)), [true, false]);
     rooms.stand(rooms.pawn, outside);
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(Vec::new()));
     assert_eq!(rooms.changed_songs(OPEN_LANE), None);
     rooms.stand(rooms.pawn, OPEN_LANE);
     assert_eq!(rooms.changed_songs(outside), only(HYMN));
@@ -787,9 +795,43 @@ fn a_song_opened_by_the_native_is_the_one_the_tick_and_the_zone_send() {
     let mut play = PlayWorld::with_actors([]);
     play.sim = Slot::Here(Box::new(rooms.sim));
     let frame = tick(&mut play);
-    let [(MusicCommand::Play { handle: started, .. }, None, Some(sent))] = frame.music.commands.as_slice() else { panic!("{} music commands", frame.music.commands.len()) };
+    let [AudioCommand::Music(MusicCommand::Play { handle: started, .. }, None, Some(sent))] = frame.audio.commands.as_slice() else { panic!("{} audio commands", frame.audio.commands.len()) };
     assert_eq!((*started, sent.channels.get()), (handle, 1));
     let Some([zone]) = frame.audio.zone_sounds.as_deref() else { panic!("one zone song is heard") };
     let heard = zone.song.as_ref().expect("the zone song is opened");
     assert!([sent, heard].iter().all(|song| Arc::ptr_eq(&song.bytes, &opened.bytes)));
+}
+
+#[test]
+fn a_tick_sends_music_and_effects_in_script_order_and_a_restart_drops_only_earlier_plays() {
+    let mut rooms = Rooms::new("audio-order");
+    rooms.listen(OPEN_LANE);
+    let (vm, hum, pawn) = (&mut rooms.sim.vm, rooms.hum, rooms.pawn);
+    vm.options.songs = Some(Box::new(|_, _| Some(silent_song())));
+    let play_song = |vm: &mut Vm<Arc<Loader>>| {
+        let answer = vm.call_native("PlayMusic", None, &mut [Value::Str("Town".into()), Value::Float(0.0), Value::Float(0.5)]).unwrap();
+        let Some(Value::Int(handle)) = answer else { panic!("{answer:?}") };
+        handle
+    };
+    let play_effect = |vm: &mut Vm<Arc<Loader>>| vm.call_native("PlayFlashbangSound", Some(pawn), &mut [Value::Object(Some(hum)), Value::Float(1.0)]).unwrap();
+    let dropped = play_song(vm);
+    play_effect(vm);
+    vm.call_native("StopMusic", None, &mut [Value::Int(dropped), Value::Float(0.0)]).unwrap();
+    vm.call_native("ConsoleCommand", None, &mut [Value::Str("SOUND_REBOOT".into())]).unwrap();
+    let before = play_song(vm);
+    play_effect(vm);
+    let after = play_song(vm);
+
+    let mut play = PlayWorld::with_actors([]);
+    play.sim = Slot::Here(Box::new(rooms.sim));
+    let audio = tick(&mut play).audio;
+    assert_eq!(audio.sound_stop, Some(p2_unreal::SoundStop::All));
+    let [
+        AudioCommand::Music(MusicCommand::Stop { handle: stopped, .. }, ..),
+        AudioCommand::Music(MusicCommand::Play { handle: first, .. }, ..),
+        AudioCommand::Sound(effect, _),
+        AudioCommand::Music(MusicCommand::Play { handle: last, .. }, ..),
+    ] = audio.commands.as_slice() else { panic!("{} audio commands in another order", audio.commands.len()) };
+    assert_eq!([*stopped, *first, *last], [dropped, before, after]);
+    assert!(effect.flashbang.is_some());
 }

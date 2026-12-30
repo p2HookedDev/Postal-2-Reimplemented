@@ -257,7 +257,7 @@ pub(super) struct AudioReads {
     trace_actors: Vec<ObjectId>,
     before_mix: Vec<ObjectId>,
     volumes: Vec<ObjectId>,
-    zone_keys: Vec<((ObjectId, usize), ZoneSoundName, u32)>,
+    zone_keys: Option<Vec<((ObjectId, usize), ZoneSoundName, u32)>>,
     reverb_choice: sound::ReverbChoice,
     ambient_paths: FxHashMap<ObjectId, Arc<str>>,
     sound_paths: FxHashSet<String>,

@@ -18,7 +18,6 @@ pub struct VmFrame {
     pub(in crate::play) ragdolls: FxHashMap<ObjectId, Vec<p2_assets::pose::Frame>>,
     pub(in crate::play) kept: Kept,
     pub(in crate::play) audio: AudioFrame,
-    pub(in crate::play) music: MusicFrame,
     pub(in crate::play) lights: LightFrame,
     pub(in crate::play) hud: HudFrame,
     pub(in crate::play) scene: SceneFrame,
@@ -52,13 +51,22 @@ pub(in crate::play) struct AudioFrame {
     pub(in crate::play) rolloff: f32,
     pub(in crate::play) muffling: Vec<(ObjectId, Option<f32>)>,
     pub(in crate::play) zone_multipliers: Vec<f32>,
-    pub(in crate::play) sounds: Vec<(PlayedSound, Option<Vector>)>,
+    pub(in crate::play) commands: Vec<AudioCommand>,
     pub(in crate::play) sound_stop: Option<p2_unreal::SoundStop>,
 }
 
-#[derive(Default)]
-pub(in crate::play) struct MusicFrame {
-    pub(in crate::play) commands: Vec<(MusicCommand, Option<Vector>, Option<p2_unreal::SongData>)>,
+pub(in crate::play) enum AudioCommand {
+    Sound(PlayedSound, Option<Vector>),
+    Music(MusicCommand, Option<Vector>, Option<p2_unreal::SongData>),
+}
+
+impl AudioCommand {
+    pub(super) fn stopped_by(&self, stop: p2_unreal::SoundStop) -> bool {
+        match self {
+            Self::Sound(PlayedSound { in_scene, .. }, _) | Self::Music(MusicCommand::Play { in_scene, .. }, ..) => stop.stops(*in_scene),
+            Self::Music(..) => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -148,7 +156,6 @@ impl VmFrame {
         self.ragdolls.clear();
         self.kept.recycle();
         self.audio.recycle();
-        self.music.recycle();
         self.lights.recycle();
         self.hud.recycle();
         self.scene.recycle();
@@ -187,29 +194,24 @@ impl Kept {
 
 impl AudioFrame {
     fn recycle(&mut self) {
-        let Self { target_location, sound_files, ambients, zone_sounds, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling, zone_multipliers, sounds, sound_stop } = self;
+        let Self { target_location, sound_files, ambients, zone_sounds, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling, zone_multipliers, commands, sound_stop } = self;
         sound_files.clear();
         ambients.clear();
         muffling.clear();
         zone_multipliers.clear();
-        sounds.clear();
+        commands.clear();
         (*target_location, *zone_sounds, *sound_stop) = (None, None, None);
     }
 
     pub(in crate::play) fn carry_from(&mut self, old: &mut Self) {
-        let Self { target_location: _, sound_files: _, ambients: _, zone_sounds: _, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling: _, zone_multipliers: _, sounds, sound_stop } = old;
+        let Self { target_location: _, sound_files, ambients: _, zone_sounds, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling: _, zone_multipliers: _, commands, sound_stop } = old;
         if let Some(stop) = self.sound_stop {
-            sounds.retain(|(played, _)| !stop.stops(played.in_scene));
+            commands.retain(|command| !command.stopped_by(stop));
         }
-        self.sounds.splice(0..0, sounds.drain(..));
+        self.commands.splice(0..0, commands.drain(..));
+        self.sound_files.splice(0..0, sound_files.drain(..));
+        self.zone_sounds = self.zone_sounds.take().or_else(|| zone_sounds.take());
         self.sound_stop = self.sound_stop.max(*sound_stop);
-    }
-}
-
-impl MusicFrame {
-    fn recycle(&mut self) {
-        let Self { commands } = self;
-        commands.clear();
     }
 }
 

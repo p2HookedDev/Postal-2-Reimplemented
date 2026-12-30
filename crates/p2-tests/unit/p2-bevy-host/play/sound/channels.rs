@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "travel.rs"]
+mod travel;
+
 const FIRST_SONG: f32 = 0.75;
 const SECOND_SONG: f32 = 1.0;
 const ZONE_LOOP: f32 = 1.25;
@@ -21,12 +24,12 @@ impl MusicStage {
             handle, song: String::new(), actor, fade_in: 0.0, volume: SONG_VOLUME, radius: SONG_RADIUS, pitch, legacy: true, in_scene: false, allow_pause: true,
         };
         let song = self.song.clone();
-        self.played().frame.music.commands.push((command, actor.map(|_| SINGER_AT.into()), Some(song)));
+        self.played().frame.audio.commands.push(AudioCommand::Music(command, actor.map(|_| SINGER_AT.into()), Some(song)));
     }
 
     fn cue_effect(&mut self, effect: PlayedSound) {
         let at = effect.location;
-        self.played().frame.audio.sounds.push((PlayedSound { pitch: EFFECT, ..effect }, at));
+        self.played().frame.audio.commands.push(AudioCommand::Sound(PlayedSound { pitch: EFFECT, ..effect }, at));
     }
 
     fn with_flashbang(clips_overridden: f32, sound: PlayedSound) -> (Self, f32) {
@@ -40,7 +43,7 @@ impl MusicStage {
         let clip = self.world.resource::<SoundBook>().sound(HIT).expect("the clip is loaded").duration;
         assert!(clip > 0.0);
         let flashbang = PlayedSound { flashbang: Some(clip * clips_overridden), slot: 0, attenuate: false, location: None, pitch: FLASHBANG, ..sound };
-        self.played().frame.audio.sounds.push((flashbang, None));
+        self.played().frame.audio.commands.push(AudioCommand::Sound(flashbang, None));
         clip
     }
 
@@ -103,7 +106,7 @@ fn a_max_priority_effect_can_evict_a_song_and_its_old_handle_stops_safely() {
             assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG]);
             stage.cue_effect(PlayedSound { max_priority: true, ..singer_effect() });
             assert_eq!(stage.pitches_after_a_frame(), [EFFECT], "the song of {actor:?} loses its voice");
-            stage.played().frame.music.commands.push((stop, None, None));
+            stage.played().frame.audio.commands.push(AudioCommand::Music(stop, None, None));
             assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
         }
     }
@@ -140,7 +143,7 @@ fn replacing_a_song_with_zero_fade_frees_its_channel_before_the_next_start() {
             }
         }
         if new_handle != SONG_HANDLE {
-            stage.played().frame.music.commands.push((MusicCommand::Stop { handle: SONG_HANDLE, fade_out: 0.0 }, None, None));
+            stage.played().frame.audio.commands.push(AudioCommand::Music(MusicCommand::Stop { handle: SONG_HANDLE, fade_out: 0.0 }, None, None));
         }
         stage.cue_song(new_handle, None, SECOND_SONG);
         let pitches = stage.pitches_after_a_frame();
@@ -149,7 +152,7 @@ fn replacing_a_song_with_zero_fade_frees_its_channel_before_the_next_start() {
 }
 
 #[test]
-fn travel_stops_every_loop_and_lets_a_short_effect_finish() {
+fn a_new_game_clears_the_previous_games_loops_and_short_effects() {
     let mut stage = MusicStage::with_voice_limit(8);
     stage.cue_song(SONG_HANDLE, Some(singer()), FIRST_SONG);
     stage.cue_song(OTHER_HANDLE, None, SECOND_SONG);
@@ -158,9 +161,9 @@ fn travel_stops_every_loop_and_lets_a_short_effect_finish() {
     let ambient = stage.hear_ambient(1.0);
     assert_eq!(stage.world.query::<&Channel>().iter(&stage.world).count(), 5);
     stage.world.resource_mut::<Play>().generation += 1;
-    stage.world.run_system_once(stop_old_loops).expect("travel drops the old loops");
+    stage.world.run_system_once(change_level).expect("the level change system runs");
     assert!(stage.world.get_entity(ambient).is_err());
-    assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+    assert!(stage.pitches_after_a_frame().is_empty());
 }
 
 #[test]
@@ -277,6 +280,50 @@ fn zone_loop_names() -> [ZoneSoundName; 2] {
 }
 
 #[test]
+fn a_flashbang_rejects_only_the_songs_requested_after_it_in_the_same_tick() {
+    for actor in [None, Some(singer())] {
+        let mut stage = MusicStage::with_voice_limit(8);
+        stage.cue_song(SONG_HANDLE, actor, FIRST_SONG);
+        let clip = stage.cue_flashbang(0.25, singer_effect());
+        stage.cue_song(OTHER_HANDLE, actor, SECOND_SONG);
+        assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, FLASHBANG]);
+        assert!(!stage.world.resource::<SoundBook>().songs.contains_key(&OTHER_HANDLE));
+        stage.let_pass(clip * 0.5);
+        assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, FLASHBANG]);
+    }
+}
+
+#[test]
+fn an_unmixed_frame_keeps_music_controls_and_the_latest_zone_list() {
+    let mut stage = MusicStage::with_voice_limit(8);
+    stage.cue_song(SONG_HANDLE, None, FIRST_SONG);
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG]);
+    stage.played().frame.audio.commands.push(AudioCommand::Music(MusicCommand::Stop { handle: SONG_HANDLE, fade_out: 0.0 }, None, None));
+    stage.cue_zone_loop(&ZoneSoundName::Sound(ObjectId::from_index(3)), 1.0);
+    let mut old = std::mem::take(&mut stage.played().frame);
+    stage.cue_song(OTHER_HANDLE, None, SECOND_SONG);
+    stage.played().frame.carry_from(&mut old);
+    assert_eq!(stage.pitches_after_a_frame(), [SECOND_SONG, ZONE_LOOP]);
+    assert!(old.audio.zone_sounds.is_none());
+    stage.cue_zone_loop(&ZoneSoundName::Song("other".to_owned()), 1.0);
+    let mut old = std::mem::take(&mut stage.played().frame);
+    stage.leave_zones();
+    stage.played().frame.carry_from(&mut old);
+    assert_eq!(stage.pitches_after_a_frame(), [SECOND_SONG]);
+}
+
+#[test]
+fn the_first_unmixed_copy_of_a_clip_is_still_available_to_the_next_frame() {
+    let mut stage = MusicStage::with_vm_answer(None);
+    stage.played().frame.audio.sound_files.push(hit_file(SILENT_WAV.to_vec()));
+    let mut old = std::mem::take(&mut stage.played().frame);
+    stage.cue_effect(singer_effect());
+    stage.played().frame.carry_from(&mut old);
+    assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+    assert!(old.audio.sound_files.is_empty());
+}
+
+#[test]
 fn a_song_asked_for_during_a_flashbang_override_never_starts() {
     for actor in [None, Some(singer())] {
         let (mut stage, clip) = MusicStage::with_flashbang(0.25, singer_effect());
@@ -300,10 +347,10 @@ fn a_song_from_before_a_flashbang_keeps_playing_and_obeys_the_script_during_the_
         assert_eq!(stage.channel_volume(song), SONG_VOLUME);
         stage.cue_flashbang(4.0, singer_effect());
         assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, FLASHBANG], "the song of {actor:?} outlives the start");
-        stage.played().frame.music.commands.push((MusicCommand::SetVolume { volume: LOWERED }, None, None));
+        stage.played().frame.audio.commands.push(AudioCommand::Music(MusicCommand::SetVolume { volume: LOWERED }, None, None));
         assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, FLASHBANG], "the song of {actor:?} is turned down");
         assert_eq!(stage.channel_volume(song), LOWERED);
-        stage.played().frame.music.commands.push((MusicCommand::Stop { handle: SONG_HANDLE, fade_out: 0.0 }, None, None));
+        stage.played().frame.audio.commands.push(AudioCommand::Music(MusicCommand::Stop { handle: SONG_HANDLE, fade_out: 0.0 }, None, None));
         assert_eq!(stage.pitches_after_a_frame(), [FLASHBANG], "the song of {actor:?} is stopped");
     }
 }

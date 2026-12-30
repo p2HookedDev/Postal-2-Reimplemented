@@ -12,7 +12,7 @@ fn script_song(handle: i32, actor: Option<ObjectId>, volume: f32, fade_in: f32) 
 
 impl MusicStage {
     fn pass_frame(&mut self, command: Option<MusicCommand>, seconds: f32) {
-        self.played().frame.music.commands.extend(command.map(|command| (command, None, None)));
+        self.played().frame.audio.commands.extend(command.map(|command| AudioCommand::Music(command, None, None)));
         self.world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(seconds));
         self.world.run_system_once(start_sounds).expect("the sound system runs");
         self.world.run_system_once(heard_volume).expect("the mix system runs");
@@ -66,10 +66,10 @@ fn a_song_without_a_sink_yet_opens_at_the_new_setting_unless_it_fades_in() {
 fn a_setting_reaches_only_the_songs_asked_for_before_it_in_the_frame() {
     let mut stage = MusicStage::with_vm_answer(None);
     let song = || Some(silent_song());
-    stage.played().frame.music.commands.extend([
-        (script_song(SONG_HANDLE, None, SONG_VOLUME, 0.0), None, song()),
-        (MusicCommand::SetVolume { volume: SETTING }, None, None),
-        (script_song(OTHER_HANDLE, None, SONG_VOLUME, 0.0), None, song()),
+    stage.played().frame.audio.commands.extend([
+        AudioCommand::Music(script_song(SONG_HANDLE, None, SONG_VOLUME, 0.0), None, song()),
+        AudioCommand::Music(MusicCommand::SetVolume { volume: SETTING }, None, None),
+        AudioCommand::Music(script_song(OTHER_HANDLE, None, SONG_VOLUME, 0.0), None, song()),
     ]);
     stage.pass_frame(None, 0.0);
     let started = [SONG_HANDLE, OTHER_HANDLE].map(|handle| stage.started_volume(stage.world.resource::<SoundBook>().songs[&handle].entity));

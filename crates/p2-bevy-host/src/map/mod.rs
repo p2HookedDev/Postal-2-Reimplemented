@@ -39,7 +39,7 @@ use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, CanvasDrawn,
 use p2_render::world::scene::{MovingModel, Scene, SectionView, Sky, LayeredByZone, ZoneCulled};
 use p2_render::world::level::{ActorTexture, MaterialSwitches, PendingAssets, ProjectorImage, SceneAssets, SectionChunks, MaterialCache, SkinMaterial, VertexModel, projector_image, sections_of_static_mesh, skeletal_sections, vertex_model};
 use p2_host::frame_times::FrameTimes;
-use crate::play::{Play, PlayWorld};
+use crate::play::{MusicFrom, Play, PlayWorld};
 use p2_render::world::level_collision::LevelCollision;
 use p2_render::hud::canvas::CanvasStores;
 
@@ -378,6 +378,7 @@ const VM_ACTORS_READ: f32 = 0.08;
 
 struct PendingLoad {
     package: String,
+    music_from: MusicFrom,
     progress: Arc<LoadProgress>,
     task: std::thread::JoinHandle<Result<scene::PreparedScene, LoadFailed>>,
 }
@@ -388,6 +389,7 @@ struct LoadFailed {
 }
 
 struct LeftLevel {
+    generation: u64,
     vm: Vm<Arc<Loader>>,
     loader: Arc<Loader>,
     origin: Vec3,
@@ -398,7 +400,16 @@ impl LeftLevel {
     fn leave(play: &mut Play) -> Option<Self> {
         let world = play.world()?;
         let (loader, origin, watched) = (Arc::clone(world.loader()), world.origin(), world.watched().collect());
-        Some(Self { vm: play.take_vm()?, loader, origin, watched })
+        Some(Self { generation: play.generation(), vm: play.take_vm()?, loader, origin, watched })
+    }
+}
+
+fn travel_music(left: Option<&LeftLevel>, shown: Option<&Path>, system: &Path, url: Option<&str>) -> MusicFrom {
+    match (left, url) {
+        (Some(left), Some(url)) if shown == Some(system) && crate::saves::load_slot(url).is_none() => {
+            MusicFrom::Travel { generation: left.generation, origin: left.origin }
+        }
+        _ => MusicFrom::Fresh,
     }
 }
 
@@ -695,6 +706,7 @@ impl Session {
             }
         }
         let left = url.as_ref().and_then(|_| LeftLevel::leave(&mut t.play));
+        let music_from = travel_music(left.as_ref(), self.map_system.as_deref(), &system, url.as_deref());
         let played = left.as_ref().map(|left| Loader::clone(left.vm.loader()));
         let configs = configs(&system);
         let progress = Arc::new(LoadProgress::default());
@@ -709,7 +721,7 @@ impl Session {
             bevy::log::info!("load: VM started in {} ms", started.elapsed().as_millis());
             Ok(prepare(vm, &thread_progress)?)
         });
-        self.pending = Some(PendingLoad { package: package.to_owned(), progress, task });
+        self.pending = Some(PendingLoad { package: package.to_owned(), music_from, progress, task });
         Ok(())
     }
 
@@ -725,7 +737,7 @@ impl Session {
         if !self.pending.as_ref()?.task.is_finished() {
             return None;
         }
-        let PendingLoad { package, task, .. } = self.pending.take()?;
+        let PendingLoad { package, task, music_from, .. } = self.pending.take()?;
         let prepared = match task.join() {
             Ok(Ok(prepared)) => prepared,
             Ok(Err(LoadFailed { error, left: Some(left) })) => return Some(Ok(self.take_back(left, &error, t))),
@@ -735,14 +747,18 @@ impl Session {
         let started = std::time::Instant::now();
         self.clear(t);
         let shown = self.show_scene(prepared, t);
+        if shown.is_ok() && let Some(world) = t.play.world_mut() {
+            world.music_from = music_from;
+        }
         bevy::log::info!("load: scene shown in {} ms (main thread)", started.elapsed().as_millis());
         Some(shown)
     }
 
     fn take_back(&self, left: Box<LeftLevel>, error: &LoadError, t: &mut SceneTargets) -> String {
-        let LeftLevel { vm, loader, origin, watched } = *left;
+        let LeftLevel { generation, vm, loader, origin, watched } = *left;
         let player = vm.player().map(|controller| (controller, vm.store.read_or(controller, p2_unreal::classes::Controller::Pawn, None)));
         let mut world = PlayWorld::new(vm, loader, -origin, player);
+        world.music_from = MusicFrom::Returned { generation };
         for actor in watched {
             world.watch(actor);
         }

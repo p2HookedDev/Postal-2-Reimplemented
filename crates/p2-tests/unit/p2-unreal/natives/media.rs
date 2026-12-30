@@ -80,6 +80,146 @@ fn a_sound_from_what_the_pawn_owns_plays_unpositioned_while_the_view_target_is_e
     assert!(matches!(played.as_slice(), [HostCommand::Sound(played)] if !played.attenuate));
 }
 
+#[derive(Clone, Copy)]
+enum Attenuation {
+    UnlessOwned,
+    Forced,
+}
+
+struct Listener {
+    controller: ObjectId,
+    pawn: ObjectId,
+    gun: ObjectId,
+}
+
+struct LocalListeners {
+    vm: Vm<std::sync::Arc<p2_package::Loader>>,
+    _dir: p2_test_package::TestDir,
+    audio_viewport: ObjectId,
+    other_viewport: ObjectId,
+    connection: ObjectId,
+    sound: ObjectId,
+    input: Listener,
+    second: Listener,
+}
+
+impl LocalListeners {
+    fn new(tag: &str) -> Self {
+        use p2_test_package::{PackageBuilder, PropertyType};
+        const PACKAGE: &str = "Fixture";
+        const ACTOR: &str = "Actor";
+        const PAWN: &str = "Pawn";
+        const CONTROLLER: &str = "PlayerController";
+        const PLAYER: &str = "Player";
+        const VIEWPORT: &str = "Viewport";
+        const SOUND: &str = "Sound";
+        let mut package = PackageBuilder::new(PACKAGE);
+        let actor = package.class(ACTOR, None);
+        package.property(actor, "Owner", PropertyType::Object, 0);
+        package.class(PAWN, Some(actor));
+        let controller = package.class(CONTROLLER, Some(actor));
+        for name in [PAWN, PLAYER, "ViewTarget"] {
+            package.property(controller, name, PropertyType::Object, 0);
+        }
+        let player = package.class(PLAYER, None);
+        package.property(player, ACTOR, PropertyType::Object, 0);
+        package.class(VIEWPORT, Some(player));
+        package.class(SOUND, None);
+        let dir = p2_test_package::TestDir::new(tag);
+        std::fs::write(dir.join(format!("{PACKAGE}.u")), package.bytes()).unwrap();
+        let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load_scripts().unwrap();
+        let mut vm = Vm::new(std::sync::Arc::new(loader));
+        let mut spawn = |name: &str| {
+            let class = vm.find_class(PACKAGE, name).unwrap();
+            vm.new_object(class, None)
+        };
+        let [audio_viewport, other_viewport, connection, sound] = [VIEWPORT, VIEWPORT, PLAYER, SOUND].map(&mut spawn);
+        let [input, second] = [(); 2].map(|()| Listener { controller: spawn(CONTROLLER), pawn: spawn(PAWN), gun: spawn(ACTOR) });
+        for listener in [&input, &second] {
+            assert!(vm.store.set(listener.controller, classes::Controller::Pawn, Value::Object(Some(listener.pawn))));
+            assert!(vm.store.set(listener.gun, classes::Actor::Owner, Value::Object(Some(listener.pawn))));
+        }
+        vm.host.client.viewport = Some(audio_viewport);
+        vm.set_player(input.controller).unwrap();
+        Self { vm, _dir: dir, audio_viewport, other_viewport, connection, sound, input, second }
+    }
+
+    fn set_player_of(&mut self, controller: ObjectId, player: Option<ObjectId>) {
+        assert!(self.vm.store.set(controller, classes::PlayerController::Player, Value::Object(player)));
+    }
+
+    fn set_audio_actor(&mut self, controller: ObjectId) {
+        assert!(self.vm.store.set(self.audio_viewport, classes::Player::Actor, Value::Object(Some(controller))));
+    }
+
+    fn hear(&mut self, receiver: ObjectId, maker: ObjectId, attenuation: Attenuation) -> Vec<bool> {
+        let forced = matches!(attenuation, Attenuation::Forced);
+        let parameters = Vector::new(1.0, 0.0, 1.0);
+        let mut args = [Value::Object(Some(maker)), Value::Int(0), Value::Object(Some(self.sound)), Value::Vector(Vector::ZERO), Value::Vector(parameters), Value::Bool(forced), Value::Bool(true), Value::Bool(false)];
+        assert_eq!(self.vm.call_native("ClientHearSound", Some(receiver), &mut args).unwrap(), None);
+        self.vm.take_commands(|command| matches!(command, HostCommand::Sound(_))).filter_map(|command| match command {
+            HostCommand::Sound(played) => Some(played.attenuate),
+            _ => None,
+        }).collect()
+    }
+
+    fn view_targets(&self) -> [Option<ObjectId>; 2] {
+        [&self.input, &self.second].map(|listener| self.vm.store.read_or(listener.controller, classes::PlayerController::ViewTarget, None))
+    }
+}
+
+#[test]
+fn a_second_local_controller_plays_its_sounds_from_the_audio_viewports_view() {
+    let mut listeners = LocalListeners::new("heard-sound-second-local");
+    let second = listeners.second.controller;
+    listeners.set_player_of(second, Some(listeners.other_viewport));
+    assert_eq!(listeners.hear(second, listeners.input.gun, Attenuation::UnlessOwned), [false], "the audio viewport's pawn owns the maker");
+    assert_eq!(listeners.hear(second, listeners.second.gun, Attenuation::UnlessOwned), [true], "only the receiver's pawn owns the maker");
+    assert_eq!(listeners.view_targets(), [Some(listeners.input.pawn), None]);
+}
+
+#[test]
+fn an_input_controller_plays_sounds_only_while_its_player_is_a_viewport() {
+    let mut listeners = LocalListeners::new("heard-sound-stale-input");
+    let input = listeners.input.controller;
+    listeners.set_audio_actor(listeners.second.controller);
+    assert_eq!(listeners.vm.player(), Some(input));
+    for (name, player) in [("no player", None), ("a connection", Some(listeners.connection))] {
+        listeners.set_player_of(input, player);
+        assert!(listeners.hear(input, listeners.input.gun, Attenuation::UnlessOwned).is_empty(), "{name}");
+        assert_eq!(listeners.view_targets(), [None, None], "{name}");
+    }
+    for (name, player) in [("another viewport", listeners.other_viewport), ("the audio viewport", listeners.audio_viewport)] {
+        listeners.set_player_of(input, Some(player));
+        assert_eq!(listeners.hear(input, listeners.input.gun, Attenuation::UnlessOwned).len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_changed_audio_viewport_actor_decides_which_sounds_are_unpositioned() {
+    let mut listeners = LocalListeners::new("heard-sound-audio-actor");
+    let [input, second] = [listeners.input.controller, listeners.second.controller];
+    listeners.set_player_of(second, Some(listeners.audio_viewport));
+    listeners.set_audio_actor(second);
+    assert_eq!(listeners.vm.player(), Some(input));
+    for (name, receiver) in [("input controller", input), ("audio viewport actor", second)] {
+        assert_eq!(listeners.hear(receiver, listeners.second.gun, Attenuation::UnlessOwned), [false], "{name}");
+        assert_eq!(listeners.hear(receiver, listeners.input.gun, Attenuation::UnlessOwned), [true], "{name}");
+        assert_eq!(listeners.view_targets(), [None, Some(listeners.second.pawn)], "{name}");
+    }
+}
+
+#[test]
+fn a_forced_attenuation_leaves_an_empty_view_target_empty() {
+    let mut listeners = LocalListeners::new("heard-sound-forced");
+    let input = listeners.input.controller;
+    assert_eq!(listeners.hear(input, listeners.input.gun, Attenuation::Forced), [true]);
+    assert_eq!(listeners.view_targets(), [None, None]);
+    assert_eq!(listeners.hear(input, listeners.input.gun, Attenuation::UnlessOwned), [false]);
+    assert_eq!(listeners.view_targets(), [Some(listeners.input.pawn), None]);
+}
+
 const REGULAR: &str = "PlayMusic";
 const ATTENUATED: &str = "PlayMusicAttenuate";
 const MUTED: &str = "Muted";
