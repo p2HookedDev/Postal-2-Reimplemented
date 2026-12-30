@@ -9,6 +9,8 @@ mod distant;
 mod heat;
 #[path = "engine_plugins_gpu/menu.rs"]
 mod menu;
+#[path = "engine_plugins_gpu/opaque.rs"]
+mod opaque;
 #[path = "engine_plugins_gpu/threaded.rs"]
 mod threaded;
 
@@ -104,6 +106,20 @@ fn started_engine(engine: PluginGroupBuilder) -> App {
     app.cleanup();
     app.update();
     app
+}
+
+fn capture_game_view(world: &mut bevy::ecs::world::World) {
+    use bevy::ecs::prelude::{Or, With};
+    use bevy::math::UVec2;
+    use p2_render::world::view::{HudCamera, MainView, SceneView};
+
+    world.resource_mut::<MainView>().viewport = Some((UVec2::ZERO, UVec2::splat(SIZE)));
+    let target = common::CapturedFrame::target(world, SIZE);
+    let cameras: Vec<Entity> = world.query_filtered::<Entity, Or<(With<HudCamera>, With<SceneView>)>>().iter(world).collect();
+    assert_eq!(cameras.len(), 2, "the engine spawns one scene camera and one HUD camera");
+    for camera in cameras {
+        world.entity_mut(camera).insert(target.clone());
+    }
 }
 
 fn green_square(app: &mut App, camera: impl bevy::ecs::bundle::Bundle) -> Entity {

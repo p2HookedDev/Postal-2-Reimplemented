@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use bevy::app::{App, PluginGroup, Update};
 use bevy::asset::Assets;
-use bevy::ecs::prelude::{Children, Commands, Entity, IntoScheduleConfigs, Or, Res, ResMut, Resource, With};
+use bevy::ecs::prelude::{Children, Commands, Entity, IntoScheduleConfigs, Res, ResMut, Resource};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::image::Image;
-use bevy::math::UVec2;
 use bevy::mesh::Mesh;
 use bevy::pbr::{MaterialExtension, SpecializedMaterialPipelineCache};
 use bevy::prelude::{Transform, Visibility};
@@ -24,7 +23,7 @@ use p2_render::gpu::compiling::{CompilingPipelines, LoadHold};
 use p2_render::world::blended::OpaqueDecals;
 use p2_render::world::frame_facts::HudView;
 use p2_render::world::scene::{MaterialImages, SectionView};
-use p2_render::world::view::{ActorLook, ActorMaterials, HudCamera, MainView, OverlaySlot, SceneView, spawn_actor_sections};
+use p2_render::world::view::{ActorLook, ActorMaterials, OverlaySlot, spawn_actor_sections};
 
 use super::{SIZE, common, run_until_compiled, started_engine};
 
@@ -104,14 +103,7 @@ fn check_blended_pipelines(settings: Settings, format: TextureFormat) {
     let mut app = started_engine(P2EnginePlugins.build());
     assert!(looks.iter().all(|look| look.ready(&app, format).is_empty()), "something else makes these pipelines");
     app.insert_resource(settings).insert_resource(Loading(true)).add_systems(Update, follow_loading.after(PlaySystems::Tick));
-    let world = app.world_mut();
-    world.resource_mut::<MainView>().viewport = Some((UVec2::ZERO, UVec2::splat(SIZE)));
-    let target = common::CapturedFrame::target(world, SIZE);
-    let cameras: Vec<Entity> = world.query_filtered::<Entity, Or<(With<HudCamera>, With<SceneView>)>>().iter(world).collect();
-    assert_eq!(cameras.len(), 2, "the engine spawns one scene camera and one HUD camera");
-    for camera in cameras {
-        world.entity_mut(camera).insert(target.clone());
-    }
+    super::capture_game_view(app.world_mut());
     run_until_compiled(&mut app, |app| match looks.iter().find(|look| look.ready(app, format).is_empty()) {
         Some(look) => Err(format!("the load screen made no {look:?} pipeline for {format:?}")),
         None => Ok(()),

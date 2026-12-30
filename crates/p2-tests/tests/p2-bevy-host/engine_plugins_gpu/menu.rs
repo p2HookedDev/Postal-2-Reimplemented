@@ -6,7 +6,7 @@ mod depth;
 use bevy::app::{App, PluginGroup, PreUpdate};
 use bevy::asset::Assets;
 use bevy::diagnostic::FrameCount;
-use bevy::ecs::prelude::{Entity, IntoScheduleConfigs, Local, Or, Query, Res, ResMut, With};
+use bevy::ecs::prelude::{Entity, IntoScheduleConfigs, Local, Query, Res, ResMut, With};
 use bevy::image::Image;
 use bevy::math::UVec2;
 use bevy::render::RenderApp;
@@ -22,7 +22,7 @@ use p2_handoff::{CanvasItem, ERenderStyle};
 use p2_host::settings::{GAMMA, MODERN_GRAPHICS, MSAA, Settings};
 use p2_render::effects::animated_images::AnimatedImages;
 use p2_render::hud::canvas::{CanvasFont, CanvasImage, CanvasPainter, CanvasSource, CanvasStores};
-use p2_render::world::view::{HudCamera, MainView, SceneView};
+use p2_render::world::view::{HudCamera, MainView};
 
 use super::{COMPILE_TIMEOUT, SIZE, common, run_until_compiled, started_engine};
 
@@ -99,13 +99,7 @@ fn hud_app(format: TextureFormat) -> App {
     let world = app.world_mut();
     world.insert_resource(display(format, 1));
     world.spawn((Window { resolution: (SIZE, SIZE).into(), ..Default::default() }, PrimaryWindow));
-    world.resource_mut::<MainView>().viewport = Some((UVec2::ZERO, UVec2::splat(SIZE)));
-    let target = common::CapturedFrame::target(world, SIZE);
-    let cameras: Vec<Entity> = world.query_filtered::<Entity, Or<(With<HudCamera>, With<SceneView>)>>().iter(world).collect();
-    assert_eq!(cameras.len(), 2, "the engine spawns one scene camera and one HUD camera");
-    for camera in cameras {
-        world.entity_mut(camera).insert(target.clone());
-    }
+    super::capture_game_view(world);
     app
 }
 

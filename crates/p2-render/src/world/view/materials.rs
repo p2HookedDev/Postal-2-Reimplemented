@@ -261,8 +261,10 @@ pub fn vertex_lit(section: &SectionView) -> bool {
 }
 
 // A dropped pickup can acquire vertex colours, glow and distance fade only after play starts.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 pub(super) fn warm_pickups(
     mut commands: Commands,
+    settings: Option<Res<Settings>>,
     hold: Res<crate::gpu::compiling::LoadHold>,
     mut proxies: bevy::ecs::system::Local<crate::gpu::compiling::LoadProxies>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -277,11 +279,18 @@ pub(super) fn warm_pickups(
     if !proxies.needed(&mut commands, hold.0) {
         return;
     }
+    const FADE: VisibilityRange = VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false };
     let section = SectionView::textured(Handle::default(), None);
     let mut plain = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
     plain.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]]);
     plain.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]]);
     plain.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]]);
+    let opaque = standard.add(StandardMaterial { unlit: true, ..Default::default() });
+    proxies.add(&mut commands, &mut meshes, plain.clone(), opaque.clone());
+    if settings.is_some_and(|settings| settings.modern_level(p2_host::settings::ModernLevel::FadeIn) > 0) {
+        let entity = proxies.add(&mut commands, &mut meshes, plain.clone(), opaque);
+        commands.entity(entity).insert(FADE);
+    }
     let hud = RenderState { blending: Some(Blending::Modulate), darken: true, ..Default::default() };
     let world = RenderState { blending: Some(Blending::Additive), two_sided: true, ..Default::default() };
     for (state, layer) in [(hud, Some(crate::world::components::HUD_PROXY_LAYER)), (world, None)] {
@@ -314,7 +323,7 @@ pub(super) fn warm_pickups(
         let material = materials.add(MeshLitMaterial { base: section.layers.lit(base), extension: DynamicLit::new(&section.layers) });
         let entity = proxies.add(&mut commands, &mut meshes, mesh, material);
         if glow {
-            commands.entity(entity).insert(VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false });
+            commands.entity(entity).insert(FADE);
         }
     }
 }

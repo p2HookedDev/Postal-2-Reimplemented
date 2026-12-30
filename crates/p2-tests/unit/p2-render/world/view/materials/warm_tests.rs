@@ -9,8 +9,15 @@ fn plain_effect_proxies_are_unique_and_removed_on_reveal() {
     app.update();
     app.update();
     let world = app.world_mut();
-    let mut standard = world.query::<&MeshMaterial3d<StandardMaterial>>();
-    assert_eq!(standard.iter(world).count(), 2);
+    let mut standard = world.query::<(&MeshMaterial3d<StandardMaterial>, Option<&bevy::camera::visibility::VisibilityRange>)>();
+    let surfaces = world.resource::<Assets<StandardMaterial>>();
+    let modes: Vec<_> = standard.iter(world).map(|(material, range)| {
+        assert!(range.is_none());
+        surfaces.get(&material.0).unwrap().alpha_mode
+    }).collect();
+    assert_eq!(modes.len(), 3);
+    assert_eq!(modes.iter().filter(|&&mode| mode == AlphaMode::Premultiplied).count(), 2);
+    assert!(modes.contains(&AlphaMode::Opaque));
     let mut query = world.query::<(&Mesh3d, &MeshMaterial3d<MeshLitMaterial>)>();
     let mut effects = world.query::<(&Mesh3d, &MeshMaterial3d<BlendedMaterial>, Option<&RenderLayers>)>();
     let meshes = world.resource::<Assets<Mesh>>();
