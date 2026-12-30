@@ -29,12 +29,12 @@ fn report_age_keeps_growing_but_input_is_counted_once() {
     let start = Instant::now();
     let at = |ms| start + std::time::Duration::from_millis(ms);
     let report = Some(crate::play::ReportTiming { first_input: Some(start), submitted: at(3), finished: at(11) });
-    let first = Pacing::at(at(15), report, 1, Pacing::default());
+    let first = Pacing::at(at(15), report, 1, Pacing::default(), None);
     assert_eq!((first.age, first.job, first.input, first.repeats), (Some(4.0), Some(8.0), Some(15.0), 0));
-    let next = Pacing::at(at(21), report, 0, first);
+    let next = Pacing::at(at(21), report, 0, first, None);
     assert_eq!((next.age, next.job, next.input, next.repeats), (Some(10.0), None, None, 1));
-    assert_eq!(Pacing::at(at(24), report, 0, next).repeats, 2);
-    let loading = Pacing::at(at(31), None, 0, next);
+    assert_eq!(Pacing::at(at(24), report, 0, next, None).repeats, 2);
+    let loading = Pacing::at(at(31), None, 0, next, None);
     assert_eq!((loading.age, loading.repeats), (None, 0));
 }
 
@@ -98,4 +98,38 @@ fn delayed_delta_pairs_with_previous_extract_and_multiple_ticks() {
     assert_eq!(sample.ms, 27.0);
     assert!(sample.wait.is_none());
     assert_eq!(render.world().resource::<Pending>().sample.vm, 4);
+}
+
+#[test]
+fn a_mixed_window_keeps_gameplay_and_each_paused_cursor_separate() {
+    let now = Instant::now();
+    let at = |ms| now + std::time::Duration::from_millis(ms);
+    let play = Some(crate::play::ReportTiming { first_input: Some(at(1)), submitted: at(2), finished: at(4) });
+    let menu = Some(crate::play::ReportTiming { first_input: Some(at(8)), submitted: at(9), finished: at(18) });
+    let mut previous = Pacing::default();
+    let mut frames = VecDeque::new();
+    let mut scratch = Vec::new();
+    for (ms, report, ticks, paused) in [
+        (5, play, 1, None), (6, play, 0, None), (7, play, 0, None),
+        (20, menu, 1, Some(Pointer::Drawn)), (25, menu, 0, Some(Pointer::Drawn)),
+        (33, menu, 1, Some(Pointer::System)), (38, menu, 1, Some(Pointer::Captured)),
+        (40, None, 0, None),
+    ] {
+        let pacing = Pacing::at(at(ms), report, ticks, previous, paused);
+        frames.push_back(Sample { pacing, ..Default::default() });
+        previous = pacing;
+    }
+    let gameplay = pacing_summary(&frames, &mut scratch, None).unwrap();
+    assert!(gameplay.starts_with("frames=3 reused=2 longest_repeat=2 "));
+    assert!(gameplay.contains("input_to_first_extract=Some([4.00, 4.00, 4.00, 4.00])"));
+    let paused = paused_pacing(&frames, &mut scratch);
+    assert!(paused.starts_with(" paused[Drawn] frames=2 reused=1 longest_repeat=1 "));
+    assert!(paused.contains("report_age_at_extract=[2.00, 7.00, 7.00, 7.00] job=Some([9.00, 9.00, 9.00, 9.00]) input_to_first_extract=Some([12.00, 12.00, 12.00, 12.00])"));
+    for pointer in [Pointer::System, Pointer::Captured] {
+        assert!(paused.contains(&format!(" paused[{pointer:?}] frames=1 reused=0 longest_repeat=0 ")));
+    }
+    assert!(!paused.contains('\n'));
+    let only_menus = frames.split_off(3);
+    assert!(paused_pacing(&frames, &mut scratch).is_empty());
+    assert!(pacing_summary(&only_menus, &mut scratch, None).is_none());
 }

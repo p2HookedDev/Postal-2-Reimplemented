@@ -1,3 +1,5 @@
+use p2_math::Rotator;
+use p2_unreal::{PlayerView, classes};
 use super::*;
 
 impl Simulation {
@@ -120,6 +122,7 @@ impl Simulation {
                 Ok(view) => {
                     self.view = view;
                     frame.view = view;
+                    frame.unshaken = view.and_then(|view| self.unshaken_rotation(&view));
                 }
                 Err(error) => bevy::log::warn!("view: {error}"),
             }
@@ -136,6 +139,25 @@ impl Simulation {
         }
         frame.part("vm view", started);
         photo
+    }
+
+    fn unshaken_rotation(&self, view: &PlayerView) -> Option<Rotator> {
+        if view.behind || view.interpolating || view.cutscene {
+            return None;
+        }
+        let store = &self.vm.store;
+        let player = self.vm.player()?;
+        if let Some(viewport) = self.vm.viewport()
+            && store.read_or(viewport, classes::Player::Actor, None) != Some(player)
+        {
+            return None;
+        }
+        if view.actor? != store.read_or(player, classes::Controller::Pawn, None)? {
+            return None;
+        }
+        let rotation = store.rotation(player);
+        let matches_view = |turn: Rotator| (0..3).all(|axis| shortest_turn(turn[axis], view.rotation[axis]) == 0);
+        (matches_view(rotation) || matches_view(rotation + store.rotator_of(player, classes::PlayerController::ShakeRot))).then_some(rotation)
     }
 
     fn finish_profile(&mut self, frame: &mut VmFrame) {

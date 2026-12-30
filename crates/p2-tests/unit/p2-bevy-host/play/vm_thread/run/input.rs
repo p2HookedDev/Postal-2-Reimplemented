@@ -3,6 +3,9 @@ use bevy::ecs::system::RunSystemOnce;
 use p2_script::flags::{CPF_INPUT, CPF_OUT_PARM, CPF_RETURN_PARM, FUNC_EXEC};
 use p2_unreal::classes::{Player, PlayerController};
 
+#[path = "input/look.rs"]
+mod look;
+
 const ENGINE: &str = "Engine";
 const PLAYER_TICK_PROBE: u32 = 37;
 const CONCAT: u16 = 112;
@@ -38,6 +41,7 @@ fn input_level(tag: &str) -> (PlayWorld, ObjectId, ObjectId) {
     p.property(player, "PlayerInput", Ty::Object, 0);
     let target = p.object(player, "TestPlayer");
     p.class("PlayerInput", Some(object));
+    look::script_camera(&mut p, object, actor, player);
     let game = p.class("GameInfo", Some(actor));
     let login = p.function(game, "Login", FUNC_EVENT);
     for param in ["Portal", "Options"] {

@@ -41,9 +41,15 @@ impl Shown {
         self.places.tick(glide, actors, landed);
         let same_shot = |before: &p2_unreal::PlayerView, now: &p2_unreal::PlayerView| (before.actor, before.behind, before.cutscene) == (now.actor, now.behind, now.cutscene);
         let continued = old.view.zip(new.view).filter(|(before, now)| same_shot(before, now) && (now.location - before.location).size() <= GLIDE_REACH);
-        self.view_from = continued.map(|(before, _)| {
+        self.view_from = continued.map(|(before, now)| {
             let mid = (before.location, before.rotation);
-            [self.view(mid), mid]
+            let mut turns = [self.view(mid), mid];
+            if old.takes_mouse_look() && !new.takes_mouse_look() && !now.behind && !now.interpolating && !now.cutscene {
+                for (_, rotation) in &mut turns {
+                    *rotation = now.rotation;
+                }
+            }
+            turns
         });
         let posed = |frame: &VmFrame, actor: &ObjectId| frame.poses.get(actor).is_some_and(Option::is_some);
         self.pose_from.retain(|actor, _| posed(old, actor) && posed(new, actor));

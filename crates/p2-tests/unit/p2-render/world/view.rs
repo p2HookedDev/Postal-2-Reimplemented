@@ -354,6 +354,7 @@ fn an_attachment_leaves_the_view_with_the_model_it_is_on() {
         actor,
         base,
         bone: 0,
+        tag: bevy::math::Mat4::IDENTITY,
         body: bevy::math::Mat4::IDENTITY,
         base_follow: follow,
         relative_location: none,

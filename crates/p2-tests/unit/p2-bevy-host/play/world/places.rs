@@ -1,5 +1,13 @@
 use super::*;
 
+impl Places {
+    pub(crate) fn reports_for(&mut self, visible: ObjectId) -> Vec<(ObjectId, BoneFrame)> {
+        let mut reports = Vec::new();
+        self.tell(&FxHashSet::from_iter([visible]), &mut reports);
+        reports
+    }
+}
+
 const NEWEST: Glide = Glide { to_mid: 1.0, to_newest: 1.0 };
 
 fn id(index: u32) -> ObjectId {

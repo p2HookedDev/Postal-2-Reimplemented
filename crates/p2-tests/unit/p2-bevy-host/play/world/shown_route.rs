@@ -69,10 +69,14 @@ impl Route {
         let rotation = Rotator::new(0, (65000 + turned as i32) & 0xffff, 0);
         frame.view = Some(p2_unreal::PlayerView { actor: None, location: location + rotation.rotate(EYE), rotation, behind: false, interpolating: false, cutscene: false, bob_time: 0.0 });
         let slid = SLIDE * at;
+        let mut hat = ActorSnapshot::kept_at([0.0; 3], Some(self.corpse));
+        let on_body = hat.attachment.as_mut().unwrap();
+        on_body.bone = Arc::from("b0");
+        on_body.relative_location = HAT_ON_BONE;
         frame.actor_changes.extend([
             (self.mover, ActorSnapshot { rotation, ..ActorSnapshot::kept_at(location.into(), None) }),
             (self.corpse, ActorSnapshot::kept_at((location + slid).into(), None)),
-            (self.hat, ActorSnapshot::kept_at([0.0; 3], Some(self.corpse))),
+            (self.hat, hat),
             (self.marker, ActorSnapshot::kept_at([taps_heard as f32, 0.0, 0.0], None)),
         ]);
         frame.ragdolls.insert(self.corpse, vec![Frame { origin: (BODY - slid).into(), ..Frame::IDENTITY }]);
@@ -144,6 +148,7 @@ fn host(ticks: Ticks, worker: Worker, route: &Route) -> (App, [Entity; 2]) {
         actor: route.hat,
         base: route.corpse,
         bone: 0,
+        tag: Mat4::IDENTITY,
         body: Mat4::IDENTITY,
         base_follow: FollowActor { actor: route.corpse, scale: UNIT, pre_pivot: Vector::ZERO, skeletal: Some((UNIT, Vector::ZERO, Rotator::ZERO)) },
         relative_location: HAT_ON_BONE,

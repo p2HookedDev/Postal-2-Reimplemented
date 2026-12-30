@@ -255,27 +255,37 @@ pub(in crate::map) fn present_canvas_actors(mut session: ResMut<Session>, mut t:
     t.times.add("canvas actors", started);
 }
 
+#[derive(PartialEq)]
+enum CanvasChange {
+    Keep,
+    Reskin,
+    Replace,
+}
+
 impl CanvasActor {
-    fn reuse(&mut self, draw: &CanvasDraw, scale: Vector, materials: &mut ActorMaterials) -> bool {
-        let Some(model) = &draw.model else { return false };
+    fn change(&mut self, draw: &CanvasDraw, scale: Vector, materials: &mut ActorMaterials) -> CanvasChange {
+        let Some(model) = &draw.model else { return CanvasChange::Replace };
         if self.root != draw.root || self.pre_pivot != draw.pre_pivot || (self.model.static_mesh && self.mirrored != crate::actors::mirrored_scale(scale)) {
-            return false;
+            return CanvasChange::Replace;
         }
         if Arc::ptr_eq(model, &self.model) || model == &self.model {
-            return true;
+            return CanvasChange::Keep;
         }
-        if model.static_mesh != self.model.static_mesh || model.path != self.model.path || model.unlit != self.model.unlit {
-            return false;
+        if model.static_mesh != self.model.static_mesh || model.path != self.model.path {
+            return CanvasChange::Replace;
+        }
+        if model.unlit != self.model.unlit {
+            return CanvasChange::Reskin;
         }
         let (mut current, mut next) = (self.model.skins.clone(), model.skins.clone());
         spawned::take_skin_colors(&mut current);
         let colors = spawned::take_skin_colors(&mut next);
         if current != next {
-            return false;
+            return CanvasChange::Reskin;
         }
         materials.set_skin_colors(self.actor, Some(self.call), colors);
         self.model = Arc::clone(model);
-        true
+        CanvasChange::Keep
     }
 }
 
@@ -378,26 +388,31 @@ impl Session {
 
     fn prepare_canvas_actor(&mut self, call: ModelDraw, t: &mut HudParams) -> Option<usize> {
         let existing = t.hud.canvas_actors.iter().position(|shown| (shown.actor, shown.call) == call.key);
-        if let Some(at) = existing
-            && let Some(world) = t.play.world()
-            && let Some(draw) = world.canvas_draw(call.key)
-            && t.hud.canvas_actors[at].reuse(draw, call.scale, &mut t.assets.actor_materials)
-        {
-            let shown = &mut t.hud.canvas_actors[at];
-            if let Some(pose) = &mut shown.pose {
-                pose.sample(&world.shown, call.key, draw);
+        let change = match (existing, t.play.world()?.canvas_draw(call.key)) {
+            (Some(at), Some(draw)) => t.hud.canvas_actors[at].change(draw, call.scale, &mut t.assets.actor_materials),
+            _ => CanvasChange::Replace,
+        };
+        if change != CanvasChange::Keep {
+            let result = self.spawn_canvas_actor(call, t);
+            if result.is_ready() || change == CanvasChange::Replace {
+                let ready = matches!(result, Poll::Ready(Some(_)));
+                if let Some(old) = replace_canvas_call(&mut t.hud.canvas_actors, existing, result) {
+                    t.commands.entity(old).despawn();
+                }
+                return ready.then(|| t.hud.canvas_actors.len() - 1);
             }
-            if let Some(vertex) = &mut shown.vertex {
-                vertex.show(&mut t.assets.meshes, Some(draw.pose.as_deref()));
-            }
-            return Some(at);
         }
-        let result = self.spawn_canvas_actor(call, t);
-        let ready = matches!(result, Poll::Ready(Some(_)));
-        if let Some(old) = replace_canvas_call(&mut t.hud.canvas_actors, existing, result) {
-            t.commands.entity(old).despawn();
+        let at = existing?;
+        let world = t.play.world()?;
+        let draw = world.canvas_draw(call.key)?;
+        let shown = &mut t.hud.canvas_actors[at];
+        if let Some(pose) = &mut shown.pose {
+            pose.sample(&world.shown, call.key, draw);
         }
-        ready.then(|| t.hud.canvas_actors.len() - 1)
+        if let Some(vertex) = &mut shown.vertex {
+            vertex.show(&mut t.assets.meshes, Some(draw.pose.as_deref()));
+        }
+        Some(at)
     }
 
     fn spawn_canvas_actor(&mut self, placement: ModelDraw, t: &mut HudParams) -> Poll<Option<CanvasActor>> {

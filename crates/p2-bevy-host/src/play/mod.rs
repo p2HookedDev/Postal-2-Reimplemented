@@ -215,11 +215,17 @@ impl StepClock {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TurnSample {
+    Controller(p2_math::Rotator),
+    View(p2_math::Rotator),
+}
+
 #[derive(Default)]
 struct LookAhead {
     in_flight: [f32; 2],
     samples: [std::collections::VecDeque<f32>; 2],
-    seen: Option<p2_math::Rotator>,
+    seen: Option<TurnSample>,
     viewer: Option<ObjectId>,
 }
 
@@ -235,35 +241,37 @@ fn shortest_turn(from: i32, to: i32) -> i32 {
 }
 
 impl LookAhead {
-    fn track_in_flight(&mut self, sent: [f32; 2], shown: Option<p2_unreal::PlayerView>, inline: bool) {
-        if inline {
-            self.in_flight = sent;
-        }
-        if let Some(view) = shown {
-            self.learn(&view);
+    fn track_in_flight(&mut self, sent: [f32; 2], shown: Option<&VmFrame>, inline: bool) {
+        if let Some(frame) = shown && let Some(view) = &frame.view {
+            let counts = if inline { sent } else { self.in_flight };
+            self.learn(view, frame.unshaken, frame.takes_mouse_look().then_some(counts));
         }
         self.in_flight = if inline { [0.0; 2] } else { sent };
     }
 
-    fn learn(&mut self, view: &p2_unreal::PlayerView) {
-        let (now, viewer) = (view.rotation, view.actor);
+    fn learn(&mut self, view: &p2_unreal::PlayerView, unshaken: Option<p2_math::Rotator>, counts: Option<[f32; 2]>) {
+        let viewer = view.actor;
         // A view from behind orbits its target, so turning it ahead of its place would swing the target off centre.
         let keeps_game_turn = view.behind || view.interpolating;
         if self.viewer != viewer || keeps_game_turn {
             *self = Self { in_flight: self.in_flight, viewer, ..Self::default() };
         }
-        if keeps_game_turn {
+        let Some(counts) = counts.filter(|_| !keeps_game_turn) else {
+            self.seen = None;
             return;
-        }
-        if let Some(before) = self.seen.replace(now) {
-            let turns = [shortest_turn(before.yaw, now.yaw), shortest_turn(before.pitch, now.pitch)];
-            for ((samples, counts), turn) in self.samples.iter_mut().zip(self.in_flight).zip(turns) {
-                if counts.abs() >= LOOK_MIN_COUNTS {
-                    if samples.len() == LOOK_SAMPLES {
-                        samples.pop_front();
-                    }
-                    samples.push_back(turn as f32 / counts);
+        };
+        let turn = unshaken.map_or(TurnSample::View(view.rotation), TurnSample::Controller);
+        let Some(before) = self.seen.replace(turn) else { return };
+        let ((TurnSample::Controller(before), TurnSample::Controller(now))
+            | (TurnSample::View(before), TurnSample::View(now))) = (before, turn)
+        else { return };
+        let turns = [shortest_turn(before.yaw, now.yaw), shortest_turn(before.pitch, now.pitch)];
+        for ((samples, counts), turn) in self.samples.iter_mut().zip(counts).zip(turns) {
+            if counts.abs() >= LOOK_MIN_COUNTS {
+                if samples.len() == LOOK_SAMPLES {
+                    samples.pop_front();
                 }
+                samples.push_back(turn as f32 / counts);
             }
         }
     }
@@ -378,7 +386,7 @@ impl PlayCameras<'_, '_> {
         }
         let Some(view) = view else { return };
         let (location, rotation) = world.shown.view((view.location, view.rotation));
-        let rotation = if world.shows_mouse() { rotation } else { look.ahead(view.rotation, rotation, waiting) };
+        let rotation = if world.frame.takes_mouse_look() { look.ahead(view.rotation, rotation, waiting) } else { rotation };
         let shown = SceneView::look_from(location, rotation, world.origin);
         for mut scene_view in &mut self.views {
             if scene_view.position != shown.position || scene_view.rotation != shown.rotation {
@@ -529,7 +537,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     {
         world.start(job, JobThread::Worker);
     }
-    play.look.track_in_flight(sent, world.frame.view.filter(|_| new), inline);
+    play.look.track_in_flight(sent, new.then_some(&world.frame), inline);
     if !new {
         world.frame.step = 0.0;
         return;

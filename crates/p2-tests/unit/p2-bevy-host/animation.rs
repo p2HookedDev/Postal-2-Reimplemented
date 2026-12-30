@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "animation/mesh_swap.rs"]
+mod mesh_swap;
+
 #[test]
 fn a_liquid_mover_sits_where_the_pose_puts_its_bone_even_while_the_joint_is_not_written() {
     use bevy::ecs::system::RunSystemOnce;
@@ -11,7 +14,7 @@ fn a_liquid_mover_sits_where_the_pose_puts_its_bone_even_while_the_joint_is_not_
     let mut poses = Poses::default();
     poses.bones.insert(actor, vec![bone]);
     poses.joints.insert(actor, vec![(0, joint)]);
-    poses.liquid_parts.insert(actor, Arc::from([Some((9.0, MoverPart::Pelvis))]));
+    poses.note(actor, &AnimatedMesh { liquid_parts: Arc::from([Some((9.0, MoverPart::Pelvis))]), ..AnimatedMesh::two_bones() });
     world.insert_resource(poses);
     world.init_resource::<FrameFacts>();
     world.init_resource::<Play>();
@@ -32,7 +35,7 @@ fn the_first_person_body_seen_only_in_mirrors_is_published_unseen_by_its_pelvis_
     let mut poses = Poses::default();
     poses.bones.insert(actor, vec![Mat4::IDENTITY; 2]);
     poses.joints.insert(actor, vec![(0, joints[0]), (1, joints[1])]);
-    poses.liquid_parts.insert(actor, Arc::from([Some((9.0, MoverPart::Pelvis)), Some((4.0, MoverPart::Limb))]));
+    poses.note(actor, &AnimatedMesh { liquid_parts: Arc::from([Some((9.0, MoverPart::Pelvis)), Some((4.0, MoverPart::Limb))]), ..AnimatedMesh::two_bones() });
     world.insert_resource(poses);
     world.init_resource::<FrameFacts>();
     world.init_resource::<Play>();

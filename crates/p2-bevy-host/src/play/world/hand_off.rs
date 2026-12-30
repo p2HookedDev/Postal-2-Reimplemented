@@ -194,7 +194,7 @@ impl PlayWorld {
     }
 
     pub(crate) fn report_timing(&self) -> Option<ReportTiming> {
-        self.frame.diagnostics.timing.filter(|_| self.presented() && !self.game_paused() && self.frame.kept.travel.is_none())
+        self.frame.diagnostics.timing.filter(|_| self.presented() && self.frame.kept.travel.is_none())
     }
 
     pub fn presented(&self) -> bool {

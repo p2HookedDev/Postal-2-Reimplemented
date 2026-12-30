@@ -32,13 +32,6 @@ pub(super) fn pawn_models(
         let mesh = Arc::new(mesh);
         let animated = vm_animations.animate(animations, game, mesh_id, handles, &mesh, &[IDLE_ANIMATION, "stand"]);
         let pose = animated.bone_pose(0.0);
-        let attached = actors.iter().any(|a| attachments.contains_key(&a.object));
-        let bone_names: Vec<String> = if attached {
-            let (pkg, _) = game.data(mesh_id);
-            mesh.bones.iter().map(|b| pkg.name(b.name).to_owned()).collect()
-        } else {
-            Vec::new()
-        };
         for a in &actors {
             let own_sections = sections.clone();
             let mut item = animated.clone();
@@ -63,12 +56,12 @@ pub(super) fn pawn_models(
             parts.followers.push(MovingModel { sections: own_sections, transform: unreal_to_bevy(body), follow, lit, lod: None, only_from: None, fixed: false });
             for attachment in attachments.get(&a.object).into_iter().flatten() {
                 let Some((_, bone)) = &attachment.attached_to else { continue };
-                let Some(index) = bone_names.iter().position(|n| n.eq_ignore_ascii_case(bone)) else { continue };
-                let Some(&bone) = pose.get(index) else { continue };
+                let Some((index, tag, bone)) = animated.attachment_bone(bone, &pose) else { continue };
                 let follow = FollowBone {
                     actor: attachment.object,
                     base: a.object,
                     bone: index,
+                    tag,
                     body,
                     base_follow: follow,
                     relative_location: attachment.relative_location,

@@ -107,6 +107,7 @@ pub struct FollowBone {
     pub actor: ObjectId,
     pub base: ObjectId,
     pub bone: usize,
+    pub tag: Mat4,
     pub body: Mat4,
     pub base_follow: FollowActor,
     pub relative_location: Vector,

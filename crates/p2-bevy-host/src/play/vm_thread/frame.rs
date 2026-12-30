@@ -7,6 +7,7 @@ pub struct VmFrame {
     pub(in crate::play) steps: u32,
     pub(in crate::play) step: f32,
     pub(in crate::play) view: Option<p2_unreal::PlayerView>,
+    pub(in crate::play) unshaken: Option<Rotator>,
     pub(in crate::play) level_time: f32,
     pub(in crate::play) paused: bool,
     pub(in crate::play) time_dilation: f32,
@@ -126,6 +127,10 @@ pub(crate) struct ReportTiming {
 }
 
 impl VmFrame {
+    pub(in crate::play) fn takes_mouse_look(&self) -> bool {
+        !self.paused && self.hud.pointer == Pointer::Captured
+    }
+
     pub(in crate::play) fn part(&mut self, name: &'static str, started: Instant) {
         let now = Instant::now();
         p2_host::trace_sink::record_span(p2_host::trace_sink::Lane::Work, name, started, now);
@@ -146,7 +151,7 @@ impl VmFrame {
         self.render.recycle();
         self.particles.recycle();
         self.diagnostics.recycle();
-        Self { step, view: None, quit: false, ..self }
+        Self { step, view: None, unshaken: None, quit: false, ..self }
     }
 
     pub(in crate::play) fn carry_from(&mut self, old: &mut Self) {

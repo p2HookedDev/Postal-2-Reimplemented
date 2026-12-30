@@ -19,6 +19,12 @@ const BASES: &str = "SeenBases";
 const OWNERS: &str = "SeenOwners";
 const BONES: &str = "SeenBones";
 
+const FIRST: &str = "First";
+const MAIN: &str = "Main";
+const SIDE: &str = "Side";
+const WATCHER: &str = "Watcher";
+const SEEN: (Step, &str) = (Step::Notified, WATCHER);
+
 const EQUAL: u16 = 114;
 const NOT_EQUAL: u16 = 119;
 
@@ -26,7 +32,7 @@ const NOT_EQUAL: u16 = 119;
 enum Step { Attached, Detached, Destroyed, Notified, PutDown, Raised }
 
 #[derive(Clone, Copy)]
-enum Drive { Call, AnimEnd }
+enum Drive { Call, AnimEnd, TickBoth(ObjectId) }
 
 fn block<'a>(parts: &'a [&'a dyn Fn(Script) -> Script]) -> impl Fn(Script) -> Script + 'a {
     move |code| parts.iter().fold(code, |code, part| part(code))
@@ -212,6 +218,7 @@ fn attachment_fixture(tag: &str) -> Vm<Arc<Loader>> {
         p.probe(down, bit);
     }
     method(&mut p, down, BEGIN, &[&when(field(dual), block(&[
+        &on(field(left), 0, goto(lowered)),
         &assign(Token::LetBool, field(dual), |s| s.token(Token::False)), &send(field(left), release),
     ]))]);
     let f = p.function(down, "AnimEnd", 0);
@@ -251,7 +258,7 @@ fn switch(vm: &mut Vm<Arc<Loader>>, owner: ObjectId, drive: Drive, request: Opti
     assert!(vm.store.set(owner, Pawn::PendingWeapon, Value::Object(request)));
     match drive {
         Drive::Call => vm.event(owner, CHANGED, []).unwrap(),
-        Drive::AnimEnd => {
+        Drive::AnimEnd | Drive::TickBoth(_) => {
             let old = vm.store.read_or(owner, Pawn::Weapon, None).unwrap();
             let part = live_part(vm, owner, old);
             assert_eq!(vm.event_value(old, PUT_DOWN, []).unwrap(), Some(Value::Bool(true)));
@@ -262,7 +269,17 @@ fn switch(vm: &mut Vm<Arc<Loader>>, owner: ObjectId, drive: Drive, request: Opti
             assert_eq!(vm.store.objects_of(owner, ENTRIES).count(), 0);
             let sequence = vm.intern("Lower");
             *vm.valid_channel(old, 0).unwrap() = lowering(sequence);
-            vm.update_animation(old, 0.25).unwrap();
+            if let Drive::TickBoth(side) = drive {
+                assert_eq!([old, side].map(|gun| vm.store.name(vm.state_name(gun))), [DOWN; 2]);
+                *vm.valid_channel(side, 0).unwrap() = lowering(sequence);
+                assert!(vm.tick_level(0.125).is_empty());
+                assert_eq!(vm.store.objects_of(owner, ENTRIES).count(), 0);
+                assert!(vm.tick_level(0.125).is_empty());
+                assert_eq!(vm.diagnostics.log.len() - start, trace.len(), "both hands must finish on the second tick");
+                assert!(vm.tick_level(0.125).is_empty());
+            } else {
+                vm.update_animation(old, 0.25).unwrap();
+            }
         }
     }
     let expected = trace.iter().map(|(step, title)| format!("ScriptLog: {step:?} {title}")).collect::<Vec<_>>();
@@ -296,37 +313,45 @@ fn switch(vm: &mut Vm<Arc<Loader>>, owner: ObjectId, drive: Drive, request: Opti
     transient.to_vec()
 }
 
-#[test]
-fn weapon_switches_replace_bone_attachments_before_inventory_and_bring_up_observe_them() {
-    use Step::{Attached, Destroyed, Detached, Notified, PutDown, Raised};
-    const FIRST: &str = "First";
-    const MAIN: &str = "Main";
-    const SIDE: &str = "Side";
-    const WATCHER: &str = "Watcher";
-    const SEEN: (Step, &str) = (Notified, WATCHER);
-    const PAIRED: [(Step, &str); 3] = [(Raised, SIDE), (Raised, MAIN), (Attached, SIDE)];
-    let dropped = |title| [(Detached, title), (Destroyed, title)];
+fn dropped(title: &str) -> [(Step, &str); 2] {
+    [(Step::Detached, title), (Step::Destroyed, title)]
+}
+
+fn outfit(vm: &mut Vm<Arc<Loader>>, titles: [&str; 3]) -> (ObjectId, [ObjectId; 3]) {
     let object = |id| Value::Object(Some(id));
-    let mut vm = attachment_fixture("weapon-attachments");
     let [pawn, gun, item] = [PAWN, WEAPON, INVENTORY].map(|class| vm.find_class(PACKAGE, class).unwrap());
     let [left_hand, right_hand] = ["LeftHand", "RightHand"].map(|bone| vm.intern(bone));
     let mesh = vm.stub("Fixture.Body", p2_assets::SKELETAL_MESH_CLASS);
+    let owner = vm.new_object(pawn, None);
+    let guns = titles.map(|_| vm.new_object(gun, None));
+    let watcher = vm.new_object(item, None);
+    for (who, title) in guns.into_iter().zip(titles).chain([(watcher, WATCHER)]) {
+        assert!(vm.store.set(who, TITLE, Value::Str(title.into())));
+        assert!(vm.store.set(who, Actor::Owner, object(owner)));
+    }
+    let ticked = vm.dynamic_actors().into_iter().filter(|actor| guns.contains(actor)).collect::<Vec<_>>();
+    assert_eq!(ticked, guns);
+    let [first, main, side] = [FIRST, MAIN, SIDE].map(|wanted| guns[titles.iter().position(|&title| title == wanted).unwrap()]);
+    for weapon in guns {
+        assert!(vm.store.set(weapon, HAND, Value::Name(if weapon == side { left_hand } else { right_hand })));
+        assert!(vm.store.set(weapon, Actor::Mesh, object(mesh)));
+        assert!(vm.store.set(weapon, Actor::DrawType, Value::Byte(EDrawType::Mesh as u8)));
+    }
+    assert!(vm.store.set(main, LEFT, object(side)));
+    assert!(vm.store.set(owner, Actor::Mesh, object(mesh)));
+    assert!(vm.store.set(owner, Actor::Inventory, object(watcher)));
+    assert!(vm.store.set(owner, Pawn::SelectedItem, object(watcher)));
+    (owner, [first, main, side])
+}
+
+#[test]
+fn weapon_switches_replace_bone_attachments_before_inventory_and_bring_up_observe_them() {
+    use Step::{Attached, PutDown, Raised};
+    const PAIRED: [(Step, &str); 3] = [(Raised, SIDE), (Raised, MAIN), (Attached, SIDE)];
+    let mut vm = attachment_fixture("weapon-attachments");
     for mode in [FunctionProfiling::Off, FunctionProfiling::On] {
         vm.profile_functions(mode);
-        let [owner, first, main, side, watcher] = [pawn, gun, gun, gun, item].map(|class| vm.new_object(class, None));
-        for (who, title) in [(first, FIRST), (main, MAIN), (side, SIDE), (watcher, WATCHER)] {
-            assert!(vm.store.set(who, TITLE, Value::Str(title.into())));
-            assert!(vm.store.set(who, Actor::Owner, object(owner)));
-        }
-        for (weapon, bone) in [(first, right_hand), (main, right_hand), (side, left_hand)] {
-            assert!(vm.store.set(weapon, HAND, Value::Name(bone)));
-            assert!(vm.store.set(weapon, Actor::Mesh, object(mesh)));
-            assert!(vm.store.set(weapon, Actor::DrawType, Value::Byte(EDrawType::Mesh as u8)));
-        }
-        assert!(vm.store.set(main, LEFT, object(side)));
-        assert!(vm.store.set(owner, Actor::Mesh, object(mesh)));
-        assert!(vm.store.set(owner, Actor::Inventory, object(watcher)));
-        assert!(vm.store.set(owner, Pawn::SelectedItem, object(watcher)));
+        let (owner, [first, main, side]) = outfit(&mut vm, [FIRST, MAIN, SIDE]);
 
         let equip = [(Attached, FIRST), SEEN, (Raised, FIRST)];
         assert!(switch(&mut vm, owner, Drive::Call, Some(first), &[first], &equip).is_empty());
@@ -360,6 +385,38 @@ fn weapon_switches_replace_bone_attachments_before_inventory_and_bring_up_observ
         assert!(switch(&mut vm, owner, Drive::AnimEnd, Some(first), &[first], &trace).is_empty());
         assert_eq!(vm.store.get(main, PART), Some(Value::Object(None)));
         assert_eq!(vm.store.get(side, PART), Some(Value::Object(None)));
+    }
+    assert!(vm.diagnostics.missing_natives.is_empty());
+}
+
+#[test]
+fn both_hands_lowered_in_one_tick_leave_one_attachment_in_either_actor_order() {
+    use Step::{Attached, PutDown, Raised};
+    let mut vm = attachment_fixture("weapon-both-hands");
+    let idle = vm.intern(IDLE);
+    for titles in [[FIRST, MAIN, SIDE], [FIRST, SIDE, MAIN]] {
+        let (owner, [first, main, side]) = outfit(&mut vm, titles);
+        let trace = [(Attached, MAIN), SEEN, (Raised, SIDE), (Raised, MAIN), (Attached, SIDE)];
+        assert!(switch(&mut vm, owner, Drive::Call, Some(main), &[main, side], &trace).is_empty());
+        let old_parts = [main, side].map(|gun| live_part(&vm, owner, gun));
+        vm.goto_state(main, idle, NameId::NONE).unwrap();
+
+        let reattached = [&dropped(FIRST)[..], &[(Attached, FIRST), SEEN]].concat();
+        let trace = [&dropped(SIDE)[..], &dropped(MAIN), &[(Attached, FIRST), SEEN, (PutDown, MAIN)],
+            &reattached[..], &[(Raised, FIRST)], &reattached[..]].concat();
+        let transient = switch(&mut vm, owner, Drive::TickBoth(side), Some(first), &[first], &trace);
+        let [switched, nested, raised] = transient[..] else { panic!("two attachments should precede the final one: {transient:?}") };
+        assert_eq!(nested, raised);
+        assert_ne!(switched, nested);
+        for part in old_parts {
+            assert_retired(&vm, part);
+        }
+        for (gun, state) in [(first, ACTIVE), (main, DOWN), (side, DOWN)] {
+            assert_eq!(vm.store.name(vm.state_name(gun)), state);
+        }
+        for gun in [main, side] {
+            assert_eq!(vm.store.get(gun, PART), Some(Value::Object(None)));
+        }
     }
     assert!(vm.diagnostics.missing_natives.is_empty());
 }

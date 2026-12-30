@@ -4,6 +4,7 @@ use bevy::render::RenderApp;
 use p2_host::frame_stats::{self, Stat};
 use p2_render::asset_churn::AssetWrites;
 use p2_render::gpu::compiling::CompilingPipelines;
+use p2_unreal::Pointer;
 use std::collections::VecDeque;
 
 const LIMIT: usize = 2048;
@@ -36,6 +37,7 @@ struct Sample {
 
 #[derive(Clone, Copy, Default)]
 struct Pacing {
+    paused: Option<Pointer>,
     age: Option<f64>,
     job: Option<f64>,
     input: Option<f64>,
@@ -44,15 +46,16 @@ struct Pacing {
 
 impl Pacing {
     // Input starts at host collection, not device polling.
-    fn at(now: Instant, report: Option<crate::play::ReportTiming>, ticks: u64, previous: Self) -> Self {
+    fn at(now: Instant, report: Option<crate::play::ReportTiming>, ticks: u64, previous: Self, paused: Option<Pointer>) -> Self {
         let Some(report) = report else { return Self::default() };
         let elapsed = |at| now.saturating_duration_since(at).as_secs_f64() * 1000.0;
         let fresh = ticks > 0;
         Self {
+            paused,
             age: Some(elapsed(report.finished)),
             job: fresh.then(|| report.finished.saturating_duration_since(report.submitted).as_secs_f64() * 1000.0),
             input: if fresh { report.first_input.map(elapsed) } else { None },
-            repeats: if fresh { 0 } else { previous.repeats.saturating_add(1) },
+            repeats: if fresh { 0 } else if paused == previous.paused { previous.repeats.saturating_add(1) } else { 1 },
         }
     }
 }
@@ -129,7 +132,8 @@ pub(super) fn install(app: &mut App) {
         let ticks = vm.wrapping_sub(prev.vm);
         let world = main.get_resource::<Play>().and_then(Play::world);
         let report = world.and_then(crate::play::PlayWorld::report_timing);
-        let pacing = Pacing::at(start, report, ticks, prev.pacing);
+        let paused = world.filter(|w| w.game_paused()).map(crate::play::PlayWorld::pointer);
+        let pacing = Pacing::at(start, report, ticks, prev.pacing, paused);
         if ticks > 0 && world.and_then(crate::play::PlayWorld::weapon_shot).is_some() && p2_host::trace_sink::is_collecting() {
             use p2_host::trace_sink::counter;
             counter("shot frame", f64::from(id));
@@ -209,19 +213,33 @@ pub(super) fn count_views(
     }
 }
 
-fn report_pacing(frames: &VecDeque<Sample>, scratch: &mut Vec<f64>) {
-    let mut distribution = |get: fn(&Pacing) -> Option<f64>| {
+fn pacing_summary(frames: &VecDeque<Sample>, scratch: &mut Vec<f64>, paused: Option<Pointer>) -> Option<String> {
+    let samples = frames.iter().map(|s| s.pacing).filter(|p| p.paused == paused && p.age.is_some());
+    let mut distribution = |get: fn(Pacing) -> Option<f64>| {
         scratch.clear();
-        scratch.extend(frames.iter().filter_map(|s| get(&s.pacing)));
+        scratch.extend(samples.clone().filter_map(get));
         percentiles(scratch)
     };
-    let Some(age) = distribution(|p| p.age) else { return };
+    let age = distribution(|p| p.age)?;
     let job = distribution(|p| p.job);
     let input = distribution(|p| p.input);
-    let active = frames.iter().filter(|s| s.pacing.age.is_some()).count();
-    let repeated = frames.iter().filter(|s| s.pacing.repeats > 0).count();
-    let streak = frames.iter().map(|s| s.pacing.repeats).max().unwrap_or(0);
-    bevy::log::info!("gameplay pacing frames={active} reused={repeated} longest_repeat={streak} ms[p50,p95,p99,max] report_age_at_extract={age:.2?} job={job:.2?} input_to_first_extract={input:.2?}");
+    let active = samples.clone().count();
+    let repeated = samples.clone().filter(|p| p.repeats > 0).count();
+    let streak = samples.map(|p| p.repeats).max().unwrap_or(0);
+    Some(format!("frames={active} reused={repeated} longest_repeat={streak} ms[p50,p95,p99,max] report_age_at_extract={age:.2?} job={job:.2?} input_to_first_extract={input:.2?}"))
+}
+
+fn paused_pacing(frames: &VecDeque<Sample>, scratch: &mut Vec<f64>) -> String {
+    use std::fmt::Write;
+    let mut summary = String::new();
+    if frames.iter().any(|s| s.pacing.paused.is_some()) {
+        for pointer in [Pointer::Drawn, Pointer::System, Pointer::Captured] {
+            if let Some(stats) = pacing_summary(frames, scratch, Some(pointer)) {
+                let _ = write!(summary, " paused[{pointer:?}] {stats}");
+            }
+        }
+    }
+    summary
 }
 
 fn peak_frames(frames: &VecDeque<Sample>, maxima: [f64; 3]) -> impl Iterator<Item = (usize, [bool; 3])> {
@@ -254,11 +272,14 @@ fn report(mut history: ResMut<History>, mut scratch: Local<Vec<f64>>) {
     let prepare = distribution(|s| preparation(&s.stages));
     let flush = distribution(|s| s.stages[10]);
     let over = [8.33, 16.67, 33.33].map(|limit| history.frames.iter().filter(|s| s.ms > limit).count());
+    let paused = paused_pacing(&history.frames, &mut scratch);
     bevy::log::info!(
-        "frame tails n={} dropped={} window_ms={:.2} over[8.33,16.67,33.33]={over:?} ms[p50,p95,p99,max] frame={frame:.2?} sort={sort:.2?} prepare={prepare:.2?} flush={flush:.2?}",
+        "frame tails n={} dropped={} window_ms={:.2} over[8.33,16.67,33.33]={over:?} ms[p50,p95,p99,max] frame={frame:.2?} sort={sort:.2?} prepare={prepare:.2?} flush={flush:.2?}{paused}",
         history.frames.len(), history.dropped, history.elapsed
     );
-    report_pacing(&history.frames, &mut scratch);
+    if let Some(gameplay) = pacing_summary(&history.frames, &mut scratch, None) {
+        bevy::log::info!("gameplay pacing {gameplay}");
+    }
     for (index, [slow, peak_prepare, peak_flush]) in peak_frames(&history.frames, [frame[3], prepare[3], flush[3]]) {
         let s = &history.frames[index];
         let event = if slow { "slow frame" } else { "render spike" };

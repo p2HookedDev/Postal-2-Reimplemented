@@ -78,6 +78,11 @@ impl PlayWorld {
         (self.frame.step, self.frame_time) = (step, step);
     }
 
+    pub(crate) fn report_actors(&mut self, changes: impl IntoIterator<Item = (ObjectId, ActorSnapshot)>) {
+        self.ready = Some(VmFrame { actor_changes: changes.into_iter().collect(), ..VmFrame::default() });
+        assert!(self.present(0));
+    }
+
     pub(crate) fn read_pose(&mut self, actor: ObjectId, pose: Option<ActorPose>) {
         self.frame.poses.insert(actor, pose);
     }

@@ -2,6 +2,9 @@ use super::*;
 use bevy::mesh::{Indices, Mesh3d, PrimitiveTopology};
 use p2_unreal::{Value, classes::Actor};
 
+#[path = "spawned/canvas_pending.rs"]
+mod canvas_pending;
+
 #[path = "spawned/pending.rs"]
 mod pending;
 

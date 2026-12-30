@@ -196,11 +196,11 @@ fn the_look_runs_ahead_only_while_every_tick_turns_alike() {
     let mut rotation = p2_math::Rotator { pitch: 0, yaw: 65000, roll: 0 };
     let view = |rotation, interpolating| p2_unreal::PlayerView { actor: None, location: p2_math::Vector::ZERO, rotation, behind: false, interpolating, cutscene: interpolating, bob_time: 0.0 };
     for interpolating in [true, false] {
-        look.learn(&view(rotation, interpolating));
+        look.learn(&view(rotation, interpolating), None, Some(look.in_flight));
         for _ in 0..LOOK_SAMPLES {
             look.in_flight = [10.0, -4.0];
             rotation = p2_math::Rotator { pitch: rotation.pitch - 80, yaw: rotation.yaw + 200, roll: 0 };
-            look.learn(&view(rotation, interpolating));
+            look.learn(&view(rotation, interpolating), None, Some(look.in_flight));
         }
         if interpolating {
             assert_eq!(look.ahead(rotation, rotation, [5.0, 2.0]), rotation, "a cutscene's own turn is not the mouse's");
@@ -216,7 +216,7 @@ fn the_look_runs_ahead_only_while_every_tick_turns_alike() {
     for _ in 0..2 {
         look.in_flight = [10.0, 0.0];
         rotation.yaw += 900;
-        look.learn(&view(rotation, false));
+        look.learn(&view(rotation, false), None, Some(look.in_flight));
     }
     assert_eq!(look.ahead(rotation, rotation, [5.0, 0.0]).yaw, rotation.yaw);
 }
@@ -273,7 +273,7 @@ fn draw_look(world: &mut World, report: Option<p2_unreal::PlayerView>) -> Transf
     if let Some(view) = report {
         shown.ready = Some(VmFrame { view: Some(view), step: LOOK_TICK, ..VmFrame::default() });
         assert!(shown.present(0), "the report is presented");
-        play.look.track_in_flight(COUNTS_SENT, Some(view), false);
+        play.look.track_in_flight(COUNTS_SENT, Some(&shown.frame), false);
     }
     play.backlog.mouse = COUNTS_WAITING;
     world.run_system_once(look_ahead).expect("the camera is placed");
@@ -335,6 +335,9 @@ fn a_learned_look_ahead_ends_at_the_cut_behind_and_is_learned_anew_in_first_pers
     }
     turn_ahead(&mut world, LOOK_SAMPLES, &mut yaw);
 }
+
+#[path = "play/mouse_turn.rs"]
+mod mouse_turn;
 
 const FRAME_TIME: f32 = 0.0039;
 
@@ -702,4 +705,25 @@ fn a_zone_adopts_the_same_sound_or_a_song_whose_name_holds_its_own() {
     assert!(!sound.adopts(&ZoneSoundName::Sound(ObjectId::from_index(4))));
     assert!(ZoneSoundName::Song("dogpound.ogg".into()).adopts(&ZoneSoundName::Song("dogpound".into())));
     assert!(!sound.adopts(&ZoneSoundName::Song("dogpound".into())));
+}
+
+#[test]
+fn the_paused_menu_keeps_its_report_time_but_loading_and_travel_still_hide_it() {
+    let now = Instant::now();
+    let mut world = PlayWorld::with_actors([]);
+    world.frame.diagnostics.timing = Some(ReportTiming { first_input: Some(now), submitted: now, finished: now });
+    world.frame.paused = true;
+    world.frame.hud.pointer = Pointer::Drawn;
+    assert!(world.report_timing().is_none());
+    world.presented = true;
+    for pointer in [Pointer::Drawn, Pointer::System, Pointer::Captured] {
+        world.frame.hud.pointer = pointer;
+        assert_eq!(world.report_timing().and_then(|report| report.first_input), Some(now));
+    }
+    world.frame.kept.travel = Some("elsewhere".into());
+    assert!(world.report_timing().is_none());
+    world.frame.paused = false;
+    assert!(world.report_timing().is_none());
+    world.frame.kept.travel = None;
+    assert!(world.report_timing().is_some());
 }
