@@ -9,6 +9,8 @@ use crate::world::shader_layers::ShaderLayers;
 use crate::gpu::shaders::add_material;
 use crate::gpu::shaders::{Mark, SkyKey, apply_marks};
 
+mod pane_warmup;
+
 pub type LightmappedMaterial = ExtendedMaterial<StandardMaterial, BakedLight>;
 
 crate::world::shader_layers::layered_extension!(
@@ -44,5 +46,6 @@ pub struct LightmappedPlugin;
 impl Plugin for LightmappedPlugin {
     fn build(&self, app: &mut App) {
         add_material::<LightmappedMaterial>(app, Some(LIGHTMAPPED_FILE));
+        pane_warmup::build(app);
     }
 }

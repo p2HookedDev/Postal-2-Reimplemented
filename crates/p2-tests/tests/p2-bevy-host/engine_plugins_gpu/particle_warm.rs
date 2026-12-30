@@ -23,20 +23,20 @@ use p2_render::hud::menu_background::MenuBackground;
 use super::{common, run_until_compiled, started_engine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Output {
+pub(super) struct Output {
     format: TextureFormat,
     samples: u32,
 }
 
-const CLASSIC: Output = Output { format: TextureFormat::Rgba8UnormSrgb, samples: 1 };
+pub(super) const CLASSIC: Output = Output { format: TextureFormat::Rgba8UnormSrgb, samples: 1 };
 const CLASSIC_4X: Output = Output { samples: 4, ..CLASSIC };
-const MODERN: Output = Output { format: TextureFormat::Rgba16Float, samples: 1 };
+pub(super) const MODERN: Output = Output { format: TextureFormat::Rgba16Float, samples: 1 };
 const SCENE_DEPTH: &str = "DEPTH_PREPASS";
-const FOG: &str = "DISTANCE_FOG";
+pub(super) const FOG: &str = "DISTANCE_FOG";
 const QUIET_FRAMES: usize = 10;
 
 #[derive(Resource)]
-enum Screen {
+pub(super) enum Screen {
     Loading,
     Playing,
 }
@@ -46,12 +46,12 @@ enum SwitchBack {
     InMenu,
 }
 
-fn follow_loading(screen: Res<Screen>, mut hold: ResMut<LoadHold>, pipelines: Res<CompilingPipelines>) {
+pub(super) fn follow_loading(screen: Res<Screen>, mut hold: ResMut<LoadHold>, pipelines: Res<CompilingPipelines>) {
     hold.0 = matches!(*screen, Screen::Loading);
     pipelines.set_shown(!hold.0);
 }
 
-fn graphics(output: Output) -> Settings {
+pub(super) fn graphics(output: Output) -> Settings {
     Settings::read(|query| match query {
         MODERN_GRAPHICS if output == MODERN => "True".to_owned(),
         MSAA => output.samples.to_string(),
@@ -92,7 +92,7 @@ impl Look {
 
     fn made(self, app: &App, output: Output) -> Views {
         let mut views = Views::default();
-        for (_, render) in particles(app, output).filter(|(_, render)| self.is_drawn_by(render)) {
+        for (_, render) in made_for::<ParticleMaterial>(app, output).filter(|(_, render)| self.is_drawn_by(render)) {
             let defines = |name: &'static str| render.fragment.as_ref().is_some_and(|fragment| fragment.shader_defs.contains(&name.into()));
             let count = match (defines(SCENE_DEPTH), defines(FOG)) {
                 (true, _) => &mut views.scene,
@@ -114,12 +114,12 @@ impl Look {
     }
 }
 
-fn pipelines(app: &App) -> impl Iterator<Item = &CachedPipeline> {
+pub(super) fn pipelines(app: &App) -> impl Iterator<Item = &CachedPipeline> {
     app.sub_app(RenderApp).world().resource::<PipelineCache>().pipelines()
 }
 
-fn particles(app: &App, output: Output) -> impl Iterator<Item = (usize, &RenderPipelineDescriptor)> {
-    let ShaderRef::Handle(shader) = ParticleMaterial::fragment_shader() else { panic!("the particle material names no shader handle") };
+pub(super) fn made_for<M: Material>(app: &App, output: Output) -> impl Iterator<Item = (usize, &RenderPipelineDescriptor)> {
+    let ShaderRef::Handle(shader) = M::fragment_shader() else { panic!("the material names no shader handle") };
     pipelines(app).enumerate().filter_map(move |(id, pipeline)| {
         let PipelineDescriptor::RenderPipelineDescriptor(render) = &pipeline.descriptor else { return None };
         let fragment = render.fragment.as_ref().filter(|fragment| fragment.shader == shader)?;
@@ -127,7 +127,7 @@ fn particles(app: &App, output: Output) -> impl Iterator<Item = (usize, &RenderP
     })
 }
 
-fn settle(app: &mut App, mut check: impl FnMut(&App) -> Result<(), String>) {
+pub(super) fn settle(app: &mut App, mut check: impl FnMut(&App) -> Result<(), String>) {
     let (mut made, mut quiet) = (0, 0);
     run_until_compiled(app, |app| {
         let now = pipelines(app).count();
@@ -148,20 +148,20 @@ fn shoot(app: &mut App, look: Look) -> Entity {
     world.spawn((Mesh3d(mesh), MeshMaterial3d(material), NoFrustumCulling)).id()
 }
 
-fn used_by(app: &App, draw: Entity) -> BTreeSet<usize> {
+pub(super) fn used_by(app: &App, draw: Entity) -> BTreeSet<usize> {
     let views = app.sub_app(RenderApp).world().resource::<SpecializedMaterialPipelineCache>();
     views.values().filter_map(|view| view.get(&MainEntity::from(draw))).map(|id| id.id()).collect()
 }
 
-fn switch_in_menu(app: &mut App, target: Output) {
+pub(super) fn switch_in_menu<M: Material>(app: &mut App, target: Output) {
     const WORLD: u64 = 1;
-    let before = particles(app, target).count();
+    let before = made_for::<M>(app, target).count();
     app.insert_resource(MenuBackground::Preparing);
     settle(app, |_| Ok(()));
-    assert_eq!(particles(app, target).count(), before, "the menu warmed {target:?} before switching");
+    assert_eq!(made_for::<M>(app, target).count(), before, "the menu warmed {target:?} before switching");
     app.insert_resource(MenuBackground::Capture { world: WORLD });
     app.update();
-    assert_eq!(particles(app, target).count(), before, "taking the background copy warmed {target:?}");
+    assert_eq!(made_for::<M>(app, target).count(), before, "taking the background copy warmed {target:?}");
     app.insert_resource(MenuBackground::Hold { world: WORLD }).insert_resource(graphics(target));
     settle(app, |_| Ok(()));
 }
@@ -173,12 +173,12 @@ fn check_transition(previous: Output, current: Output, switch: SwitchBack) {
 
     want_particles([&Look::FirstMap.emitter()]);
     settle(&mut app, |app| Look::FirstMap.warmed(app, previous));
-    assert_eq!(particles(&app, current).count(), 0, "the {previous:?} load screen made {current:?} particle pipelines");
+    assert_eq!(made_for::<ParticleMaterial>(&app, current).count(), 0, "the {previous:?} load screen made {current:?} particle pipelines");
 
     app.insert_resource(Screen::Playing);
     settle(&mut app, |_| Ok(()));
     if matches!(switch, SwitchBack::InMenu) {
-        switch_in_menu(&mut app, current);
+        switch_in_menu::<ParticleMaterial>(&mut app, current);
         Look::FirstMap.warmed(&app, current).expect("the first menu switch needs a layout even without a live emitter");
         app.insert_resource(MenuBackground::Live);
     } else {
@@ -188,25 +188,25 @@ fn check_transition(previous: Output, current: Output, switch: SwitchBack) {
     for output in [previous, current] {
         assert_eq!(Look::SecondMap.made(&app, output), Views::default(), "something else makes these pipelines for {output:?}");
     }
-    let before = particles(&app, previous).count();
+    let before = made_for::<ParticleMaterial>(&app, previous).count();
 
     want_particles([&Look::SecondMap.emitter()]);
     app.insert_resource(Screen::Loading);
     settle(&mut app, |app| Look::SecondMap.warmed(app, current));
-    assert_eq!(particles(&app, previous).count(), before, "loading {current:?} made pipelines for {previous:?}");
+    assert_eq!(made_for::<ParticleMaterial>(&app, previous).count(), before, "loading {current:?} made pipelines for {previous:?}");
     app.insert_resource(Screen::Playing);
     settle(&mut app, |_| Ok(()));
-    assert_eq!(particles(&app, previous).count(), before, "revealing {current:?} deferred work for {previous:?} to play");
+    assert_eq!(made_for::<ParticleMaterial>(&app, previous).count(), before, "revealing {current:?} deferred work for {previous:?} to play");
 
     match switch {
         SwitchBack::DuringLoad => {
             app.insert_resource(Screen::Loading);
             settle(&mut app, |app| Look::SecondMap.warmed(app, current));
-            assert_eq!(particles(&app, previous).count(), before, "re-entering the load screen revived {previous:?}");
+            assert_eq!(made_for::<ParticleMaterial>(&app, previous).count(), before, "re-entering the load screen revived {previous:?}");
             app.insert_resource(graphics(previous));
             settle(&mut app, |_| Ok(()));
         }
-        SwitchBack::InMenu => switch_in_menu(&mut app, previous),
+        SwitchBack::InMenu => switch_in_menu::<ParticleMaterial>(&mut app, previous),
     }
     Look::SecondMap.warmed(&app, previous).expect("returning to a known output left the new shot cold");
 
@@ -222,7 +222,7 @@ fn check_transition(previous: Output, current: Output, switch: SwitchBack) {
                 let skipped = pipelines(app).nth(id).map(CachedPipeline::skipped_phase_items);
                 assert_eq!(skipped.as_ref(), held.get(id), "the first {output:?} shot waited for #{id}, skips now and under the load screen");
             }
-            let drawn: BTreeSet<usize> = particles(app, output).filter(|(id, render)| used.contains(id) && Look::SecondMap.is_drawn_by(render)).map(|(id, _)| id).collect();
+            let drawn: BTreeSet<usize> = made_for::<ParticleMaterial>(app, output).filter(|(id, render)| used.contains(id) && Look::SecondMap.is_drawn_by(render)).map(|(id, _)| id).collect();
             if !used.is_empty() && drawn == used { Ok(()) } else { Err(format!("the {output:?} shot uses {used:?}, of which {drawn:?} draw its look")) }
         });
         let live: Vec<_> = sprites.iter(app.world()).map(|(entity, _)| entity).collect();

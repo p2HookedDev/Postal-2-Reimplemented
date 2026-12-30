@@ -15,6 +15,8 @@ mod opaque;
 mod particle_warm;
 #[path = "engine_plugins_gpu/threaded.rs"]
 mod threaded;
+#[path = "engine_plugins_gpu/translucent.rs"]
+mod translucent;
 
 use std::time::{Duration, Instant};
 
