@@ -12,6 +12,9 @@ const PAWN: &str = "Pawn";
 const CONTROLLER: &str = "Controller";
 const LEVEL: &str = "LevelInfo";
 
+#[path = "landing_tests/friction.rs"]
+mod friction;
+
 #[path = "landing_tests/release.rs"]
 mod release;
 

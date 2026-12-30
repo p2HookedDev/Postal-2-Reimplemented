@@ -473,6 +473,10 @@ fn script_int(text: &str) -> i32 {
     p2_package::atoi(text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']))
 }
 
+fn script_hundredths(value: f32) -> f64 {
+    (f64::from(value) * 100.0).round() / 100.0
+}
+
 fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, Error> {
     let to = match to {
         PrimCast::ToStrOr(zero) if value == Value::Int(0) => return Ok(Value::Str(zero.into())),
@@ -488,6 +492,7 @@ fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, E
         (PrimCast::ToBool, Value::Struct(_) | Value::Vector(_)) => Value::Bool(natives::vec3(Some(&value)) != Vector::ZERO),
         (PrimCast::VectorToStr, Value::Struct(_) | Value::Vector(_) | Value::Rotator(_)) => {
             let Vector { x, y, z } = natives::vec3(Some(&value));
+            let [x, y, z] = [x, y, z].map(script_hundredths);
             Value::Str(format!("{x:.2},{y:.2},{z:.2}").into())
         }
         (PrimCast::ToStr, Value::Struct(_) | Value::Vector(_) | Value::Rotator(_)) => {
@@ -515,7 +520,7 @@ fn cast<L: LoaderRef>(vm: &Vm<L>, to: PrimCast, value: Value) -> Result<Value, E
         (PrimCast::ToBool, Value::Name(n)) => Value::Bool(*n != NameId::NONE),
         (PrimCast::ToBool, _) => Value::Bool(truthy(&value)),
         (PrimCast::ToStr | PrimCast::VectorToStr, Value::Float(v)) => Value::Str(natives::built_text(|text| {
-            let _ = write!(text, "{v:.2}");
+            let _ = write!(text, "{:.2}", script_hundredths(*v));
         })),
         (PrimCast::ToStr | PrimCast::VectorToStr, Value::Bool(v)) => Value::Str(if *v { "True" } else { "False" }.into()),
         (PrimCast::ToStr | PrimCast::VectorToStr, Value::Name(n)) => Value::Str(vm.store.name(*n).into()),

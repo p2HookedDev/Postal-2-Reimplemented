@@ -1,6 +1,6 @@
 use p2_math::Vector;
 
-use crate::Hit;
+use crate::{Hit, HitSurface};
 
 pub(super) fn pull_back_fraction(length: f32, units: f32) -> f32 {
     if length > 1e-6 { units / length } else { 0.0 }
@@ -29,6 +29,10 @@ pub enum Primitive {
 }
 
 pub fn segment_cylinder(start: Vector, end: Vector, center: Vector, radius: f32, height: f32) -> Option<Hit> {
+    cylinder_contact(start, end, center, radius, height).map(|(hit, _)| hit)
+}
+
+pub fn cylinder_contact(start: Vector, end: Vector, center: Vector, radius: f32, height: f32) -> Option<(Hit, Option<HitSurface>)> {
     let (d, s) = (end - start, start - center);
     let a = d[0] * d[0] + d[1] * d[1];
     let b = 2.0 * (s[0] * d[0] + s[1] * d[1]);
@@ -37,7 +41,8 @@ pub fn segment_cylinder(start: Vector, end: Vector, center: Vector, radius: f32,
         if d[0] * s[0] + d[1] * s[1] >= -0.1 {
             return None;
         }
-        return Some(Hit { time: 0.0, location: start, normal: Vector::new(s[0], s[1], 0.0).safe_normal() });
+        let hit = Hit { time: 0.0, location: start, normal: Vector::new(s[0], s[1], 0.0).safe_normal() };
+        return Some((hit, Some(HitSurface::FirstSkin)));
     }
     let (circle_in, circle_out) = if a < 1e-6 {
         if c > 0.0 {
@@ -75,7 +80,7 @@ pub fn segment_cylinder(start: Vector, end: Vector, center: Vector, radius: f32,
         let length = x.hypot(y).max(1e-6);
         Vector::new(x / length, y / length, 0.0)
     };
-    Some(Hit { time, location, normal })
+    Some((Hit { time, location, normal }, None))
 }
 
 pub fn world_to_local(point: Vector, location: Vector, axes: &[Vector; 3], scale: Vector, pre_pivot: Vector) -> Option<Vector> {

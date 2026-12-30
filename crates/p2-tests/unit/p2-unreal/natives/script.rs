@@ -1,4 +1,5 @@
-use p2_test_package::{PackageBuilder, PropertyType, Script};
+use p2_script::flags::CPF_EDIT;
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script};
 
 use super::*;
 
@@ -185,6 +186,78 @@ fn set_property_text_imports_as_retail_and_lists_export_quoted() {
     assert_eq!(set(&mut vm, "Items", "(1, 2)"), Some(Value::Array(vec![Value::Int(1), Value::Int(0)])));
     assert_eq!(set(&mut vm, "Items", "(4,5)"), Some(Value::Array(vec![Value::Int(4), Value::Int(5)])));
     assert_eq!(reflect_native(&mut vm, group::Reflect::GetPropertyText, Some(thing), &[s("Items")]).unwrap(), Some(s("(4,5)")));
+}
+
+const WEAPONS: &str = "Inventory";
+const ITEMS: [&str; 2] = ["PistolWeapon", "BatonWeapon"];
+const BASE_PACKAGE: &str = "Postal2Game";
+const PAWN: &str = "P2Pawn";
+const ACTORS: &str = "BasePeople";
+const PERSON: &str = "PersonPawn";
+const RANDOM: &str = "bAllowRandomGuns";
+const FORCE: &str = "bForceRandomGuns";
+const EQUIPMENT: &str = "BaseEquipment";
+
+fn pawn_with_equipment(dir: &str) -> (Vm<Arc<p2_package::Loader>>, ObjectId) {
+    let mut weapons = PackageBuilder::new(WEAPONS);
+    for name in ITEMS {
+        weapons.class(name, None);
+    }
+    let mut game = PackageBuilder::new(BASE_PACKAGE);
+    let entry = game.struct_type("PawnWeaponClassStruct");
+    game.property(entry, "weaponclass", PropertyType::Class, CPF_EDIT);
+    let base = game.class(PAWN, None);
+    game.array_property(base, EQUIPMENT, PropertyType::Struct(entry), CPF_EDIT);
+    let mut people = PackageBuilder::new(ACTORS);
+    let parent = people.import(BASE_PACKAGE, (p2_package::NAME_CORE, p2_package::NAME_CLASS), PAWN);
+    let class = people.class(PERSON, Some(parent));
+    for name in [RANDOM, FORCE] {
+        people.property(class, name, PropertyType::Bool, CPF_EDIT);
+    }
+    people.default_value(class, RANDOM, DefaultValue::Bool(true));
+    let mut vm = load(&[weapons, game, people], dir);
+    let class = vm.find_class(ACTORS, PERSON).unwrap();
+    let pawn = vm.new_object(class, None);
+    (vm, pawn)
+}
+
+fn check_property(vm: &mut Vm<Arc<p2_package::Loader>>, object: ObjectId, name: &str, expected: &str) {
+    let actual = vm.call_native("GetPropertyText", Some(object), &mut [s(name)]).unwrap();
+    assert_eq!(actual, Some(s(expected)), "{name}");
+}
+
+#[test]
+fn inherited_struct_arrays_export_every_class_reference_and_none() {
+    let (mut vm, pawn) = pawn_with_equipment("equipment-text");
+    let [pistol, baton] = ITEMS.map(|name| {
+        let class = vm.find_class(WEAPONS, name).unwrap();
+        Some(vm.class_object(class))
+    });
+    for (classes, expected) in [
+        (vec![], "()"),
+        (vec![None], "((weaponclass=None))"),
+        (vec![pistol, None, baton], "((weaponclass=Class'Inventory.PistolWeapon'),(weaponclass=None),(weaponclass=Class'Inventory.BatonWeapon'))"),
+        (vec![baton, None], "((weaponclass=Class'Inventory.BatonWeapon'),(weaponclass=None))"),
+    ] {
+        let entries = classes.into_iter().map(|class| Value::Struct(vec![Value::Object(class)])).collect();
+        assert!(vm.store.set(pawn, EQUIPMENT, Value::Array(entries)));
+        for name in [EQUIPMENT, "baseequipment"] {
+            check_property(&mut vm, pawn, name, expected);
+        }
+    }
+}
+
+#[test]
+fn unset_properties_export_their_defaults_and_missing_ones_export_nothing() {
+    let (mut vm, pawn) = pawn_with_equipment("unset-text");
+    for (name, expected) in [(EQUIPMENT, "()"), (RANDOM, "True"), (FORCE, "False"), ("bRandomGuns", "")] {
+        check_property(&mut vm, pawn, name, expected);
+    }
+    assert!(vm.store.set(pawn, RANDOM, Value::Bool(false)));
+    assert!(vm.store.set(pawn, FORCE, Value::Bool(true)));
+    for (name, expected) in [(RANDOM, "False"), (FORCE, "True")] {
+        check_property(&mut vm, pawn, name, expected);
+    }
 }
 
 #[test]

@@ -14,6 +14,7 @@ const ENGINE: &str = "Engine";
 const FLOOR: &str = "Floor";
 const MOVER: &str = "Mover";
 const ACTOR: &str = "Actor";
+const FLUID: &str = "FluidSurfaceInfo";
 
 fn surface_vm(package: &PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
     let dir = package.write_to_temp(tag).unwrap();
@@ -250,3 +251,67 @@ fn mesh_trace_follows_live_skins_section_materials_and_the_class_default() {
     assert_eq!(hit, Value::Object(Some(mover)));
     assert_eq!(material, Value::Object(None));
 }
+
+const TRACE_FLAGS: [crate::native::Field<bool>; 4] = [classes::Actor::bCollideActors, classes::Actor::bProjTarget, classes::Actor::bBlockZeroExtentTraces, classes::Actor::bBlockNonZeroExtentTraces];
+
+fn trace_actor(package: &mut PackageBuilder) -> i32 {
+    let vector = package.struct_type("Vector");
+    for axis in ["X", "Y", "Z"] {
+        package.property(vector, axis, PropertyType::Float, 0);
+    }
+    let base = package.class(ACTOR, None);
+    package.property(base, classes::Actor::Location.declared().name, PropertyType::Struct(vector), 0);
+    for flag in TRACE_FLAGS {
+        package.property(base, flag.declared().name, PropertyType::Bool, 0);
+    }
+    package.array_property(base, classes::Actor::Skins.declared().name, PropertyType::Object, 0);
+    base
+}
+
+#[test]
+fn fluid_trace_reports_the_live_first_skin_for_lines_and_boxes() {
+    let mut package = PackageBuilder::new(ENGINE);
+    let base = trace_actor(&mut package);
+    let surface = package.class(FLUID, Some(base));
+    package.property(surface, classes::FluidSurfaceInfo::FluidGridSpacing.declared().name, PropertyType::Float, 0);
+    let sides = [classes::FluidSurfaceInfo::FluidXSize, classes::FluidSurfaceInfo::FluidYSize];
+    for side in sides {
+        package.property(surface, side.declared().name, PropertyType::Int, 0);
+    }
+    package.class(MATERIAL, None);
+    let mut vm = surface_vm(&package, "fluid-trace-skins");
+    let class = vm.find_class(ENGINE, FLUID).unwrap();
+    let fluid = vm.new_object(class, None);
+    for flag in TRACE_FLAGS {
+        assert!(vm.store.set(fluid, flag, Value::Bool(true)));
+    }
+    assert!(vm.store.set(fluid, classes::FluidSurfaceInfo::FluidGridSpacing, Value::Float(8.0)));
+    for side in sides {
+        assert!(vm.store.set(fluid, side, Value::Int(5)));
+    }
+    let material = vm.find_class(ENGINE, MATERIAL).unwrap();
+    let [first, second] = [(); 2].map(|()| Some(vm.new_object(material, None)));
+    let [start, end] = [10.0, -10.0].map(|z| Value::Vector(Vector::new(0.0, 0.0, z)));
+    for extent in [Vector::ZERO, Vector::new(2.0, 2.0, 2.0)] {
+        let query = |actors| [Value::Map, Value::Map, end.clone(), start.clone(), Value::Bool(actors), Value::Vector(extent), Value::Object(second)];
+        for (skins, expected) in [
+            (vec![first, second], first),
+            (vec![second, first], second),
+            (vec![None, second], None),
+            (vec![], None),
+            (vec![first], first),
+        ] {
+            assert!(vm.store.set(fluid, classes::Actor::Skins, Value::Array(skins.iter().copied().map(Value::Object).collect())));
+            let mut args = query(true);
+            let hit = vm.trace_native(group::Trace::Trace, None, &mut args).unwrap().unwrap();
+            assert_eq!(hit, Value::Object(Some(fluid)), "extent {extent:?}, skins {skins:?}");
+            assert_eq!(args[6], Value::Object(expected), "extent {extent:?}, skins {skins:?}");
+        }
+        let mut args = query(false);
+        assert_eq!(vm.trace_native(group::Trace::Trace, None, &mut args).unwrap(), Some(Value::Object(None)));
+        assert_eq!(args[6], Value::Object(None));
+    }
+}
+
+#[path = "surfaces/cylinders.rs"]
+mod cylinders;

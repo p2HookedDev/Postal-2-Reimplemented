@@ -90,6 +90,11 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         self.last_url = if restoring { self.level_url.clone() } else { url };
+        if !restoring && self.viewport().is_none() && crate::is_entry_map(&self.level_url.map)
+            && let Err(error) = self.spawn_progress_controller()
+        {
+            errors.push((self.level_url.map.clone(), classes::GameEngine::ProgressBarController.declared().name, error));
+        }
         errors
     }
 

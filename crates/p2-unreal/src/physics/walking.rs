@@ -70,7 +70,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             if !ledge.must_jump && floor.time < 1.0 && floor.normal[2] >= MIN_FLOOR_Z {
                 if floor.normal[2] < 1.0 && floor.normal[2] * friction < SLOPE_SLIDE_FRICTION {
-                    let slide = gravity * (delta * delta / (2.0 * friction.max(MIN_SLOPE_FRICTION)));
+                    let slide = self.gravity_of(pawn) * delta / (2.0 * friction.max(MIN_SLOPE_FRICTION)) * delta;
                     let slip = slide - (floor.normal * slide.dot(floor.normal));
                     if slip.dot(slide) >= 0.0 {
                         self.move_actor(pawn, slip, Bases::Block)?;

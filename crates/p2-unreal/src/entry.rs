@@ -1,6 +1,11 @@
 use std::collections::BTreeSet;
 
-use crate::{Error, LoaderRef, ObjectId, TravelUrl, Vm, actors, hash, world};
+use crate::classes::{Actor, GameEngine};
+use crate::{Error, LoaderRef, ObjectId, TravelUrl, Value, Vm, actors, hash, world};
+
+const ENGINE: &str = "Engine";
+const LOADING_VIEW: &str = "LevelLoadingView";
+const PLAYER_CONTROLLER: &str = "PlayerController";
 
 pub const ENTRY_MAP: &str = "Entry";
 
@@ -75,7 +80,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.load_package(ENTRY_MAP);
         let Some(map) = self.loader.loaded_id(ENTRY_MAP) else { return Ok(Vec::new()) };
-        let game_class = self.find_class("Engine", "GameInfo")?;
+        let game_class = self.find_class(ENGINE, "GameInfo")?;
         self.swap_entry();
         let started = self.begin_play(map, game_class, "").map(|mut errors| {
             errors.extend(self.finish_load());
@@ -86,6 +91,25 @@ impl<L: LoaderRef> Vm<L> {
             self.release_entry();
         }
         started
+    }
+
+    pub(crate) fn spawn_progress_controller(&mut self) -> Result<(), Error> {
+        let Some(view_class) = self.class_export(ENGINE, LOADING_VIEW).ok().and_then(|key| self.store.class_ids.get(&key).copied()) else {
+            return Ok(());
+        };
+        let view = self.actors().find(|&actor| {
+            !self.store.is_deleted(actor) && self.store.object(actor).class.is_some_and(|class| self.store.ancestors(class).any(|base| base == view_class))
+        });
+        let Some(view) = view else { return Ok(()) };
+        let engine = self.engine()?;
+        if self.store.read_or(engine, GameEngine::ProgressBarController, None).is_some() {
+            return Ok(());
+        }
+        let class = self.find_class(ENGINE, PLAYER_CONTROLLER)?;
+        let pose = [self.store.get(view, Actor::Location), self.store.get(view, Actor::Rotation)];
+        let controller = self.spawn(class, None, pose)?;
+        self.store.set(engine, GameEngine::ProgressBarController, Value::Object(controller));
+        Ok(())
     }
 
     pub(crate) fn tick_entry(&mut self, real: f32, errors: &mut Vec<(String, Error)>) {

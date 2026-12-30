@@ -190,6 +190,38 @@ fn float_casts_truncate_to_a_signed_word_before_byte_narrowing() {
     }
 }
 
+const TWO_DECIMAL_TEXTS: [(f32, &str); 19] = [
+    (0.125, "0.13"), (-0.125, "-0.13"), (0.625, "0.63"), (-0.625, "-0.63"), (0.375, "0.38"), (-0.375, "-0.38"),
+    (-1445.125, "-1445.13"), (1_048_575.0 + 0.125, "1048575.13"),
+    (0.125_f32.next_down(), "0.12"), (0.125_f32.next_up(), "0.13"),
+    ((-0.125_f32).next_up(), "-0.12"), ((-0.125_f32).next_down(), "-0.13"),
+    (0.145, "0.14"), (1.005, "1.00"), (2.675, "2.67"),
+    (0.0, "0.00"), (-0.0, "-0.00"), (-0.001, "-0.00"),
+    (1.0e15, "999999986991104.00"),
+];
+
+#[test]
+fn float_text_rounds_exact_ties_away_from_zero() {
+    let vm = Vm::new(Arc::new(Loader::new(&std::env::temp_dir(), &[]).unwrap()));
+    for (input, expected) in TWO_DECIMAL_TEXTS {
+        assert_eq!(cast(&vm, PrimCast::of(0x55), Float(input)).unwrap(), text(expected), "{input:?}");
+    }
+}
+
+#[test]
+fn vector_text_rounds_exact_ties_away_from_zero_on_every_axis() {
+    let vm = Vm::new(Arc::new(Loader::new(&std::env::temp_dir(), &[]).unwrap()));
+    for (input, expected) in TWO_DECIMAL_TEXTS {
+        for (vector, expected) in [
+            (vector(input, 1.0, 2.0), format!("{expected},1.00,2.00")),
+            (vector(1.0, input, 2.0), format!("1.00,{expected},2.00")),
+            (vector(1.0, 2.0, input), format!("1.00,2.00,{expected}")),
+        ] {
+            assert_eq!(cast(&vm, PrimCast::of(0x58), vector).unwrap(), text(&expected), "{input:?}");
+        }
+    }
+}
+
 #[test]
 fn prefix_casts_and_empty_context_values() {
     let vm = Vm::new(Arc::new(Loader::new(&std::env::temp_dir(), &[]).unwrap()));

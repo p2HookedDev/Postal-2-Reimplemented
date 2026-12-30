@@ -1,5 +1,6 @@
 use super::*;
 
+mod controller;
 mod interactions;
 
 #[test]
@@ -18,7 +19,7 @@ fn address_url_uses_configured_host_and_port() {
     let loader = p2_package::Loader::default();
     let mut vm = Vm::new(&loader);
     vm.add_config(crate::config::SYSTEM, p2_package::Ini::parse("[URL]\nHost=local.test\nPort=9123\n"));
-    assert_eq!(vm.call_native(ADDRESS, None, &mut []).unwrap(), Some(crate::Value::Str("local.test:9123".into())));
+    assert_eq!(vm.call_native(ADDRESS, None, &mut []).unwrap(), Some(Value::Str("local.test:9123".into())));
 }
 
 #[test]

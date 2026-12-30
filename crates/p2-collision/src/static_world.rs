@@ -27,6 +27,7 @@ pub enum HitSurface {
     Bsp(usize),
     Terrain(usize, usize),
     Mesh(u32),
+    FirstSkin,
 }
 
 #[derive(Clone)]

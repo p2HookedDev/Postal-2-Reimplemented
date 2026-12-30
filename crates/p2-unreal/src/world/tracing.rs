@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use p2_assets::{layer_alpha, read_palette, read_static_mesh_materials, read_texture};
-use p2_collision::{Hit, HitSurface, LineShape, StaticCylinder, StaticShape, Struck, line_pull_back_units, mesh_box_check_at, mesh_line_check_at, pull_back, pull_back_units, segment_cylinder, segment_near_box};
+use p2_collision::{Hit, HitSurface, LineShape, StaticCylinder, StaticShape, Struck, cylinder_contact, line_pull_back_units, mesh_box_check_at, mesh_line_check_at, pull_back, pull_back_units, segment_near_box};
 use p2_math::Vector;
 use p2_script::{Objects, Source};
 use crate::native_id::group;
@@ -397,12 +397,16 @@ impl<L: LoaderRef> Vm<L> {
                     Some(pull_back(start, end, hit, units))
                 })
             } else if self.store.is_a(actor, self.script.lookups.class_names.fluid_surface_info) {
+                surface = Some(HitSurface::FirstSkin);
                 let height = self.store.vector(actor, classes::Actor::Location)[2];
                 crate::collision::fluid_line_check(self.fluid_bounds(actor), height, start, end, extent)
             } else {
                 let radius = self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0) + extent.x.max(extent.y);
                 let height = self.store.read_or(actor, classes::Actor::CollisionHeight, 0.0) + extent.z;
-                segment_cylinder(start, end, self.store.vector(actor, classes::Actor::Location), radius, height).map(|hit| pull_back(start, end, hit, CYLINDER_PULL_BACK * actor_share * length))
+                cylinder_contact(start, end, self.store.vector(actor, classes::Actor::Location), radius, height).map(|(hit, contact)| {
+                    surface = contact;
+                    pull_back(start, end, hit, CYLINDER_PULL_BACK * actor_share * length)
+                })
             };
             if let Some(hit) = hit.filter(|hit| hit.time <= reach)
                 && visit(Some(actor), hit, surface)
@@ -453,6 +457,7 @@ impl<L: LoaderRef> Vm<L> {
                 Some(HitSurface::Terrain(x, y)) => actor.and_then(|terrain| self.terrain_material(terrain, (x, y))),
                 Some(HitSurface::Bsp(node)) => self.bsp_material(node, hit.location),
                 Some(HitSurface::Mesh(slot)) => actor.and_then(|actor| self.mesh_material(actor, slot as usize)),
+                Some(HitSurface::FirstSkin) => actor.and_then(|actor| self.trace_skin(actor, 0)),
                 None => None,
             };
             args[6] = Value::Object(material);
@@ -502,9 +507,14 @@ impl<L: LoaderRef> Vm<L> {
         Some(id)
     }
 
+    fn trace_skin(&mut self, actor: ObjectId, slot: usize) -> Option<ObjectId> {
+        let skin = self.store.objects_of(actor, classes::Actor::Skins).nth(slot)??;
+        self.load_stub(skin);
+        Some(skin)
+    }
+
     fn mesh_material(&mut self, mesh_actor: ObjectId, slot: usize) -> Option<ObjectId> {
-        if let Some(Value::Object(Some(skin))) = self.store.element_of(mesh_actor, classes::Actor::Skins, slot) {
-            self.load_stub(skin);
+        if let Some(skin) = self.trace_skin(mesh_actor, slot) {
             return Some(skin);
         }
         let mesh = self.store.read_or(mesh_actor, classes::Actor::StaticMesh, None)?;
