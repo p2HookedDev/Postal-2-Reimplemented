@@ -63,6 +63,14 @@ impl<L: LoaderRef> Vm<L> {
         self.store.read_or(player, classes::Controller::Pawn, None).filter(usable).unwrap_or(player)
     }
 
+    pub fn audio_target(&mut self, view: crate::PlayerView) -> Option<ObjectId> {
+        self.viewport_actor(self.player())
+            .filter(|&player| !self.store.is_deleted(player))
+            .map(|player| self.view_target(player))
+            .filter(|&target| !self.store.is_deleted(target))
+            .or_else(|| view.actor.filter(|&actor| !self.store.is_deleted(actor)))
+    }
+
     pub(crate) fn view_target(&mut self, player: ObjectId) -> ObjectId {
         if let Some(target) = self.store.read_or(player, classes::PlayerController::ViewTarget, None) {
             return target;

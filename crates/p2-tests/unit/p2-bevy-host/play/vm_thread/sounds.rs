@@ -5,7 +5,8 @@ use bevy::ecs::{system::SystemState, world::World};
 use p2_assets::poly_flags;
 use p2_particles::CollisionSound;
 use p2_render_cpu::LightType;
-use p2_test_package::{PackageBuilder, PropertyType, compact};
+use p2_script::flags::{CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM, FUNC_EVENT};
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script, compact, token::Token};
 use p2_unreal::{ESoundOcclusion, PlayerView, Value};
 
 const EXTRA_SONGS: &str = r"..\ExtraMusic\*.ogg";
@@ -81,6 +82,13 @@ const RAW_REACH: f32 = SOUND_RADIUS * AUDIO_MAX_RADIUS_MULTIPLIER;
 const ONE_PORTAL_REACH: f32 = 850.0;
 const OPEN_LANE: Vector = Vector::new(-100.0, 50.0, 0.0);
 const WALLED_LANE: Vector = Vector::new(-100.0, -50.0, 0.0);
+const FAR_SIDE: Vector = Vector::new(100.0, 50.0, 0.0);
+const WALL_CORNERS: [[f32; 3]; 3] = [[10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, -10.0, 0.0]];
+const WALL_CENTRE: Vector = Vector::new(15.0, -5.0, 0.0);
+const ROOMS_MODEL: &str = "RoomsModel";
+const STREET_SONG: &str = "street";
+const CELLAR_SONG: &str = "cellar";
+const NEW_PLAYER: &str = "NewPlayer";
 const CLANG: &str = "Fixture.Clang";
 const CRACK: &str = "Fixture.Crack";
 const HUM: &str = "Fixture.Hum";
@@ -100,7 +108,7 @@ fn put_compacts(out: &mut Vec<u8>, values: &[i32]) {
     }
 }
 
-fn rooms_model() -> Vec<u8> {
+fn rooms_model(far_zone_info: i32) -> Vec<u8> {
     const PRIMITIVE_SIZE: usize = 41;
     const UNREAD_NODE_BYTES: usize = 32;
     const NOT_CSG: u8 = 0x01;
@@ -114,9 +122,11 @@ fn rooms_model() -> Vec<u8> {
     ];
 
     let mut out = vec![0; PRIMITIVE_SIZE];
-    for _vectors_then_points in 0..2 {
-        compact(&mut out, 1);
-        put_floats(&mut out, &[0.0; 3]);
+    let origin = [0.0; 3];
+    let [a, b, c] = WALL_CORNERS;
+    for list in [&[origin][..], &[origin, a, b, c]] {
+        compact(&mut out, list.len() as i32);
+        put_floats(&mut out, list.as_flattened());
     }
     compact(&mut out, 1 + wall.len() as i32);
     for (plane, flags, [back, front], zones) in std::iter::once(portal).chain(wall) {
@@ -127,7 +137,7 @@ fn rooms_model() -> Vec<u8> {
         put_compacts(&mut out, &[vert_pool, surface, back, front, coplanar, collision_bound, render_bound]);
         out.extend([0; UNREAD_NODE_BYTES]);
         out.extend(zones);
-        let num_vertices = 0;
+        let num_vertices = if flags == NOT_CSG { 0 } else { WALL_CORNERS.len() as u8 };
         out.push(num_vertices);
         let (leaves, section, first_vertex, light_map) = ([NONE; 2], NONE, 0, NONE);
         put_ints(&mut out, &[leaves[0], leaves[1], section, first_vertex, light_map]);
@@ -142,11 +152,15 @@ fn rooms_model() -> Vec<u8> {
     put_floats(&mut out, &plane);
     put_floats(&mut out, &light_map_scale);
 
-    let (verts, shared_sides, zones) = (EMPTY, 0, i32::from(FAR_ZONE) + 1);
-    compact(&mut out, verts);
+    compact(&mut out, WALL_CORNERS.len() as i32);
+    for point in 1..=WALL_CORNERS.len() as i32 {
+        put_compacts(&mut out, &[point, NONE]);
+    }
+    let (shared_sides, zones) = (0, i32::from(FAR_ZONE) + 1);
     put_ints(&mut out, &[shared_sides, zones]);
-    for _zone in 0..zones {
-        let (actor, connectivity, visibility, last_render_time) = (0, EMPTY, EMPTY, 0.0);
+    for zone in 0..zones {
+        let actor = if zone == i32::from(FAR_ZONE) { far_zone_info } else { 0 };
+        let (connectivity, visibility, last_render_time) = (EMPTY, EMPTY, 0.0);
         compact(&mut out, actor);
         put_ints(&mut out, &[connectivity, visibility]);
         put_floats(&mut out, &[last_render_time]);
@@ -196,10 +210,25 @@ fn put_thud(package: &mut PackageBuilder) {
     package.native_data(thud, sound(start + SILENT_WAV.len()));
 }
 
+fn put_login(package: &mut PackageBuilder, game: i32) {
+    let player = package.property(game, NEW_PLAYER, PropertyType::Object, 0);
+    let login = package.function(game, "Login", FUNC_EVENT);
+    for (name, ty, flags) in [
+        ("Portal", PropertyType::Str, CPF_PARM),
+        ("Options", PropertyType::Str, CPF_PARM),
+        ("Error", PropertyType::Str, CPF_PARM | CPF_OUT_PARM),
+        ("ReturnValue", PropertyType::Object, CPF_PARM | CPF_RETURN_PARM),
+    ] {
+        package.property(login, name, ty, flags);
+    }
+    package.script(login, Script::new().token(Token::Return).token(Token::InstanceVariable).object(player));
+}
+
 struct Rooms {
     sim: Simulation,
     pawn: ObjectId,
     hum: ObjectId,
+    cellar: ObjectId,
 }
 
 impl Rooms {
@@ -207,8 +236,7 @@ impl Rooms {
         use classes::Actor;
         let mut package = PackageBuilder::new(ROOMS);
         let model_class = package.class("Model", None);
-        let model = package.object(model_class, "RoomsModel");
-        package.native_data(model, rooms_model());
+        let model = package.object(model_class, ROOMS_MODEL);
         let level_class = package.class("Level", None);
         let level = package.object(level_class, "RoomsLevel");
         package.native_data(level, rooms_level(model));
@@ -232,19 +260,34 @@ impl Rooms {
             (Actor::SoundVolume.declared().name, PropertyType::Byte),
             (Actor::LightType.declared().name, PropertyType::Byte),
             (Actor::LightBrightness.declared().name, PropertyType::Float),
+            (Actor::Brush.declared().name, PropertyType::Object),
+            (Actor::DrawScale.declared().name, PropertyType::Float),
+            (Actor::DrawScale3D.declared().name, PropertyType::Struct(vector)),
         ] {
             package.property(actor, name, ty, 0);
         }
-        let info = package.class(classes::LevelInfo::Game.class().name, Some(actor));
+        let zone_info = package.class(classes::ZoneInfo::ZoneSounds.class().name, Some(actor));
+        let info = package.class(classes::LevelInfo::Game.class().name, Some(zone_info));
+        let volume = package.class(classes::Volume::ZoneSounds.class().name, Some(actor));
+        package.default_value(volume, Actor::DrawScale.declared().name, DefaultValue::Float(1.0));
+        package.default_value(volume, Actor::DrawScale3D.declared().name, DefaultValue::Vector([1.0; 3]));
         let zone_sound = package.struct_type("ZoneSound");
         for (member, ty) in [("Sound", PropertyType::Object), ("Song", PropertyType::Str), ("Volume", PropertyType::Float), ("FadeInTime", PropertyType::Float), ("FadeOutTime", PropertyType::Float)] {
             package.property(zone_sound, member, ty, 0);
         }
-        package.array_property(info, classes::ZoneInfo::ZoneSounds.declared().name, PropertyType::Struct(zone_sound), 0);
-        package.property(info, Actor::SoundPitch.declared().name, PropertyType::Byte, 0);
+        for (owner, field) in [(zone_info, classes::ZoneInfo::ZoneSounds), (volume, classes::Volume::ZoneSounds)] {
+            package.array_property(owner, field.declared().name, PropertyType::Struct(zone_sound), 0);
+        }
+        package.property(zone_info, Actor::SoundPitch.declared().name, PropertyType::Byte, 0);
+        package.property(info, classes::LevelInfo::Game.declared().name, PropertyType::Object, 0);
         package.object(info, "MapLevel");
+        let cellar = package.object(zone_info, "Cellar");
+        package.native_data(model, rooms_model(cellar));
         let game_name = classes::GameInfo::bGameHighDetail.class().name;
-        package.class(game_name, Some(actor));
+        let game = package.class(game_name, Some(actor));
+        put_login(&mut package, game);
+        let controller = package.class(classes::PlayerController::ViewTarget.class().name, Some(actor));
+        package.property(controller, classes::PlayerController::ViewTarget.declared().name, PropertyType::Object, 0);
         let emitter = package.class(classes::Emitter::Emitters.class().name, Some(actor));
         package.array_property(emitter, classes::Emitter::Emitters.declared().name, PropertyType::Object, 0);
         let particle_sound = package.struct_type("ParticleSound");
@@ -271,7 +314,61 @@ impl Rooms {
         let class = vm.find_class(ROOMS, actor_name).unwrap();
         let pawn = vm.new_object(class, None);
         let hum = vm.stub(HUM, "Sound");
-        Self { sim: Simulation::new(vm, None), pawn, hum }
+        let [level, cellar] = [OPEN_LANE, FAR_SIDE].map(|point| vm.zone_at(point).unwrap());
+        assert!(Some(level) == vm.level() && cellar != level);
+        let mut rooms = Self { sim: Simulation::new(vm, None), pawn, hum, cellar };
+        rooms.stand(pawn, OPEN_LANE);
+        rooms
+    }
+
+    fn with_two_zone_songs(tag: &str) -> Self {
+        let mut rooms = Self::new(tag);
+        let street = rooms.sim.vm.level().unwrap();
+        rooms.set_song(street, STREET_SONG);
+        rooms.set_song(rooms.cellar, CELLAR_SONG);
+        rooms
+    }
+
+    fn stand(&mut self, actor: ObjectId, at: Vector) {
+        let vm = &mut self.sim.vm;
+        let region = Value::Struct(vec![Value::Object(vm.zone_at(at)), Value::Int(-1), Value::Byte(vm.zone_number(at))]);
+        assert!(vm.store.set(actor, classes::Actor::Location, Value::Vector(at)));
+        assert!(vm.store.set(actor, classes::Actor::Region, region));
+    }
+
+    fn log_in(&mut self) -> ObjectId {
+        let controller = self.make(classes::PlayerController::ViewTarget.class().name);
+        let vm = &mut self.sim.vm;
+        let game = vm.store.read_or(vm.level().unwrap(), classes::LevelInfo::Game, None).unwrap();
+        assert!(vm.store.set(game, NEW_PLAYER, Value::Object(Some(controller))));
+        assert_eq!(vm.login("").unwrap(), Some((controller, None)));
+        self.sim.player = Some(controller);
+        controller
+    }
+
+    fn set_song(&mut self, source: ObjectId, song: &str) {
+        let vm = &mut self.sim.vm;
+        vm.options.songs = Some(Box::new(|_, _| Some(silent_song())));
+        let entry = Value::Struct(vec![Value::Object(None), Value::Str(song.into()), Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]);
+        assert!(vm.store.set(source, (classes::ZoneInfo::ZoneSounds, classes::Volume::ZoneSounds), Value::Array(vec![entry])));
+    }
+
+    fn volume_around(&mut self, point: Vector) -> ObjectId {
+        let volume = self.make(classes::Volume::ZoneSounds.class().name);
+        let Simulation { vm, audio, .. } = &mut self.sim;
+        let brush = vm.stub(&format!("{ROOMS}.{ROOMS_MODEL}"), "Model");
+        assert!(vm.store.set(volume, classes::Actor::Brush, Value::Object(Some(brush))));
+        assert!(vm.store.set(volume, classes::Actor::Location, Value::Vector(point - WALL_CENTRE)));
+        audio.update_volumes(vm, &[volume]);
+        volume
+    }
+
+    fn changed_songs(&mut self, camera: Vector) -> Option<Vec<String>> {
+        let heard = self.read(camera, &[]).zone_sounds?;
+        Some(heard.into_iter().map(|entry| match entry.name {
+            ZoneSoundName::Song(song) => song,
+            ZoneSoundName::Sound(sound) => panic!("{sound:?} is not a song"),
+        }).collect())
     }
 
     fn ambients<const N: usize>(&mut self, listener: Vector, distances: [f32; N]) -> [ObjectId; N] {
@@ -543,6 +640,87 @@ fn zone_songs_override_music_gain_and_only_effects_take_the_zone_pitch() {
     assert!(heard.iter().all(|entry| (entry.fade_in, entry.fade_out) == (FADE_IN, FADE_OUT)));
 }
 
+fn only(song: &str) -> Option<Vec<String>> {
+    Some(vec![song.to_owned()])
+}
+
+#[test]
+fn a_camera_crossing_a_portal_alone_keeps_the_zone_song_of_the_view_target() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-song-camera");
+    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+    assert_eq!(rooms.changed_songs(FAR_SIDE), None);
+}
+
+#[test]
+fn a_view_target_crossing_a_portal_alone_changes_the_zone_song() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-song-target");
+    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+    rooms.stand(rooms.pawn, FAR_SIDE);
+    assert_eq!(rooms.changed_songs(OPEN_LANE), only(CELLAR_SONG));
+}
+
+#[test]
+fn a_view_target_and_camera_crossing_a_portal_together_change_the_zone_song_once() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-song-together");
+    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+    rooms.stand(rooms.pawn, FAR_SIDE);
+    assert_eq!(rooms.changed_songs(FAR_SIDE), only(CELLAR_SONG));
+    assert_eq!(rooms.changed_songs(FAR_SIDE), None);
+}
+
+#[test]
+fn the_zone_song_comes_from_the_stored_region_of_the_view_target() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-song-region");
+    rooms.stand(rooms.pawn, FAR_SIDE);
+    assert!(rooms.sim.vm.store.set(rooms.pawn, classes::Actor::Location, Value::Vector(OPEN_LANE)));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), only(CELLAR_SONG));
+}
+
+#[test]
+fn the_view_target_of_the_player_picks_the_zone_song_over_the_actor_of_the_view() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-song-controller");
+    let controller = rooms.log_in();
+    let target = rooms.make(classes::Actor::Location.class().name);
+    rooms.stand(target, FAR_SIDE);
+    for (viewed, song) in [(target, CELLAR_SONG), (rooms.pawn, STREET_SONG)] {
+        assert!(rooms.sim.vm.store.set(controller, classes::PlayerController::ViewTarget, Value::Object(Some(viewed))));
+        assert_eq!(rooms.changed_songs(OPEN_LANE), only(song));
+    }
+}
+
+#[test]
+fn the_controller_targets_a_room_across_a_wall_while_the_camera_still_hears_the_wall() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-song-wall");
+    let controller = rooms.log_in();
+    let [source] = rooms.ambients(WALLED_LANE, [ONE_PORTAL_REACH + 1.0]);
+    let target = rooms.make(classes::Actor::Location.class().name);
+    let at = rooms.sim.vm.store.location(source);
+    rooms.stand(target, at);
+    assert!(rooms.sim.vm.store.set(controller, classes::PlayerController::ViewTarget, Value::Object(Some(target))));
+    let frame = rooms.read(WALLED_LANE, &[source]);
+    assert_eq!(frame.target_location, Some(at));
+    assert!(frame.ambients.is_empty());
+    assert_eq!(frame.muffling, [(source, Some(p2_collision::radius_multiplier(1)))]);
+    let [entry] = frame.zone_sounds.as_deref().unwrap() else { panic!("expected one zone song") };
+    assert!(matches!(&entry.name, ZoneSoundName::Song(name) if name == CELLAR_SONG));
+    assert_eq!(rooms.changed_songs(at), None);
+    assert_eq!(rooms.listed(at), [source]);
+}
+
+#[test]
+fn a_volume_song_needs_the_view_target_inside_not_the_camera() {
+    const HYMN: &str = "hymn";
+    let outside = OPEN_LANE + Vector::new(0.0, 0.5 - WALL_CENTRE.y, 0.0);
+    let mut rooms = Rooms::new("volume-song-target");
+    let volume = rooms.volume_around(OPEN_LANE);
+    rooms.set_song(volume, HYMN);
+    assert_eq!([OPEN_LANE, outside].map(|point| rooms.sim.vm.encompasses(volume, point)), [true, false]);
+    rooms.stand(rooms.pawn, outside);
+    assert_eq!(rooms.changed_songs(OPEN_LANE), None);
+    rooms.stand(rooms.pawn, OPEN_LANE);
+    assert_eq!(rooms.changed_songs(outside), only(HYMN));
+}
+
 fn tick(play: &mut PlayWorld) -> VmFrame {
     let mut world = World::new();
     world.init_resource::<MoversSeen>();
@@ -551,6 +729,37 @@ fn tick(play: &mut PlayWorld) -> VmFrame {
     let batch = TickBatch { step: 1.0 / 60.0, count: 1 };
     let job = next_job(play, state.get_mut(&mut world).unwrap(), &PlayerInput::default(), &mut InputBacklog::default(), &FrameTimes::default(), batch, HudCanvas::default());
     play.sim_mut().unwrap().run(job)
+}
+
+#[test]
+fn changing_music_volume_in_the_same_room_does_not_restart_the_zone_fade() {
+    let mut rooms = Rooms::new("zone-live-volume");
+    let vm = &mut rooms.sim.vm;
+    vm.add_config("System", p2_package::Ini::parse("[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\n"));
+    let level = vm.level().unwrap();
+    let entry = Value::Struct(vec![Value::Object(None), Value::Str("Town".into()), Value::Float(0.0), Value::Float(2.0), Value::Float(0.0)]);
+    assert!(vm.store.set(level, classes::ZoneInfo::ZoneSounds, Value::Array(vec![entry])));
+    vm.options.songs = Some(Box::new(|_, _| Some(silent_song())));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), only("town"));
+    rooms.sim.vm.set_command("ini:Engine.Engine.AudioDevice MusicVolume 0.25").unwrap();
+    assert_eq!(rooms.sim.vm.audio().music_volume, 0.25);
+    assert_eq!(rooms.changed_songs(OPEN_LANE), None);
+    let level = rooms.sim.vm.level().unwrap();
+    let next = Value::Struct(vec![Value::Object(None), Value::Str("Street".into()), Value::Float(0.0), Value::Float(2.0), Value::Float(0.0)]);
+    assert!(rooms.sim.vm.store.set(level, classes::ZoneInfo::ZoneSounds, Value::Array(vec![next])));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+}
+
+#[test]
+fn a_zone_can_request_a_playing_track_by_a_shorter_name_without_a_file_of_its_own() {
+    let mut rooms = Rooms::new("zone-track-name");
+    let level = rooms.sim.vm.level().unwrap();
+    rooms.set_song(level, "TOWN");
+    rooms.sim.vm.options.songs = Some(Box::new(|_, _| None));
+    let frame = rooms.read(OPEN_LANE, &[]);
+    let Some([entry]) = frame.zone_sounds.as_deref() else { panic!("missing zone request") };
+    assert_eq!(entry.name, ZoneSoundName::Song("town".into()));
+    assert!(entry.song.is_none() && entry.sound.is_none());
 }
 
 #[test]

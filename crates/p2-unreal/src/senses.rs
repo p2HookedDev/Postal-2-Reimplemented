@@ -146,7 +146,7 @@ impl<L: LoaderRef> Vm<L> {
         corners.into_iter().take(MAX_SOUND_CORNERS).map(|(_, spot)| spot).collect()
     }
 
-    pub(crate) fn region_zone(&self, actor: ObjectId) -> Option<ObjectId> {
+    pub fn region_zone(&self, actor: ObjectId) -> Option<ObjectId> {
         self.region_of(actor).and_then(|(zone, _, _)| zone)
     }
 

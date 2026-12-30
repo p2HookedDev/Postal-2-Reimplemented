@@ -161,3 +161,31 @@ fn absent_sounds_have_zero_duration_and_queue_no_playback() {
     assert!(vm.host.commands.is_empty());
     assert!(vm.diagnostics.missing_natives.is_empty());
 }
+
+#[test]
+fn a_flashbang_scales_its_byte_volume_by_the_setting_before_the_clamp_and_queues_nothing_at_zero() {
+    const OVERRIDE: f32 = 0.25;
+    const SOUND: &str = "Sound";
+    let mut p = PackageBuilder::new(PACKAGE);
+    p.class(ACTOR, None);
+    p.class(SOUND, None);
+    let (mut vm, _, maker) = audio_fixture(p, "flashbang-volume", ACTOR);
+    let class = vm.find_class(PACKAGE, SOUND).unwrap();
+    let sound = vm.new_object(class, None);
+    for (setting, expected) in [(0.0, None), (0.002, Some(0.51)), (0.1, Some(1.0)), (1.0, Some(1.0))] {
+        vm.add_config("System", p2_package::Ini::parse(&format!("[ALAudio.ALAudioSubsystem]\nSoundVolume={setting}\n")));
+        assert_eq!(vm.audio().sound_volume, setting);
+        assert_eq!(vm.call_native("PlayFlashbangSound", Some(maker), &mut [Object(Some(sound)), Float(OVERRIDE)]).unwrap(), None);
+        let queued = std::mem::take(&mut vm.host.commands);
+        let Some(expected) = expected else {
+            assert!(queued.is_empty(), "SoundVolume {setting}: {queued:?}");
+            continue;
+        };
+        let [HostCommand::Sound(played)] = queued.as_slice() else { panic!("SoundVolume {setting}: {queued:?}") };
+        assert_eq!((played.actor, played.slot, played.radius, played.pitch, played.flashbang), (Some(maker), 0, 255.0, 1.0, Some(OVERRIDE)));
+        assert!(!played.attenuate && played.location.is_none());
+        let volume: f32 = played.volume;
+        assert!((volume - expected).abs() < 1e-5, "SoundVolume {setting}: {volume}, not {expected}");
+    }
+    assert!(vm.diagnostics.missing_natives.is_empty());
+}

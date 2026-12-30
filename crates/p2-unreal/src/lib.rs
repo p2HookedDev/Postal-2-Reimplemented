@@ -412,6 +412,7 @@ pub enum MusicCommand {
         in_scene: bool,
         allow_pause: bool,
     },
+    SetVolume { volume: f32 },
     Stop { handle: i32, fade_out: f32 },
     StopAll { fade_out: f32 },
 }

@@ -774,7 +774,7 @@ fn audio_after_command(vm: &mut Vm<&Loader>, command: &str) -> Vec<HostCommand> 
 }
 
 fn mute_and_ask_for_a_song(vm: &mut Vm<&Loader>) {
-    assert!(audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0")).is_empty());
+    assert_eq!(audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0")), [HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.0 })]);
     let mut args = [Value::Str(MUTED_SONG.into()), Value::Float(2.5), Value::Float(0.0), Value::Bool(false)];
     assert_eq!(audio_after(vm, "PlayMusic", &mut args), (Some(Value::Int(0)), vec![]));
 }
@@ -786,7 +786,7 @@ fn stop_all_music(vm: &mut Vm<&Loader>) {
 
 fn unmuting_starts_the_song(vm: &mut Vm<&Loader>) {
     let queued = audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0.5"));
-    let [HostCommand::Music(crate::MusicCommand::Play { song, volume, fade_in, allow_pause, .. })] = queued.as_slice() else { panic!("{queued:?}") };
+    let [HostCommand::Music(crate::MusicCommand::Play { song, volume, fade_in, allow_pause, .. }), HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.5 })] = queued.as_slice() else { panic!("{queued:?}") };
     assert_eq!((song.as_str(), *volume, *fade_in, *allow_pause), (MUTED_SONG, 0.5, 0.0, true));
 }
 
@@ -794,6 +794,23 @@ fn vm_with_devices(loader: &Loader) -> Vm<&Loader> {
     let mut vm = Vm::new(loader);
     vm.add_config("System", Ini::parse("[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\nViewportManager=WinDrv.WindowsClient\n"));
     vm
+}
+
+#[test]
+fn live_music_levels_keep_their_order_between_two_script_starts() {
+    use crate::MusicCommand::{Play, SetVolume};
+    let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    let mut vm = vm_with_devices(&loader);
+    for (name, level) in [("First", 0.25), ("Second", 2.0)] {
+        let handle = vm.call_native("PlayMusic", None, &mut [Value::Str(name.into()), Value::Float(1.0), Value::Float(0.75)]).unwrap();
+        assert!(matches!(handle, Some(Value::Int(id)) if id > 0));
+        vm.set_command(&format!("ini:Engine.Engine.AudioDevice MusicVolume {level}")).unwrap();
+    }
+    let changes: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Music(_))).collect();
+    assert!(matches!(changes.as_slice(), [
+        HostCommand::Music(Play { volume: 0.75, .. }), HostCommand::Music(SetVolume { volume: 0.25 }),
+        HostCommand::Music(Play { volume: 0.75, .. }), HostCommand::Music(SetVolume { volume: 1.0 }),
+    ]), "{changes:?}");
 }
 
 #[test]
@@ -808,7 +825,7 @@ fn a_song_asked_for_while_muted_starts_only_once_when_music_is_turned_up() {
     let music_volume = format!("{SET_MUSIC_VOLUME} 0.4");
     for (command, queued) in [
         ("set ini:Engine.Engine.ViewportManager Brightness 0.7", vec![]),
-        (music_volume.as_str(), vec![]),
+        (music_volume.as_str(), vec![HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.4 })]),
         ("set ini:Engine.Engine.AudioDevice SoundVolume 0.3", vec![]),
         (SOUND_REBOOT, STOP_EVERY_SOUND.to_vec()),
     ] {
@@ -825,7 +842,7 @@ fn a_sound_reboot_forgets_the_song_asked_for_while_muted() {
     let mut vm = vm_with_devices(&loader);
     mute_and_ask_for_a_song(&mut vm);
     assert_eq!(audio_after_command(&mut vm, SOUND_REBOOT), STOP_EVERY_SOUND);
-    assert!(audio_after_command(&mut vm, &format!("{SET_MUSIC_VOLUME} 0.5")).is_empty());
+    assert_eq!(audio_after_command(&mut vm, &format!("{SET_MUSIC_VOLUME} 0.5")), [HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.5 })]);
 }
 
 #[test]

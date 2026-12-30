@@ -5,11 +5,11 @@ use crate::play::tests::{silent_song, stereo_silence};
 
 #[test]
 fn a_near_loud_sound_outranks_a_far_one_and_an_unpositioned_one_outranks_both() {
-    let near = sound_priority(1.0, Some(100.0), 80.0, false);
-    let far = sound_priority(1.0, Some(7000.0), 80.0, false);
+    let near = sound_priority(1.0, Some(100.0), 80.0, 0.0);
+    let far = sound_priority(1.0, Some(7000.0), 80.0, 0.0);
     assert!(near > far && far > 0.0);
-    assert_eq!(sound_priority(1.0, Some(9000.0), 80.0, false), 0.01);
-    assert_eq!(sound_priority(0.5, None, 80.0, true), 1.5);
+    assert_eq!(sound_priority(1.0, Some(9000.0), 80.0, 0.0), 0.01);
+    assert_eq!(sound_priority(0.5, None, 80.0, CENTRED_BONUS), 1.5);
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn what_plays_is_forgotten_when_another_world_is_played() {
     world.init_resource::<Assets<PannedSound>>();
     world.init_resource::<Assets<AudioSource>>();
     let song = world.spawn_empty().id();
-    world.resource_mut::<SoundBook>().songs.insert(1, song);
+    world.resource_mut::<SoundBook>().songs.insert(1, ScriptSong { entity: song, name: ZoneSoundName::Song("menu".into()), start: 1 });
     world.run_system_once(start_sounds).expect("the sound system runs");
     assert_eq!(world.resource::<SoundBook>().songs.len(), 1);
     world.resource_mut::<Play>().set(None);
@@ -202,7 +202,7 @@ impl MusicStage {
         let song = self.song.clone();
         self.played().frame.music.commands.push((command, at, Some(song)));
         self.world.run_system_once(start_sounds).expect("the sound system runs");
-        self.world.resource::<SoundBook>().songs[&SONG_HANDLE]
+        self.world.resource::<SoundBook>().songs[&SONG_HANDLE].entity
     }
 
     fn start_at_distance(&mut self, command: MusicCommand, distance: f32) -> Entity {
@@ -568,10 +568,10 @@ fn voices_without_a_sink_yet_name_their_actors_unless_another_world_started_them
     let generation = stage.world.resource::<Play>().generation;
     for (actor, generation) in [(shooter, generation), (left_behind, generation + 1)] {
         let heard = HeardSound { actor: Some(actor), position: Vec3::ZERO, volume: 1.0, radius: 100.0, fade: 1.0, speed: 1.0, channels: rodio::ChannelCount::MIN, centred: false, stream: StreamFade::No, pan: Pan::default(), place: SoundPlace::FollowsActor };
-        stage.world.spawn((heard, Muffling::new(), Channel { priority: 1.0, volume: 1.0, bonus: 0.0, looping: false, generation, actor: None }));
+        stage.world.spawn((heard, Muffling::new(), Channel { priority: 1.0, volume: 1.0, bonus: 0.0, start: 0, looping: false, generation, actor: None }));
     }
     let ambient = ObjectId::from_index(4);
-    stage.world.spawn(Channel { priority: 1.0, volume: 1.0, bonus: 0.0, looping: false, generation, actor: Some(ambient) });
+    stage.world.spawn(Channel { priority: 1.0, volume: 1.0, bonus: 0.0, start: 1, looping: false, generation, actor: Some(ambient) });
     stage.world.run_system_once(heard_volume).expect("the mix system runs");
     let mut named = stage.world.resource::<SoundSources>().actors.clone();
     named.sort_unstable();
@@ -874,6 +874,15 @@ fn a_hidden_ambient_ranks_by_its_muffled_radius_until_it_is_mixed_with_a_sink() 
         stage.assert_priority(ambient, priority);
     }
 }
+
+#[path = "sound/channels.rs"]
+mod channels;
+
+#[path = "sound/adoption.rs"]
+mod adoption;
+
+#[path = "sound/gain.rs"]
+mod gain;
 
 fn app_without_an_audio_device() -> App {
     let mut app = App::new();

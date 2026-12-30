@@ -40,6 +40,7 @@ pub(in crate::play) struct Kept {
 
 #[derive(Default)]
 pub(in crate::play) struct AudioFrame {
+    pub(in crate::play) target_location: Option<Vector>,
     pub(in crate::play) sound_files: Vec<(String, Option<p2_assets::Sound>)>,
     pub(in crate::play) ambients: Vec<(ObjectId, crate::actors::AmbientActor, Arc<str>)>,
     pub(in crate::play) zone_sounds: Option<Vec<ZoneSound>>,
@@ -186,17 +187,17 @@ impl Kept {
 
 impl AudioFrame {
     fn recycle(&mut self) {
-        let Self { sound_files, ambients, zone_sounds, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling, zone_multipliers, sounds, sound_stop } = self;
+        let Self { target_location, sound_files, ambients, zone_sounds, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling, zone_multipliers, sounds, sound_stop } = self;
         sound_files.clear();
         ambients.clear();
         muffling.clear();
         zone_multipliers.clear();
         sounds.clear();
-        (*zone_sounds, *sound_stop) = (None, None);
+        (*target_location, *zone_sounds, *sound_stop) = (None, None, None);
     }
 
     pub(in crate::play) fn carry_from(&mut self, old: &mut Self) {
-        let Self { sound_files: _, ambients: _, zone_sounds: _, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling: _, zone_multipliers: _, sounds, sound_stop } = old;
+        let Self { target_location: _, sound_files: _, ambients: _, zone_sounds: _, zone_reverb: _, sound_volume: _, scene_running: _, channels: _, stereo: _, rolloff: _, muffling: _, zone_multipliers: _, sounds, sound_stop } = old;
         if let Some(stop) = self.sound_stop {
             sounds.retain(|(played, _)| !stop.stops(played.in_scene));
         }

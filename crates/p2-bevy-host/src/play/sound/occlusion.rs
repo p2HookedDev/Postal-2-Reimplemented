@@ -11,7 +11,7 @@ const LEAST_RADIUS: f32 = 1.0;
 #[derive(Component)]
 pub(crate) struct Muffling {
     settled: f32,
-    to: Option<f32>,
+    pub(super) to: Option<f32>,
     elapsed: f32,
     pub(super) reach: Option<f32>,
 }

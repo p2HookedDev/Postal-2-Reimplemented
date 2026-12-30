@@ -379,6 +379,15 @@ impl<L: LoaderRef> Vm<L> {
         self.host.configs.no_screen_flashes = !flashes.is_some_and(|value| ini_truthy(value.trim()));
     }
 
+    fn refresh_live_settings(&mut self) {
+        let old = self.audio().music_volume;
+        self.refresh_cached_settings();
+        let volume = self.audio().music_volume;
+        if old != volume {
+            self.host.commands.push(HostCommand::Music(crate::MusicCommand::SetVolume { volume: volume.clamp(0.0, 1.0) }));
+        }
+    }
+
     pub fn take_changed_configs(&mut self) -> Vec<ChangedConfig> {
         let system_dir = self.loader.system_dir();
         let configs = &mut self.host.configs;
@@ -504,7 +513,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             self.post_edit_change(object)?;
         }
-        self.refresh_cached_settings();
+        self.refresh_live_settings();
         Ok(())
     }
 
@@ -1250,7 +1259,7 @@ impl<L: LoaderRef> Vm<L> {
 
     pub(crate) fn save_setting(&mut self, file: &str, section: &str, key: &str, value: &str) {
         self.set_config_string(file, section, key, value);
-        self.refresh_cached_settings();
+        self.refresh_live_settings();
     }
 
     pub(crate) fn save_config(&mut self, of: ConfigOf) {
@@ -1292,7 +1301,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let base = self.store.ancestors(class).skip(1).take_while(|&ancestor| self.store.class(ancestor).config).last().unwrap_or(class);
         self.reload_class_configs(base);
-        self.refresh_cached_settings();
+        self.refresh_live_settings();
     }
 
     pub(crate) fn import(&mut self, ty: &Type, text: &str) -> Option<Value> {

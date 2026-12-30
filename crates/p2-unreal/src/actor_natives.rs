@@ -27,6 +27,7 @@ const CACHE_SECTION: &str = "Cache";
 
 const MAX_QUEUED: usize = 256;
 const FLASHBANG_RADIUS: f32 = 255.0;
+const FLASHBANG_VOLUME: f32 = 255.0;
 const FLUID_MAX_SIDE: i32 = 256;
 
 fn publish_cache_entry(source: &Path, target: &Path, cache: &Path, ini: &Ini) -> std::io::Result<()> {
@@ -453,11 +454,13 @@ impl<L: LoaderRef> Vm<L> {
             }
             group::Actor::PlayFlashbangSound => {
                 if let Some(sound) = object_arg(args, 0) {
-                    let volume = self.audio().sound_volume.clamp(0.0, 1.0);
+                    let volume = (FLASHBANG_VOLUME * self.audio().sound_volume).clamp(0.0, 1.0);
                     let sound = self.store.object(sound).path.clone();
                     let played = crate::PlayedSound { actor: Some(this), sound, slot: 0, volume, radius: FLASHBANG_RADIUS, pitch: 1.0, attenuate: false, no_override: false, allow_pause: true, occlusion: crate::ESoundOcclusion::None, flashbang: Some(float_arg(args, 1).max(0.0)), location: None, max_priority: false, in_scene: self.sound_in_scene(Some(this)), place: crate::SoundPlace::FollowsActor };
                     self.subtitle_insert_sound(played.actor, &played.sound);
-                    self.host.commands.push(HostCommand::Sound(played));
+                    if volume > 0.0 {
+                        self.host.commands.push(HostCommand::Sound(played));
+                    }
                 }
                 return Ok(None);
             }

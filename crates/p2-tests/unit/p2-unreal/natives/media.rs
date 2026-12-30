@@ -103,6 +103,7 @@ fn an_empty_or_audible_song_forgets_the_muted_one_but_attenuated_music_does_not(
         assert_eq!(play(native, song, volume), (audible, usize::from(audible)), "{native} {song}");
         vm.call_native("ConsoleCommand", None, &mut [Value::Str(format!("{SET_MUSIC_VOLUME} 0.5").into())]).unwrap();
         let started: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Music(_))).collect();
+        let Some((HostCommand::Music(MusicCommand::SetVolume { volume: 0.5 }), started)) = started.split_last() else { panic!("{started:?}") };
         assert_eq!(started.len(), usize::from(kept), "{native} {song}");
         assert!(started.iter().all(|command| matches!(command, HostCommand::Music(MusicCommand::Play { song, .. }) if song == MUTED)));
     }

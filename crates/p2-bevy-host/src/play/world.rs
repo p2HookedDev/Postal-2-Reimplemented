@@ -352,6 +352,9 @@ impl PlayWorld {
     }
 
     pub fn view_target_location(&self) -> Option<Vector> {
+        if let Some(target) = self.frame.audio.target_location {
+            return Some(target);
+        }
         let view = self.frame.view.as_ref()?;
         Some(view.actor.and_then(|actor| self.actor(actor)).map_or(view.location, |actor| actor.location))
     }
