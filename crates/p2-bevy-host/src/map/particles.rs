@@ -77,6 +77,7 @@ pub(super) struct ParticleActor {
     turn: Turn,
     puddle_seed: Option<u32>,
     liquid: Option<LiquidRole>,
+    reference_width: Option<f32>,
     fluid: Option<FluidType>,
     burning: bool,
     tag: p2_unreal::NameId,
@@ -205,7 +206,7 @@ pub(super) fn add_particles(emitters: Vec<(ObjectId, EmitterActor)>, origin: Vec
         t.times.add("spawned: emitters: log", started);
         let started = std::time::Instant::now();
         let seed = t.particles.actors.len() as u32 + 1;
-        t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, next_source: draws.len(), draws, objects, slots: emitter.slots, cached_live: None, bounds: None, zone_box: None, overlay: None, canvas_view: None, repeats: Vec::new(), name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
+        t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, next_source: draws.len(), draws, objects, slots: emitter.slots, cached_live: None, bounds: None, zone_box: None, overlay: None, canvas_view: None, repeats: Vec::new(), name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, reference_width: emitter.reference_width, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
         t.times.add("spawned: emitters: simulation", started);
         let started = std::time::Instant::now();
         if let Some(world) = t.play.world_mut() {

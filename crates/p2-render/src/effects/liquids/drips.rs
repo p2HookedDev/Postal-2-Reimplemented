@@ -58,9 +58,16 @@ struct Splash {
     source: u64,
 }
 
+struct Probe {
+    from: Vec3,
+    aim: Vec3,
+    gravity: f32,
+    fall: Option<Fall>,
+}
+
 #[derive(Default)]
 struct Thread {
-    probed: Option<(Vec3, Option<Fall>)>,
+    probed: Option<Probe>,
     owed: f32,
     hops_owed: f32,
 }
@@ -113,37 +120,40 @@ pub(super) fn drip<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync>(air: &mut A
 
 impl Drips {
     fn thread<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync>(&mut self, drops: &mut Drops, id: u64, pour: &Pour, tick: &Tick<H>) -> bool {
+        let rate = pour.rate * THREAD_SHARE;
+        let volume = THREAD_POUR * pour.width_scale.powi(3) / rate;
+        if !pour.flowing || !volume.is_finite() || volume <= 0.0 {
+            return false;
+        }
         let from = Vec3::from(to_bevy(pour.from)) + tick.origin;
         let [low, high] = pour.velocity.map(|end| Vec3::from(to_bevy(end)));
+        let aim = (low + high) * 0.5;
         let gravity = -pour.acceleration.z;
         let thread = self.threads.entry(id).or_default();
-        let fall = match thread.probed {
-            Some((probed, fall)) if probed.distance(from) < REPROBE => fall,
+        let fall = match &thread.probed {
+            Some(probe) if probe.from.distance(from) < REPROBE && probe.aim == aim && probe.gravity == gravity => probe.fall,
             _ => {
-                let probe = Drop { life: MOST_THREAD_LIFE, gravity, drag: THREAD_DRAG, ..Drop::thrown(from, (low + high) * 0.5, 0.0, FluidType::Blood, 0.0, id) };
-                let fall = fall_of(probe, tick.hit);
-                thread.probed = Some((from, fall));
+                let drop = Drop { life: MOST_THREAD_LIFE, gravity, drag: THREAD_DRAG, ..Drop::thrown(from, aim, 0.0, FluidType::Blood, 0.0, id) };
+                let fall = fall_of(drop, tick.hit);
+                thread.probed = Some(Probe { from, aim, gravity, fall });
                 fall
             }
         };
-        if !pour.flowing {
-            return false;
-        }
         let reach = fall.map_or(0.0, |fall| fall.seconds / THREAD_SEEN);
         let life = THREAD_LIFE.map(|life| life.max(reach).min(MOST_THREAD_LIFE));
         if let Some(fall) = fall.filter(|fall| fall.seconds <= THREAD_SEEN * life[0]) {
-            let hops = due(&mut thread.hops_owed, THREAD_HOPS, tick.seconds);
+            let hops = due(&mut thread.hops_owed, THREAD_HOPS * pour.width_scale.min(1.0), tick.seconds);
             self.splashes.extend((0..hops).map(|_| Splash { fall, waited: 0.0, hops: 1, source: id }));
         }
         let swing = |channel: u32| gradient1(self.clock * SWAY_RATE, id as u32 ^ channel);
         let sway = Vec3::new(swing(0), 0.0, swing(SWAY_SEED)) * THREAD_SWAY;
-        let rate = pour.rate * THREAD_SHARE;
         let velocity = [low + sway - THREAD_JITTER, high + sway + THREAD_JITTER];
-        let feed = Feed { source: id, kind: FluidType::Blood, from, velocity, radius: THREAD_RADIUS, life, gravity, pours: false };
+        let radius = THREAD_RADIUS.map(|r| r * pour.width_scale);
+        let feed = Feed { source: id, kind: FluidType::Blood, from, velocity, radius, life, gravity, pours: false };
         let first = drops.list.len();
         drops.throw_from(&feed, 1.0, due(&mut thread.owed, rate, tick.seconds), tick.seconds, tick.cap);
         for drop in &mut drops.list[first..] {
-            (drop.drag, drop.volume) = (THREAD_DRAG, THREAD_POUR / rate);
+            (drop.drag, drop.volume) = (THREAD_DRAG, volume);
         }
         drops.list.len() > first
     }

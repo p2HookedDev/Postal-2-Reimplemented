@@ -9,7 +9,7 @@ fn no_hit(_: Vec3, _: Vec3) -> Option<(Vec3, Vec3)> {
 }
 
 fn stream(kind: FluidType) -> StreamDraw {
-    StreamDraw { kind, burn_reach: None, light: Vec3::ONE, retch: 0.0, speed: 200.0, fall: 950.0 }
+    StreamDraw { kind, width_scale: 1.0, burn_reach: None, light: Vec3::ONE, retch: 0.0, speed: 200.0, fall: 950.0 }
 }
 
 #[test]

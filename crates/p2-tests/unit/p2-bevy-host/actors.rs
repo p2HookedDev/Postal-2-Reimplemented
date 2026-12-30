@@ -1,6 +1,6 @@
 use p2_assets::CombineOps;
-use super::{CombinedSkin, EDrawType, Kind, LiquidRole, ObjectId, SkinMaterial, TintedSkin, Value, Vm, actor_look, classes, corona_actor, liquid_role, look_key, skin_material, sprite_actor, vertex_draw_gate_open};
-use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
+use super::{CombinedSkin, EDrawType, Kind, LiquidRole, ObjectId, SkinMaterial, TintedSkin, Value, Vm, actor_look, classes, corona_actor, emitter_actor, liquid_role, look_key, skin_material, sprite_actor, vertex_draw_gate_open};
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script, token::Token};
 
 #[test]
 fn a_combiner_a_script_made_crosses_by_its_parts_and_a_package_skin_by_its_path() {
@@ -294,4 +294,70 @@ fn look_key_changes_with_what_the_model_is_built_from() {
     assert_ne!(key, look_key([Some(2u32), None, Some(10), Some(11)], 2, false));
     assert_ne!(key, look_key([Some(1u32), None, Some(10)], 2, false));
     assert_ne!(key, look_key(body, 2, true));
+}
+
+#[test]
+fn a_pours_reference_width_comes_from_the_inherited_class_template_before_the_changed_child() {
+    let mut package = PackageBuilder::new("Fixture");
+    let range = package.struct_type("Range");
+    for name in ["Min", "Max"] {
+        package.property(range, name, PropertyType::Float, 0);
+    }
+    let size = package.struct_type("RangeVector");
+    for name in ["X", "Y", "Z"] {
+        package.property(size, name, PropertyType::Struct(range), 0);
+    }
+    let base = package.class("Actor", None);
+    let emitter = package.class("Emitter", Some(base));
+    let children = package.array_property(emitter, "Emitters", PropertyType::Object, 0);
+    let template = package.property(emitter, "Template", PropertyType::Object, 0);
+    let set_default = package.function(emitter, "SetDefault", p2_script::flags::FUNC_EVENT);
+    package.script(set_default, Script::new()
+        .token(Token::Let).token(Token::DynArrayElement).token(Token::IntZero).token(Token::DefaultVariable).object(children)
+        .token(Token::InstanceVariable).object(template).return_void());
+    for (name, inherited) in [("FluidFeeder", "ModStream"), ("FluidDripFeeder", "ModDrip")] {
+        let class = package.class(name, Some(emitter));
+        package.class(inherited, Some(class));
+    }
+    let particles = package.class("ParticleEmitter", None);
+    package.property(particles, "StartSizeRange", PropertyType::Struct(size), 0);
+    let dir = package.write_to_temp("pour-reference-width").unwrap();
+    let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load("Fixture").unwrap();
+    let mut vm = Vm::new(std::sync::Arc::new(loader));
+    let make = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, name| {
+        let class = vm.find_class("Fixture", name).unwrap();
+        vm.new_object(class, None)
+    };
+    let resize = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, child, width| {
+        let size = Value::Struct(vec![Value::Struct(vec![Value::Float(width); 2]); 3]);
+        assert!(vm.store.set(child, classes::ParticleEmitter::StartSizeRange, size));
+    };
+    let born = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor, children: &[Option<ObjectId>]| {
+        assert!(vm.store.set(actor, classes::Emitter::Emitters, Value::Array(children.iter().copied().map(Value::Object).collect())));
+        emitter_actor(vm, actor).unwrap().reference_width
+    };
+    let [template, changed, spray] = [2.0, 8.0, 5.0].map(|width| {
+        let child = make(&mut vm, "ParticleEmitter");
+        resize(&mut vm, child, width);
+        child
+    });
+    for (class, inherited) in [("FluidFeeder", "ModStream"), ("FluidDripFeeder", "ModDrip")] {
+        let actor = make(&mut vm, class);
+        assert_eq!(born(&mut vm, actor, &[Some(changed), Some(spray)]), Some(8.0), "{class}: no template");
+        assert_eq!(born(&mut vm, actor, &[None, Some(spray)]), None, "{class}: a later child is not the pour");
+        assert!(vm.store.set(actor, "Template", Value::Object(Some(template))));
+        vm.event(actor, "SetDefault", []).unwrap();
+        let actor = make(&mut vm, inherited);
+        assert_eq!(vm.store.objects_of(actor, classes::Emitter::Emitters).collect::<Vec<_>>(), [Some(template)]);
+        assert_eq!(born(&mut vm, actor, &[Some(changed), Some(spray)]), Some(2.0), "{inherited}");
+        assert_eq!(born(&mut vm, actor, &[None, Some(spray)]), Some(2.0), "{inherited}: first child missing");
+        for unusable in [0.0, f32::NAN, f32::INFINITY] {
+            resize(&mut vm, template, unusable);
+            assert_eq!(born(&mut vm, actor, &[Some(changed)]), Some(8.0), "{inherited}: template width {unusable}");
+        }
+        resize(&mut vm, template, 2.0);
+    }
+    let smoke = make(&mut vm, "Emitter");
+    assert_eq!(born(&mut vm, smoke, &[Some(changed)]), None);
 }

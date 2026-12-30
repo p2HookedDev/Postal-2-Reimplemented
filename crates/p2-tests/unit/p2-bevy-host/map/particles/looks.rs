@@ -240,3 +240,50 @@ fn only_the_current_model_can_attach_and_its_fog_uses_the_latest_actor_and_child
     assert_eq!(particles.cleared.pop(), Some((Entity::PLACEHOLDER, 0)));
     assert_eq!(particles.actors[0].simulation.emitters()[0].live_particles(), 1);
 }
+
+#[test]
+fn a_pour_follows_the_flow_and_width_of_the_first_script_slot_only() {
+    for role in [LiquidRole::Stream, LiquidRole::Drip] {
+        let (mut particles, actor, first) = pool(EmitterKind::Sprite);
+        let [spray, new] = [3, 4].map(ObjectId::from_index);
+        let p = &mut particles.actors[0];
+        (p.liquid, p.fluid, p.reference_width, p.turn.place) = (Some(role), Some(FluidType::Blood), Some(2.0), Some(Vector::ZERO));
+        let mut pour_of = |order: &[Option<(ObjectId, f32, f32)>], reference: Option<f32>| {
+            let (objects, slots) = EmitterSlots::collect(order.iter().map(|child| child.map(|(id, ..)| id)));
+            let children = objects.into_iter().zip(order.iter().flatten()).enumerate().map(|(index, (object, &(_, width, rate)))| {
+                let props = EmitterProperties {
+                    start_size_range: RangeVector::splat(width, width),
+                    start_velocity_range: RangeVector::splat(-3.0, 7.0),
+                    initial_particles_per_second: rate,
+                    particles_per_second: rate,
+                    automatic_initial_spawning: false,
+                    respawn_dead_particles: false,
+                    ..Default::default()
+                };
+                ChildChange { index, object, props, path: None }
+            }).collect();
+            particles.change_looks(vec![EmitterBatch { actor, slots: Some(slots), children }], vec![]);
+            particles.actors[0].reference_width = reference;
+            let mut slot = DrawnActor::default();
+            fill_draw_buffers(&particles.actors[0], &mut slot, false, p2_particles::View::default());
+            let liquid = slot.liquid.unwrap();
+            assert_eq!(liquid.has_primary, order.first().is_some_and(Option::is_some));
+            let pour = liquid.pour?;
+            assert_eq!(pour.velocity, [Vector::from([-3.0; 3]), Vector::from([7.0; 3])]);
+            Some((pour.width_scale, pour.rate, pour.flowing))
+        };
+        let live_spray = Some((spray, 8.0, 90.0));
+        for (width, scale) in [(2.0, 1.0), (8.0, 4.0), (1.4, 0.7), (-8.0, 4.0), (0.0, 0.0), (f32::NAN, 0.0), (f32::INFINITY, 0.0)] {
+            assert_eq!(pour_of(&[Some((first, width, 60.0)), live_spray], Some(2.0)), Some((scale, 60.0, scale > 0.0)), "{role:?} {width}");
+        }
+        assert_eq!(pour_of(&[Some((first, 2.0, 0.0)), live_spray], Some(2.0)), Some((1.0, 0.0, false)), "{role:?}: first stopped");
+        assert_eq!(pour_of(&[None, live_spray], Some(2.0)), None, "{role:?}: first missing");
+        assert_eq!(pour_of(&[live_spray, Some((first, 2.0, 0.0))], Some(2.0)), Some((4.0, 90.0, true)), "{role:?}: reordered");
+        assert_eq!(pour_of(&[Some((new, 2.0, 60.0)), None, live_spray], Some(2.0)), Some((1.0, 60.0, true)), "{role:?}: replaced");
+        assert_eq!(pour_of(&[None], Some(2.0)), None, "{role:?}: only a missing child");
+        assert_eq!(pour_of(&[], Some(2.0)), None, "{role:?}: no children");
+        for (width, scale) in [(8.0, 1.0), (0.0, 0.0), (f32::NAN, 0.0), (f32::INFINITY, 0.0)] {
+            assert_eq!(pour_of(&[Some((new, width, 60.0))], None), Some((scale, 60.0, scale > 0.0)), "{role:?} {width}: no reference width");
+        }
+    }
+}

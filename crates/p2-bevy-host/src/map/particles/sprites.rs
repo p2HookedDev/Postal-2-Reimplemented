@@ -1,9 +1,14 @@
 use super::*;
 
 fn pour(p: &ParticleActor) -> Option<Pour> {
-    let props = p.simulation.emitters().first()?.props();
+    let emitter = p.slots.first_child(p.simulation.emitters())?;
+    let props = emitter.props();
     let RangeVector { x, y, z } = props.start_velocity_range;
-    let rate = props.flow_rate();
+    let rate = emitter.flow_rate();
+    let width_scale = crate::actors::pour_width(props.start_size_range)
+        .map(|width| p.reference_width.map_or(1.0, |reference| width / reference))
+        .filter(|scale| scale.is_finite())
+        .unwrap_or(0.0);
     let relative = props.coordinate_system == CoordinateSystem::Relative;
     let axes = p.turn.owner.rotation.axes();
     let world = |v: Vector| if relative { p2_math::rotate_by(&axes, v) } else { v };
@@ -12,7 +17,8 @@ fn pour(p: &ParticleActor) -> Option<Pour> {
         velocity: [world([x.min, y.min, z.min].into()), world([x.max, y.max, z.max].into())],
         acceleration: world(props.acceleration),
         rate,
-        flowing: rate > 0.0,
+        flowing: rate > 0.0 && width_scale > 0.0,
+        width_scale,
     })
 }
 
@@ -26,6 +32,7 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: 
     slot.liquid = p.liquid.zip(p.fluid).map(|(role, kind)| Liquid {
         kind,
         role,
+        has_primary: p.slots.first_child(&p.draws).is_some(),
         burning: p.burning,
         pour: matches!(role, LiquidRole::Stream | LiquidRole::Drip).then(|| pour(p)).flatten(),
     });

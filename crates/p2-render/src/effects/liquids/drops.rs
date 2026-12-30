@@ -158,6 +158,10 @@ pub(super) fn sphere_radius(volume: f32) -> f32 {
 
 pub(crate) fn due(owed: &mut f32, per_second: f32, seconds: f32) -> usize {
     let total = *owed + per_second.max(0.0) * seconds;
+    if !total.is_finite() {
+        *owed = 0.0;
+        return 0;
+    }
     let count = total.floor();
     *owed = total - count;
     count as usize
@@ -185,7 +189,7 @@ impl Drops {
 
     pub(crate) fn throw_from(&mut self, feed: &Feed, strength: f32, count: usize, seconds: f32, cap: usize) {
         let [low, high] = feed.velocity;
-        for made in 0..count {
+        for made in 0..count.min(cap.saturating_sub(self.list.len())) {
             let [a, b, c, d, e] = [(); 5].map(|()| next_unit(&mut self.seed));
             let velocity = (low + (high - low) * Vec3::new(a, b, c)) * strength;
             let lead = seconds * (count - made) as f32 / count as f32;

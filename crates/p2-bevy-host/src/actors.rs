@@ -9,7 +9,7 @@ use p2_render::lighting::actor_light::{ActorLighting, DEFAULT_MAX_LIGHTS};
 use p2_render::effects::particle_frame::LiquidRole;
 use p2_render::world::level::{CombinedSkin, SkinMaterial, TintedSkin};
 use p2_render::world::scene::ZoneFog;
-use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue};
+use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue, RangeVector};
 use p2_unreal::{ClassId, ERenderStyle, Kind, LoaderRef, NameId, ObjectId, Prop, PropertyName, Value, Vm};
 use p2_unreal::classes;
 use crate::emitter_changes::EmitterSlots;
@@ -414,6 +414,7 @@ pub struct EmitterActor {
     pub slots: EmitterSlots,
     pub name: String,
     pub liquid: Option<LiquidRole>,
+    pub reference_width: Option<f32>,
     pub blast: Option<(f32, f32)>,
     pub tag: NameId,
     pub undeletable: bool,
@@ -424,7 +425,7 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
         return None;
     }
     let (objects, slots) = EmitterSlots::collect(vm.store.objects_of(actor, classes::Emitter::Emitters));
-    let emitters = objects.iter().map(|&emitter| {
+    let emitters: Vec<_> = objects.iter().map(|&emitter| {
         let (mut properties, path) = emitter_look(vm, emitter);
         slots.remap(&mut properties);
         (properties, path)
@@ -433,7 +434,25 @@ pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Emitter
     let (radius, force) = (vm.store.read_or(actor, Prop::ExplosionRadius, 0.0), vm.store.read_or(actor, Prop::ExplosionMag, 0.0));
     let blast = (radius > 0.0 && force > 0.0).then_some((radius, force));
     let undeletable = vm.store.read_or(actor, classes::Actor::bStatic, false) || vm.store.read_or(actor, classes::Actor::bNoDelete, false);
-    Some(EmitterActor { settings, emitters, objects, slots, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE), undeletable })
+    let liquid = liquid_role(|kind| vm.store.is_a(actor, kind));
+    let reference_width = match liquid {
+        Some(LiquidRole::Stream | LiquidRole::Drip) => template_width(vm, actor).or_else(|| pour_width(slots.first_child(&emitters)?.0.start_size_range)),
+        _ => None,
+    };
+    Some(EmitterActor { settings, emitters, objects, slots, name: vm.store.object(actor).path.clone(), liquid, reference_width, blast, tag: vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE), undeletable })
+}
+
+fn template_width(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<f32> {
+    let class = vm.store.object(actor).class?;
+    let Some(Value::Array(templates)) = vm.store.default_value(class, classes::Emitter::Emitters) else { return None };
+    let Some(&Value::Object(Some(template))) = templates.first() else { return None };
+    let size = vm.store.get(template, classes::ParticleEmitter::StartSizeRange)?;
+    pour_width(property_value(vm, &size).range_vector()?)
+}
+
+pub(crate) fn pour_width(size: RangeVector) -> Option<f32> {
+    let width = size.x.center().abs();
+    (width.is_finite() && width > 0.0).then_some(width)
 }
 
 pub fn emitter_settings(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> EmitterSettings {

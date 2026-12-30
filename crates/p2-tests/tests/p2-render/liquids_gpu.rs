@@ -117,11 +117,12 @@ fn pouring(parent: Entity) -> DrawnActor {
         velocity: [Vector::new(0.0, 0.0, -40.0), Vector::new(0.0, 0.0, -40.0)],
         acceleration: Vector::new(0.0, 0.0, -950.0),
         rate: 120.0,
+        width_scale: 1.0,
         flowing: true,
     };
     let strip = (0..=8).map(|step| StripPoint { location: Vector::new(0.0, -40.0, NOZZLE - step as f32 * 3.0 * NOZZLE / 12.0), size: 4.0, color: [255; 4] });
     let emitter = DrawnEmitter { strip: strip.collect(), ..DrawnEmitter::default() };
-    let liquid = Liquid { kind: FluidType::Puke, role: LiquidRole::Stream, burning: false, pour: Some(pour) };
+    let liquid = Liquid { kind: FluidType::Puke, role: LiquidRole::Stream, has_primary: true, burning: false, pour: Some(pour) };
     DrawnActor { parent, drawn: true, seen: true, place: Some(pour.from), liquid: Some(liquid), emitters: vec![emitter], ..DrawnActor::default() }
 }
 
@@ -148,6 +149,33 @@ fn a_pour_draws_one_unbroken_ribbon_from_its_nozzle_to_its_hit_and_nothing_once_
     while red_pixels(&frame) > 0 {
         app.update();
         assert!(stopped.elapsed() < Duration::from_secs(30), "{} pixels of liquid are still drawn", red_pixels(&frame));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_running_stream_widens_and_narrows_without_restarting() {
+    let (mut app, frames) = showing(pouring);
+    app.world_mut().resource_mut::<FrameFacts>().paused = true;
+    for kind in [FluidType::Puke, FluidType::Urine] {
+        let [before, wide, after] = [1.0, 4.0, 1.0].map(|width_scale| {
+            let mut particles = app.world_mut().resource_mut::<DrawnParticles>();
+            let liquid = particles.actors[0].liquid.as_mut().expect("liquid");
+            liquid.kind = kind;
+            liquid.pour.as_mut().expect("pour").width_scale = width_scale;
+            let mut area = 0;
+            for step in 0..24 {
+                app.update();
+                if step >= 8 {
+                    let frame = frames.lock().expect("lock");
+                    let pixels = frame.as_chunks::<4>().0;
+                    let wall = pixels[0];
+                    area += pixels.iter().filter(|&&pixel| pixel != wall).count();
+                }
+            }
+            area
+        });
+        assert!(before > 0 && after > 0 && wide > before.max(after) * 2, "{kind:?}: {before} {wide} {after}");
     }
 }
 

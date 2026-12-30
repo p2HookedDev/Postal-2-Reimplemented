@@ -161,6 +161,34 @@ impl ParticleEmitter {
         self.live_count.unwrap_or_else(|| self.live().count())
     }
 
+    fn fill_rate(&self) -> f32 {
+        if self.props.automatic_initial_spawning {
+            self.particles.len() as f32 / self.props.lifetime_range.center()
+        } else {
+            self.props.initial_particles_per_second
+        }
+    }
+
+    pub fn flow_rate(&self) -> f32 {
+        let props = &self.props;
+        let slots = self.particles.len();
+        if slots == 0 || props.disabled || self.initial_delay > 0.0 || self.all_particles_dead || !self.accepts_spawn() {
+            return 0.0;
+        }
+        let batches = !props.kill_pending && super::basefx::spawns(props);
+        let full = self.active_particles == slots;
+        let filling = batches && !full && self.fill_rate() > 0.0;
+        if batches && (full || filling) && props.particles_per_second > 0.0 {
+            return props.particles_per_second;
+        }
+        let lifetime = props.lifetime_range.center();
+        if !props.respawn_dead_particles || lifetime <= 0.0 {
+            return 0.0;
+        }
+        let recycling = if filling { slots } else { self.live_particles() };
+        recycling as f32 / lifetime
+    }
+
     pub fn active_particles(&self) -> usize {
         self.active_particles
     }
@@ -195,11 +223,7 @@ impl ParticleEmitter {
         let pps = if self.props.kill_pending {
             0.0
         } else if self.active_particles < max {
-            if self.props.automatic_initial_spawning {
-                max as f32 / self.props.lifetime_range.center()
-            } else {
-                self.props.initial_particles_per_second
-            }
+            self.fill_rate()
         } else {
             self.props.particles_per_second
         };

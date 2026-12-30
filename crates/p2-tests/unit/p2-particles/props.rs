@@ -18,12 +18,12 @@ fn initialized_capacity_sets_the_particle_pool_and_the_refill_rate() {
         assert_eq!(child.active_particles(), slots, "{initialized} {allocated:?}");
         assert_eq!(child.props().max_particles, 2);
         let rate = slots as f32 / child.props().lifetime_range.center();
-        assert_eq!(child.props().flow_rate(), rate);
+        assert_eq!(child.flow_rate(), rate);
         sim.set_properties(0, EmitterProperties { max_particles: 6, ..Default::default() });
-        assert_eq!(sim.emitters()[0].props().flow_rate(), rate);
+        assert_eq!(sim.emitters()[0].flow_rate(), rate);
         for (limit, expected) in [(0, 0.0), (6, if slots > 0 { 40.0 } else { 0.0 })] {
             sim.set_properties(0, EmitterProperties { max_particles: limit, particles_per_second: 40.0, ..Default::default() });
-            assert_eq!(sim.emitters()[0].props().flow_rate(), expected);
+            assert_eq!(sim.emitters()[0].flow_rate(), expected);
         }
     }
 }

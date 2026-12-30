@@ -13,7 +13,7 @@ fn floor(from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
 }
 
 fn bleeding(role: LiquidRole, pour: Option<Pour>, emitters: Vec<DrawnEmitter>) -> DrawnParticles {
-    let liquid = Liquid { kind: FluidType::Blood, role, burning: false, pour };
+    let liquid = Liquid { kind: FluidType::Blood, role, has_primary: true, burning: false, pour };
     DrawnParticles { actors: vec![DrawnActor { drawn: true, liquid: Some(liquid), emitters, ..DrawnActor::default() }], ..DrawnParticles::default() }
 }
 
@@ -31,8 +31,104 @@ fn count(air: &AirLiquids, shape: Option<Shape>) -> usize {
 }
 
 #[test]
+fn a_dwindling_thread_narrows_new_drops_and_keeps_old_ones_in_flight() {
+    let mut air = AirLiquids::default();
+    let mut pour = Pour {
+        from: Vector::new(0.0, 0.0, 100.0), velocity: [Vector::ZERO; 2],
+        acceleration: Vector::new(0.0, 0.0, -550.0), rate: 15.0, flowing: true, width_scale: 1.0,
+    };
+    let mut born = Vec::new();
+    for scale in [1.0, 0.7, 0.49] {
+        pour.width_scale = scale;
+        run(&mut air, &bleeding(LiquidRole::Drip, Some(pour), Vec::new()), 2);
+        let fresh = &air.drops.list[born.len()..];
+        assert_eq!(fresh.len(), 4);
+        for drop in fresh {
+            assert!((THREAD_RADIUS[0] * scale..=THREAD_RADIUS[1] * scale).contains(&drop.radius), "{scale} {}", drop.radius);
+            let volume = THREAD_POUR * scale.powi(3) / (pour.rate * THREAD_SHARE);
+            assert!((drop.volume - volume).abs() < 1e-6);
+            born.push((drop.radius, drop.volume));
+        }
+        assert!(air.drops.list.iter().map(|d| (d.radius, d.volume)).eq(born.iter().copied()));
+    }
+}
+
+fn leak(aim: Vector) -> Pour {
+    Pour { from: Vector::new(0.0, 0.0, 100.0), velocity: [aim; 2], acceleration: Vector::new(0.0, 0.0, -550.0), rate: 13.0, flowing: true, width_scale: 1.0 }
+}
+
+fn feed(air: &mut AirLiquids, pour: Pour, frames: usize, hit: &(impl Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync)) {
+    let drawn = bleeding(LiquidRole::Drip, Some(pour), Vec::new());
+    for _ in 0..frames {
+        drip(air, &drawn, Vec3::ZERO, STEP, usize::MAX, hit);
+    }
+}
+
+#[test]
+fn a_new_aim_or_gravity_moves_only_the_next_hop() {
+    let pour = leak(Vector::new(40.0, 0.0, -40.0));
+    let slowed = leak(Vector::new(12.0, 0.0, -12.0));
+    let heavier = Pour { acceleration: Vector::new(0.0, 0.0, -1100.0), ..pour };
+    let hops = |air: &AirLiquids| air.drips.splashes.iter().map(|hop| (hop.fall, hop.waited, hop.hops)).collect::<Vec<_>>();
+    let mut steady = AirLiquids::default();
+    feed(&mut steady, pour, 16, &floor);
+    let kept = hops(&steady);
+    let [aim, gravity] = [slowed, heavier].map(|changed| {
+        let (mut air, mut fresh) = (AirLiquids::default(), AirLiquids::default());
+        feed(&mut air, pour, 8, &floor);
+        let airborne = air.drops.list.clone();
+        feed(&mut air, changed, 8, &floor);
+        feed(&mut fresh, changed, 8, &floor);
+        assert_eq!(air.drops.list[..airborne.len()], airborne[..], "drops in flight stay as thrown");
+        assert_eq!(air.drops.list.len(), steady.drops.list.len(), "the thread keeps its rate");
+        let made = hops(&air);
+        assert_eq!((made.len(), made[0], made[1].1), (2, kept[0], kept[1].1), "the hop under way stays and the next is on time");
+        (made[1].0, fresh.drips.splashes[0].fall)
+    });
+    assert_eq!((aim.0, gravity.0), (aim.1, gravity.1), "the next hop is where the new drops land");
+}
+
+#[test]
+fn a_fall_or_a_miss_is_probed_once_until_the_aim_changes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for aims in [[0.0, 40.0], [40.0, 0.0]] {
+        let traces = AtomicUsize::new(0);
+        let ledge = |from: Vec3, to: Vec3| {
+            traces.fetch_add(1, Ordering::Relaxed);
+            floor(from, to).filter(|(at, _)| at.x > 10.0)
+        };
+        let (mut air, mut pour, mut before) = (AirLiquids::default(), leak(Vector::ZERO), 0);
+        for aim in aims {
+            pour.velocity = [Vector::new(aim, 0.0, 0.0); 2];
+            feed(&mut air, pour, 1, &ledge);
+            let probed = traces.load(Ordering::Relaxed);
+            assert!(probed > before, "{aims:?}: aim {aim} is probed");
+            pour.from.x += REPROBE * 0.5;
+            feed(&mut air, Pour { flowing: false, acceleration: Vector::ZERO, ..pour }, 1, &ledge);
+            feed(&mut air, pour, 7, &ledge);
+            assert_eq!(traces.load(Ordering::Relaxed), probed, "{aims:?}: aim {aim} is probed once");
+            before = probed;
+        }
+        assert_eq!(air.drips.splashes.len(), 1, "{aims:?}: only the aim that lands hops");
+    }
+}
+
+#[test]
+fn an_unrepresentable_drip_volume_cannot_reach_the_ground() {
+    let mut air = AirLiquids::default();
+    for width_scale in [f32::MAX, 1e-20, f32::NAN] {
+        let pour = Pour {
+            from: Vector::new(0.0, 0.0, 10.0), velocity: [Vector::ZERO; 2],
+            acceleration: Vector::new(0.0, 0.0, -550.0), rate: 15.0, flowing: true, width_scale,
+        };
+        let landed = run(&mut air, &bleeding(LiquidRole::Drip, Some(pour), Vec::new()), 24);
+        assert!(air.drops.list.is_empty() && landed.is_empty());
+    }
+}
+
+#[test]
 fn a_leak_pours_an_unbroken_thread_that_feeds_the_pool_and_hops_where_it_lands() {
-    let pour = Pour { from: Vector::new(0.0, 0.0, 40.0), velocity: [Vector::new(15.0, 0.0, 0.0); 2], acceleration: Vector::new(0.0, 0.0, -550.0), rate: 15.0, flowing: true };
+    let pour = Pour { from: Vector::new(0.0, 0.0, 40.0), velocity: [Vector::new(15.0, 0.0, 0.0); 2], acceleration: Vector::new(0.0, 0.0, -550.0), rate: 15.0, width_scale: 1.0, flowing: true };
     let mut air = AirLiquids::default();
     let landed = run(&mut air, &bleeding(LiquidRole::Drip, Some(pour), Vec::new()), 60);
     let falling: Vec<&Drop> = air.drops.list.iter().filter(|drop| drop.sheet.is_none()).collect();

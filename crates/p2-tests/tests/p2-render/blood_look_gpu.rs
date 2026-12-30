@@ -190,7 +190,7 @@ fn lying(places: &[(f32, f32)], half: f32) -> DrawnEmitter {
 }
 
 fn blood(parent: bevy::ecs::entity::Entity, role: LiquidRole, emitter: DrawnEmitter, pour: Option<Pour>) -> DrawnActor {
-    let liquid = Liquid { kind: FluidType::Blood, role, burning: false, pour };
+    let liquid = Liquid { kind: FluidType::Blood, role, has_primary: true, burning: false, pour };
     DrawnActor { parent, drawn: true, seen: true, liquid: Some(liquid), emitters: vec![emitter], ..DrawnActor::default() }
 }
 
@@ -203,7 +203,7 @@ fn stream(parent: bevy::ecs::entity::Entity) -> DrawnActor {
         let at = from + velocity * t + gravity * (0.5 * t * t);
         StripPoint { location: at, size: 2.0, color: [255; 4] }
     });
-    let pour = Pour { from, velocity: [velocity, velocity], acceleration: gravity, rate: 60.0, flowing: true };
+    let pour = Pour { from, velocity: [velocity, velocity], acceleration: gravity, rate: 60.0, width_scale: 1.0, flowing: true };
     blood(parent, LiquidRole::Stream, DrawnEmitter { strip: strip.collect(), ..DrawnEmitter::default() }, Some(pour))
 }
 

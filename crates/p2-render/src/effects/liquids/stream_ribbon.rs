@@ -26,6 +26,7 @@ pub(crate) struct Ring {
 
 pub(crate) struct StreamDraw {
     pub(crate) kind: FluidType,
+    pub(crate) width_scale: f32,
     pub(crate) burn_reach: Option<f32>,
     pub(crate) light: Vec3,
     pub(crate) retch: f32,
@@ -130,7 +131,7 @@ pub(crate) fn ring_vertices(rings: &[Ring], stream: &StreamDraw, mesh: &mut AirM
 
 fn tube_vertices(rings: &[Ring], stream: &StreamDraw, mesh: &mut AirMesh) {
     let (Some(first_ring), Some(last_ring)) = (rings.first(), rings.last()) else { return };
-    let width = stream_radius(stream.kind);
+    let width = stream_radius(stream.kind) * stream.width_scale;
     let pour = stream.speed.max(LEAST_POUR);
     let mut side = first_ring.way.normalize_or(Vec3::NEG_Y).any_orthonormal_vector();
     let first = mesh.vertex_count();
@@ -163,10 +164,11 @@ fn tube_vertices(rings: &[Ring], stream: &StreamDraw, mesh: &mut AirMesh) {
 fn sheet_vertices(rings: &[Ring], stream: &StreamDraw, mesh: &mut AirMesh) {
     let Some(last_ring) = rings.last() else { return };
     let pour = stream.speed.max(LEAST_POUR);
+    let width = stream_radius(stream.kind) * stream.width_scale;
     for strand in 0..SHEET_STRANDS {
         let first = mesh.vertex_count();
         for ring in rings {
-            let look = Shape::Ribbon.look(stream_radius(stream.kind), stream.kind, burning(stream, ring, last_ring));
+            let look = Shape::Ribbon.look(width, stream.kind, burning(stream, ring, last_ring));
             let emitted = stream.retch - ring.flight;
             let swell = gush(stream.kind, emitted).sqrt();
             for side in [-1.0, 1.0] {

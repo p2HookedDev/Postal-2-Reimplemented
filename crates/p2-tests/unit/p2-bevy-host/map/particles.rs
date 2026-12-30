@@ -137,6 +137,7 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         turn: Turn::default(),
         puddle_seed: None,
         liquid: None,
+        reference_width: None,
         fluid: None,
         burning: false,
         tag: p2_unreal::NameId::NONE,

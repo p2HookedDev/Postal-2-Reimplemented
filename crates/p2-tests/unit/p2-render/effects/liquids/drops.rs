@@ -145,13 +145,29 @@ fn a_drop_born_partway_through_a_step_moves_only_for_the_time_since() {
 }
 
 #[test]
+fn an_overflowing_drop_rate_cannot_poison_later_frames() {
+    let mut owed = 0.5;
+    for (rate, seconds) in [(f32::INFINITY, 0.1), (f32::MAX, 2.0), (f32::INFINITY, 0.0)] {
+        assert_eq!(due(&mut owed, rate, seconds), 0);
+        assert!(owed.is_finite());
+        assert_eq!(due(&mut owed, 10.0, 0.125), 1);
+    }
+}
+
+#[test]
 fn the_drops_keep_to_their_cap() {
     assert_eq!((drop_cap(0), drop_cap(1), drop_cap(10)), (0, 128, MOST_DROPS));
     let mut owed = 0.0;
     assert_eq!((0..4).map(|_| due(&mut owed, 10.0, 0.05)).sum::<usize>(), 2);
     let feed = Feed { source: 1, kind: FluidType::Blood, from: Vec3::ZERO, velocity: [Vec3::X; 2], radius: [0.5, 1.0], life: [0.3, 0.5], gravity: GRAVITY, pours: true };
     let mut drops = Drops::default();
+    let mut budget = Drops::default();
+    budget.throw_from(&feed, 1.0, 4, 0.1, 4);
+    drops.throw_from(&feed, 1.0, 3, 0.1, 4);
     drops.throw_from(&feed, 1.0, 10, 0.1, 4);
+    assert_eq!(drops.seed, budget.seed, "the last open slot should require only one particle");
+    drops.throw_from(&feed, 1.0, 1000, 0.1, 2);
+    assert_eq!(drops.seed, budget.seed, "an overfull pool should skip generation");
     assert_eq!(drops.list.len(), 4);
     assert!(drops.list.iter().all(|drop| drop.volume >= sphere_volume(0.5) && drop.at.x > 0.0 && (0.3..=0.5).contains(&drop.life)));
 }

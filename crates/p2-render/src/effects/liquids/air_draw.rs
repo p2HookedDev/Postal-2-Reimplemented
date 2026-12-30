@@ -539,7 +539,7 @@ fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3
     let from = Vec3::from(to_bevy(pour.from)) + origin;
     let velocity = pour.velocity.map(|end| Vec3::from(to_bevy(end)));
     let gravity = Vec3::from(to_bevy(pour.acceleration));
-    let strip = actor.emitters.iter().find(|emitter| !emitter.strip.is_empty());
+    let strip = actor.emitters.first().filter(|emitter| !emitter.strip.is_empty());
     let (mut path, surface) = match strip {
         Some(emitter) => {
             let points: Vec<_> = emitter.strip.iter().map(|point| Vec3::from(to_bevy(point.location)) + origin).collect();
@@ -557,7 +557,7 @@ fn pour_feeder(air: &mut AirLiquids, pouring: &Pouring, hit: &impl Fn(Vec3, Vec3
     let speed = (velocity[0] + velocity[1]).length() * 0.5;
     source.lit = liquid.burning.then(|| source.lit.unwrap_or(air.clock));
     let burn_reach = source.lit.map(|lit| (air.clock - lit) * FIRE_RUN);
-    let stream = StreamDraw { kind: liquid.kind, burn_reach, light: source.shown, retch, speed, fall: (-gravity.y).max(0.0) };
+    let stream = StreamDraw { kind: liquid.kind, width_scale: pour.width_scale, burn_reach, light: source.shown, retch, speed, fall: (-gravity.y).max(0.0) };
     let arrival = time_arc(&mut rings, speed, stream.fall);
     if let Some(last) = rings.last() {
         air.streams[0] += 1;
@@ -642,9 +642,11 @@ fn aimed(from: Vec3, velocity: Vec3, gravity: Vec3, hit: &impl Fn(Vec3, Vec3) ->
 
 fn script_drops(actor: &DrawnActor, origin: Vec3, seconds: f32, sources: &FxHashMap<u64, Source>, beads: &mut Vec<[u32; DROP_WORDS]>) {
     let Some(liquid) = actor.liquid else { return };
+    let first = usize::from(liquid.has_primary).min(actor.emitters.len());
+    let (primary, spray) = actor.emitters.split_at(first);
     let emitters = match liquid.role {
-        LiquidRole::Splash => &actor.emitters[..actor.emitters.len().min(1)],
-        LiquidRole::Stream if !matches!(liquid.kind, FluidType::Gas | FluidType::Napalm) => actor.emitters.get(1..).unwrap_or_default(),
+        LiquidRole::Splash => primary,
+        LiquidRole::Stream if !matches!(liquid.kind, FluidType::Gas | FluidType::Napalm) => spray,
         _ => return,
     };
     let light = sources.get(&actor.parent.to_bits()).map_or(Vec3::ONE, |source| source.shown);

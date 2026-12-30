@@ -11,10 +11,40 @@ const LOOK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../asse
 const DROPS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/liquid_drops.wesl"));
 
 #[test]
+fn the_live_pour_width_reaches_both_tubes_and_sheets_and_survives_the_stop() {
+    use crate::effects::liquids::stream_ribbon::stream_radius;
+    let actor = DrawnActor::default();
+    let mut air = AirLiquids::default();
+    for kind in [FluidType::Urine, FluidType::Gas, FluidType::Puke] {
+        for width_scale in [1.0, 4.0, 0.7] {
+            let pour = Pour {
+                from: Vector::new(0.0, 0.0, 40.0), velocity: [Vector::new(120.0, 0.0, 0.0); 2],
+                acceleration: Vector::new(0.0, 0.0, -950.0), rate: 10.0, flowing: true, width_scale,
+            };
+            let liquid = Liquid { kind, role: LiquidRole::Stream, has_primary: true, burning: false, pour: Some(pour) };
+            let pouring = Pouring { actor: &actor, liquid, pour, origin: Vec3::ZERO, seconds: 0.01, cap: 8 };
+            let mut mesh = AirMesh::default();
+            pour_feeder(&mut air, &pouring, &|_, _| None, &mut mesh, &mut Vec::new());
+            let expected = stream_radius(kind) * width_scale;
+            assert!(!mesh.looks.is_empty());
+            assert!(mesh.looks.iter().all(|look| (look[0] - expected).abs() < 1e-5), "{kind:?} {width_scale}");
+            if !paste(kind) {
+                assert!((Vec3::from_array(mesh.ways[0]).length() - expected).abs() < 1e-5);
+            }
+            let mut tail = AirMesh::default();
+            let source = air.sources.get_mut(&actor.parent.to_bits()).unwrap();
+            drain_tail(source, air.clock + 0.01, kind, &mut tail);
+            assert!(!tail.looks.is_empty());
+            assert!(tail.looks.iter().all(|look| (look[0] - expected).abs() < 1e-5));
+        }
+    }
+}
+
+#[test]
 fn impact_beads_follow_the_surface_and_leave_the_deposit_to_the_script() {
     let actor = DrawnActor::default();
-    let pour = Pour { from: Vector::ZERO, velocity: [Vector::ZERO; 2], acceleration: Vector::ZERO, rate: 1.0, flowing: true };
-    let liquid = Liquid { kind: FluidType::Urine, role: LiquidRole::Stream, burning: false, pour: Some(pour) };
+    let pour = Pour { from: Vector::ZERO, velocity: [Vector::ZERO; 2], acceleration: Vector::ZERO, rate: 1.0, width_scale: 1.0, flowing: true };
+    let liquid = Liquid { kind: FluidType::Urine, role: LiquidRole::Stream, has_primary: true, burning: false, pour: Some(pour) };
     let mut pouring = Pouring { actor: &actor, liquid, pour, origin: Vec3::ZERO, seconds: 0.1, cap: 8 };
     let (mut drops, mut owed) = (Drops::default(), 0.0);
     let incoming = Vec3::new(-360.0, -90.0, 0.0);
@@ -45,7 +75,7 @@ fn contact_alignment_respects_the_first_solid_and_a_release_only_drains() {
     assert!(align_contact(&mut path, &contact, Vec3::ZERO, &|_, _| Some((Vec3::X, Vec3::Y))));
     let mut rings = stream_arc(&path);
     time_arc(&mut rings, 200.0, 0.0);
-    let stream = StreamDraw { kind: contact.kind, burn_reach: None, light: Vec3::ONE, retch: 0.0, speed: 200.0, fall: 0.0 };
+    let stream = StreamDraw { kind: contact.kind, width_scale: 1.0, burn_reach: None, light: Vec3::ONE, retch: 0.0, speed: 200.0, fall: 0.0 };
     let mut source = Source { tail: Some((stream, rings)), poured: 0.0, ..Default::default() };
     let mut mesh = AirMesh::default();
     drain_tail(&mut source, 0.1, contact.kind, &mut mesh);
@@ -126,7 +156,7 @@ fn a_hidden_splash_follows_its_zone_and_script_lights_and_is_white_with_the_ligh
     app.insert_resource(FrameFacts { in_play: true, ..FrameFacts::default() }).insert_resource(modern());
     app.init_resource::<FrameLights>().init_resource::<GlowLights>().init_resource::<AirLiquids>();
     let parent = app.world_mut().spawn_empty().id();
-    let liquid = Liquid { kind: FluidType::Blood, role: LiquidRole::Splash, burning: false, pour: None };
+    let liquid = Liquid { kind: FluidType::Blood, role: LiquidRole::Splash, has_primary: true, burning: false, pour: None };
     let hidden = |place| DrawnActor { parent, place, liquid: Some(liquid), ..DrawnActor::default() };
     app.insert_resource(DrawnParticles { actors: vec![hidden(None)], ..DrawnParticles::default() });
     app.add_systems(PostUpdate, follow_air_lights);
@@ -146,6 +176,59 @@ fn a_hidden_splash_follows_its_zone_and_script_lights_and_is_white_with_the_ligh
     assert_eq!(shown(&mut app), Vec3::ONE, "the light is off");
     app.insert_resource(modern());
     assert_eq!(shown(&mut app), ambient);
+}
+
+#[test]
+fn the_stream_never_follows_a_secondary_strip() {
+    use crate::effects::particle_frame::DrawnEmitter;
+    use p2_particles::StripPoint;
+    let pour = Pour {
+        from: Vector::ZERO, velocity: [Vector::new(120.0, 0.0, 0.0); 2],
+        acceleration: Vector::new(0.0, 0.0, -950.0), rate: 10.0, flowing: true, width_scale: 1.0,
+    };
+    let liquid = Liquid { kind: FluidType::Urine, role: LiquidRole::Stream, has_primary: true, burning: false, pour: Some(pour) };
+    let draw = |emitters| {
+        let actor = DrawnActor { emitters, ..Default::default() };
+        let pouring = Pouring { actor: &actor, liquid, pour, origin: Vec3::ZERO, seconds: 0.01, cap: 8 };
+        let mut mesh = AirMesh::default();
+        pour_feeder(&mut AirLiquids::default(), &pouring, &|_, _| None, &mut mesh, &mut Vec::new());
+        mesh.centers
+    };
+    let strip = || {
+        let strip = [0.0, -100.0].map(|x| StripPoint { location: Vector::new(x, 0.0, 0.0), size: 2.0, color: [255; 4] });
+        DrawnEmitter { strip: strip.to_vec(), ..Default::default() }
+    };
+    let aimed = draw(vec![DrawnEmitter::default()]);
+    assert!(aimed.last().is_some_and(|p| p[0] > 0.0));
+    let with_spray = draw(vec![DrawnEmitter::default(), strip()]);
+    assert!(with_spray == aimed, "the secondary strip redirected the stream");
+    assert!(draw(vec![strip(), DrawnEmitter::default()]).last().is_some_and(|p| p[0] < 0.0));
+}
+
+#[test]
+fn script_drops_respect_empty_slot_zero_on_streams_and_splashes() {
+    use crate::effects::particle_frame::DrawnEmitter;
+    use p2_particles::SpriteParticle;
+    let emitter = |x: f32| {
+        let sprite = SpriteParticle {
+            location: Vector::new(x, 0.0, 0.0), previous: Vector::ZERO, size: [2.0; 2],
+            up: Vector::new(0.0, 0.0, 1.0), right: Vector::new(0.0, 1.0, 0.0),
+            color: [255; 4], uv: [0.0, 0.0, 1.0, 1.0], blend: None, serial: 1,
+        };
+        DrawnEmitter { sprites: vec![sprite], ..Default::default() }
+    };
+    let xs = |role, has_primary, emitters| {
+        let liquid = Liquid { kind: FluidType::Urine, role, has_primary, burning: false, pour: None };
+        let actor = DrawnActor { liquid: Some(liquid), emitters, ..Default::default() };
+        let mut beads = Vec::new();
+        script_drops(&actor, Vec3::ZERO, 0.01, &FxHashMap::default(), &mut beads);
+        beads.iter().map(|bead| f32::from_bits(bead[0])).collect::<Vec<_>>()
+    };
+    assert_eq!(xs(LiquidRole::Stream, true, vec![emitter(1.0), emitter(2.0)]), [2.0]);
+    assert_eq!(xs(LiquidRole::Stream, false, vec![emitter(2.0)]), [2.0]);
+    assert_eq!(xs(LiquidRole::Splash, true, vec![emitter(1.0), emitter(2.0)]), [1.0]);
+    assert!(xs(LiquidRole::Splash, false, vec![emitter(2.0)]).is_empty());
+    assert!(xs(LiquidRole::Splash, false, Vec::new()).is_empty());
 }
 
 #[test]

@@ -93,7 +93,7 @@ impl PropertyValue {
         self.floats::<2>().map(|[min, max]| Range { min, max })
     }
 
-    fn range_vector(&self) -> Option<RangeVector> {
+    pub fn range_vector(&self) -> Option<RangeVector> {
         let members = self.members();
         let [x, y, z] = [0, 1, 2].map(|i| members.get(i).and_then(Self::range));
         Some(RangeVector { x: x?, y: y?, z: z? })

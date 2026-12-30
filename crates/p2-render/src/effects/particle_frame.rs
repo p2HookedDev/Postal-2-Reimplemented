@@ -62,6 +62,7 @@ pub enum LiquidRole {
 pub struct Liquid {
     pub kind: FluidType,
     pub role: LiquidRole,
+    pub has_primary: bool,
     pub burning: bool,
     pub pour: Option<Pour>,
 }
@@ -72,6 +73,7 @@ pub struct Pour {
     pub velocity: [Vector; 2],
     pub acceleration: Vector,
     pub rate: f32,
+    pub width_scale: f32,
     pub flowing: bool,
 }
 

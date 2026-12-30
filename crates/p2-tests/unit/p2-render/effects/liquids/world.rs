@@ -90,7 +90,7 @@ fn splats_feed_the_face_they_lie_on_and_a_flow_trail_only_floors() {
     let emitter = |facing: Option<Vec3>, x: f32, axes: [Vector; 2]| DrawnEmitter { sprites: vec![sprite(x, axes)], shape: EmitterShape { facing, ..EmitterShape::default() }, ..DrawnEmitter::default() };
     let actor = |role: LiquidRole| DrawnActor {
         drawn: true,
-        liquid: Some(Liquid { kind: FluidType::Urine, role, burning: false, pour: None }),
+        liquid: Some(Liquid { kind: FluidType::Urine, role, has_primary: true, burning: false, pour: None }),
         emitters: vec![
             emitter(Some(Vec3::Z), 1.0, flat),
             emitter(Some(Vec3::NEG_X), 2.0, on_wall),

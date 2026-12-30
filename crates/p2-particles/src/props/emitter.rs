@@ -137,19 +137,6 @@ impl EmitterProperties {
         const MAX_PARTICLE_SLOTS: usize = 65_536;
         usize::try_from(self.max_active_particles.unwrap_or(self.max_particles)).unwrap_or(0).min(MAX_PARTICLE_SLOTS)
     }
-
-    pub fn flow_rate(&self) -> f32 {
-        let slots = self.slot_count();
-        if self.disabled || self.max_particles == 0 || slots == 0 {
-            0.0
-        } else if self.particles_per_second > 0.0 {
-            self.particles_per_second
-        } else if self.respawn_dead_particles && self.lifetime_range.center() > 0.0 {
-            slots as f32 / self.lifetime_range.center()
-        } else {
-            0.0
-        }
-    }
 }
 
 impl Default for EmitterProperties {

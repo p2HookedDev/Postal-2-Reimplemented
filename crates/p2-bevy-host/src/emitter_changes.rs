@@ -23,6 +23,10 @@ impl EmitterSlots {
         (objects, Self(slots))
     }
 
+    pub(crate) fn first_child<'a, T>(&self, children: &'a [T]) -> Option<&'a T> {
+        if matches!(self.0.first(), Some(None)) { None } else { children.first() }
+    }
+
     pub fn remap(&self, props: &mut EmitterProperties) {
         // The clamp counts null slots, so it runs before they are dropped.
         let Some(last) = self.0.len().checked_sub(1) else { return };
