@@ -9,6 +9,30 @@ use super::*;
 use p2_render::effects::decal_tag::{ALPHA_TEST, PROJECTOR, TAGGED};
 use p2_render::lighting::actor_light::mesh_sphere;
 
+#[test]
+fn the_scene_and_vm_share_packages_added_while_starting_the_level() {
+    use p2_test_package::{PackageBuilder, TestDir};
+    use p2_unreal::Value;
+    let dir = TestDir::new("start-packages");
+    let mut assets = PackageBuilder::new("Late");
+    assets.class("Floor", None);
+    std::fs::write(dir.join("Late.u"), assets.bytes()).unwrap();
+    std::fs::write(dir.join("Building.u"), PackageBuilder::new("Building").bytes()).unwrap();
+    let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+    let id = loader.load("Building").unwrap();
+    let loader = Arc::new(loader);
+    let mut vm = Vm::new(Arc::clone(&loader));
+    let class = vm.stub("Core.Class", "Class");
+    let mut args = [Value::Str("Late.Floor".into()), Value::Object(Some(class))];
+    vm.call_native("DynamicLoadObject", None, &mut args).unwrap();
+    assert!(loader.loaded_id("Late").is_none());
+    let late = vm.loader().loaded_id("Late").unwrap();
+    let started = StartedVm { vm, id, player: None, entry_failure: None, script_errors: 0 };
+    let (vm, scene, _) = read_map_actors(started, loader.package(id)).played;
+    assert_eq!(scene.loaded_id("Late"), Some(late));
+    assert!(scene.shares_packages(vm.loader()));
+}
+
 fn mesh_placement(loader: &Loader, actor: &MeshActor) -> ((PackageId, i32), MeshPlacement) {
     let mesh = (loader.id_of(actor.mesh_package).unwrap(), actor.static_mesh);
     (mesh, MeshPlacement { location: actor.location, rotation: actor.rotation, scale: actor.scale, pre_pivot: actor.pre_pivot })

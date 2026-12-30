@@ -295,8 +295,8 @@ impl PreparedScene {
             done += weight(phase);
             progress.set(SCENE_START + (1.0 - SCENE_START) * done / total);
         };
-        game.adopt_loader(&started.loader);
-        let map_loader = Arc::clone(&started.loader);
+        let map_loader = started.vm.loader().clone();
+        game.adopt_loader(&map_loader);
         let loaded = map_loader.package(started.id);
         let (pkg, file) = (&loaded.package, &*loaded.data);
         let (name, model) = read_map_model(pkg, file, package)?;
@@ -332,7 +332,7 @@ impl PreparedScene {
             coronas,
             fluids,
             spawnables,
-        } = read_map_actors(started);
+        } = read_map_actors(started, loaded);
         let emitter_textures = emitters.iter().flat_map(|(_, emitter)| &emitter.emitters).filter(|(p, _)| p.kind != p2_particles::EmitterKind::Mesh).filter_map(|(_, texture)| texture.as_deref());
         let mut actor_textures = FxHashMap::default();
         let (sprite_textures, corona_textures) = (sprites.iter().map(|sprite| sprite.texture.as_str()), coronas.iter().map(|corona| corona.texture.as_str()));

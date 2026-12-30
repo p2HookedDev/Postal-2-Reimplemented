@@ -176,7 +176,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         match self.loader.with_package(package) {
             Some(Ok(loader)) => {
-                self.loader = loader;
+                self.set_loader(loader);
                 self.diagnostics.log.push(format!("Loaded package {package} for script"));
             }
             Some(Err(error)) => self.diagnostics.log.push(format!("Could not load package {package}: {error}")),

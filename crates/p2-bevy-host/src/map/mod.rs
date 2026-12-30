@@ -421,7 +421,6 @@ impl From<LoadError> for LoadFailed {
 
 pub(crate) struct StartedVm {
     vm: Vm<Arc<Loader>>,
-    loader: Arc<Loader>,
     id: PackageId,
     script_errors: usize,
     player: Option<(ObjectId, Option<ObjectId>)>,
@@ -495,7 +494,7 @@ fn start_vm(
     } else {
         match load_entry(&mut vm) {
             Ok(errors) => errors,
-            Err(failure) => return StartedVm { vm, loader, id, script_errors: 1, player: None, entry_failure: Some(failure) },
+            Err(failure) => return StartedVm { vm, id, script_errors: 1, player: None, entry_failure: Some(failure) },
         }
     };
     let level_loading = |steps: i64| {
@@ -546,7 +545,7 @@ fn start_vm(
     }
     vm.prewarm();
     progress.set(scene::SCENE_START);
-    StartedVm { vm, loader, id, script_errors, player, entry_failure: None }
+    StartedVm { vm, id, script_errors, player, entry_failure: None }
 }
 
 fn start_player(vm: &mut Vm<Arc<Loader>>, options: &str, fresh: bool) -> Option<(ObjectId, Option<ObjectId>)> {

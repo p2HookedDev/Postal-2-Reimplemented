@@ -327,6 +327,17 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn restore(&mut self, map: p2_package::PackageId, save: &SaveGame) -> Result<(), Error> {
+        let classes = save.objects.iter().map(|object| &object.class);
+        let assets = save.externals.iter().map(|(path, _)| path);
+        let mut requested = FxHashSet::default();
+        for path in classes.chain(assets) {
+            if let Some((package, _)) = path.split_once('.')
+                && self.loader.loaded_id(package).is_none()
+                && requested.insert(package.to_ascii_lowercase())
+            {
+                self.load_package(package);
+            }
+        }
         let map_actors = self.load_level_objects(map)?;
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         crate::natives::update_time(self, level);

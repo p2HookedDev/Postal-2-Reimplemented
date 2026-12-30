@@ -199,3 +199,6 @@ fn the_running_scene_is_the_actor_walks_through_spawns_removals_and_a_stub_loade
     run(&mut vm, late);
     assert_eq!(both(&mut vm), (Some(late), Some(late)));
 }
+
+#[path = "objects/late_references.rs"]
+mod late_references;

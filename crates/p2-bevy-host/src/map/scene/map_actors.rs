@@ -55,7 +55,7 @@ fn spawnable_looks(vm: &Vm<Arc<Loader>>) -> SpawnableLooks {
     looks
 }
 
-pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
+pub(super) fn read_map_actors(started: StartedVm, map: &LoadedPackage) -> MapActors {
     let mut terrain_infos = Vec::new();
     let mut start = None;
     let mut mesh_paths: BTreeMap<(String, Vec<Option<SkinMaterial>>), Vec<MeshPlacing<Option<String>>>> = BTreeMap::new();
@@ -73,8 +73,8 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
     let mut sprites = Vec::new();
     let mut coronas = Vec::new();
     let mut fluids = Vec::new();
-    let StartedVm { mut vm, loader, id, script_errors, player, .. } = started;
-    let LoadedPackage { package: pkg, data, .. } = loader.package(id);
+    let StartedVm { mut vm, id, script_errors, player, .. } = started;
+    let LoadedPackage { package: pkg, data, .. } = map;
     for (index, export) in pkg.exports.iter().enumerate() {
         let Ok(object) = vm.load_object(id, index) else { continue };
         if let Some(light) = mesh_light(&vm, object) {
@@ -163,7 +163,8 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
     if let Some(p2_unreal::Value::Float(brightness)) = level_info.and_then(|info| vm.store.get(info, classes::LevelInfo::Brightness)) {
         level_brightness = brightness;
     }
-    let played = (vm, Arc::clone(&loader), player);
+    let loader = Arc::new(vm.loader().clone());
+    let played = (vm, loader, player);
     MapActors { spawnables: spawnable_looks(&played.0), terrain_infos, start, mesh_paths, zone_fogs, terrain_zones, mesh_lights, zone_ambients, level_brightness, attachments, script_errors, played, pawns, projectors, antiportal_paths, emitters, sprites, coronas, fluids }
 }
 
