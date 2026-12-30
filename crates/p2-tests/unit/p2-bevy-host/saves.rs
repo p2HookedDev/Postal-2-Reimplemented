@@ -22,7 +22,7 @@ fn a_waiting_save_is_written_to_the_game_folder_it_was_made_in() {
     let root = std::env::temp_dir().join(&install);
     let own = user_data().unwrap().join(&install);
     assert!(!root.exists() && !own.exists());
-    let save = SaveGame::decode(b"P2RSAVE\0\x04\0\0\0\x01M\0\0\0\0").unwrap();
+    let save = crate::isolated::empty_save("M");
 
     enter_game(&root, &root.join(PARADISE_LOST_FOLDER).join(SYSTEM_FOLDER));
     let made_in = save_file(save_dir(), SLOT).unwrap();

@@ -659,6 +659,16 @@ impl Session {
 
     pub fn begin_load(&mut self, package: &str, url: Option<String>, t: &mut SceneTargets) -> Result<(), LoadError> {
         let system = Library::system_of(&self.root, package);
+        // The slot number names a different save once the other game's folder is entered.
+        if self.map_system.as_ref().is_some_and(|shown| shown != &system)
+            && t.play.world().is_some()
+            && let Some(slot) = url.as_deref().and_then(crate::saves::load_slot)
+        {
+            if !self.root.join(package).is_file() {
+                return Err(p2_package::ResolveError::PackageNotFound(map_name(package).to_owned()).into());
+            }
+            return Err(LoadError::SaveMapInOtherGame { slot, package: package.to_owned() });
+        }
         p2_host::inis::start_game(&self.root, &system);
         let (game, id) = self.library.open(&self.root, package)?;
         p2_host::game_dir::enter_game(&self.root, &game.system);

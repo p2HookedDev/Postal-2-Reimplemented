@@ -1,3 +1,9 @@
+pub(crate) fn empty_save(map: &str) -> p2_unreal::SaveGame {
+    let mut save = p2_unreal::SaveGame::decode(b"P2RSAVE\0\x04\0\0\0\x01M\0\0\0\0").unwrap();
+    save.map = map.to_owned();
+    save
+}
+
 pub(crate) fn game_folder(module: &str, test: &str) -> bool {
     const ALONE: &str = "P2_TEST_GAME_FOLDER_ALONE";
     let (_, module) = module.split_once("::").unwrap();

@@ -69,6 +69,8 @@ pub enum LoadError {
     Resolve(#[from] ResolveError),
     #[error("{name} is not the package the search paths find under that name")]
     NotOnSearchPaths { name: String },
+    #[error("Loading slot {slot} would switch games at {package}. Start the game that created the save and load it there.")]
+    SaveMapInOtherGame { slot: i32, package: String },
     #[error(transparent)]
     Thread(std::io::Error),
     #[error("{package}: loading failed")]

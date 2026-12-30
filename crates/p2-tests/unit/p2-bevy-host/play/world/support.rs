@@ -31,6 +31,10 @@ impl PlayWorld {
         world
     }
 
+    pub(crate) fn ask_to_travel(&mut self, url: &str) {
+        self.frame.kept.travel = Some(url.to_owned());
+    }
+
     pub(crate) fn hide_placement(&mut self, actor: ObjectId) {
         let mut frame = VmFrame::default();
         frame.kept.spawned.push(Spawned { actor, mesh: None, skeletal: None, emitter: None, sprite: None, corona: None, restyled: true });
