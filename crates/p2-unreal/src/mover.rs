@@ -5,7 +5,6 @@ use crate::enums::EPhysics;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::interp::{float, int};
 use crate::physics::{Bases, nearly_zero};
-use crate::world::trace;
 use crate::{Error, Kind, LoaderRef, ObjectId, Value, Vm};
 use crate::classes;
 
@@ -110,7 +109,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn move_encroacher(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
-        if self.immovable(mover) {
+        if self.immovable(mover) || self.store.is_deleted(mover) {
             return Ok(false);
         }
         if nearly_zero(location - self.store.vector(mover, classes::Actor::Location)) && rotation == self.store.rotator_of(mover, classes::Actor::Rotation) {
@@ -126,30 +125,14 @@ impl<L: LoaderRef> Vm<L> {
         }
         self.sync_karma_pose(mover);
         self.update_relative_location(mover);
+        self.end_touches(mover)?;
         self.set_zone(mover, ZoneEvents::Sent, OldZone::Region)?;
-        self.update_touching(mover)?;
         Ok(true)
     }
 
     pub(crate) fn check_encroachment(&mut self, mover: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
-        let overlapped = self.posed(mover, location, rotation, |vm| vm.encroached_blockers(mover));
-        for &other in &overlapped {
-            if self.store.is_deleted(other) {
-                continue;
-            }
-            if !self.is_encroacher(other) && self.pushed_clear(mover, other, location, rotation)? {
-                continue;
-            }
-            if self.event_bool(mover, crate::states::Event::EncroachingOn, [Value::Object(Some(other))])? {
-                return Ok(true);
-            }
-        }
-        for other in overlapped {
-            if !self.store.is_deleted(other) {
-                self.event(other, crate::states::Event::EncroachedBy, [Value::Object(Some(mover))])?;
-            }
-        }
-        Ok(false)
+        let found = self.posed(mover, location, rotation, |vm| vm.encroachment_found(mover));
+        self.resolve_encroachment(mover, location, rotation, found)
     }
 
     pub(crate) fn pushed_clear(&mut self, mover: ObjectId, other: ObjectId, location: Vector, rotation: Rotator) -> Result<bool, Error> {
@@ -161,6 +144,9 @@ impl<L: LoaderRef> Vm<L> {
             push += (swung - at) * ROTATION_PUSH;
         }
         self.move_smooth(other, push)?;
+        if self.store.is_deleted(mover) || self.store.is_deleted(other) {
+            return Ok(true);
+        }
         let volume = self.store.is_a(other, Kind::Volume);
         if self.posed(mover, location, rotation, |vm| if volume { vm.shapes_overlap(mover, other) } else { vm.primitive_overlaps(mover, other) }) {
             return Ok(false);
@@ -168,29 +154,6 @@ impl<L: LoaderRef> Vm<L> {
         // As retail, the push back meets the mover at its new place but its old turn.
         self.posed(mover, location, old_rotation, |vm| vm.move_actor(other, push * (-1.0), Bases::Block))?;
         Ok(true)
-    }
-
-    fn encroached_blockers(&mut self, mover: ObjectId) -> Vec<ObjectId> {
-        let Some((min, max)) = self.shape_reach(mover) else { return Vec::new() };
-        let mut found = Vec::new();
-        let nearby = self.colliders_near([min[0], min[1]], [max[0], max[1]], 0.0);
-        let blocking = self.blocking(mover);
-        let encroacher = self.is_encroacher(mover);
-        for other in nearby.iter().map(|e| e.actor) {
-            if Some(other) != self.level
-                && !self.store.is_deleted(other)
-                && self.store.is_a(other, Kind::Actor)
-                && self.may_overlap(mover, other)
-                && !(encroacher && self.store.read_or(other, classes::Actor::bWorldGeometry, false))
-                && self.should_trace(other, Some(mover), trace::ALL_COLLIDING)
-                && self.blocked_by_actor(blocking, other)
-                && self.primitive_overlaps(mover, other)
-            {
-                found.push(other);
-            }
-        }
-        self.give_entries(nearby);
-        found
     }
 
     pub(crate) fn primitive_overlaps(&mut self, mover: ObjectId, other: ObjectId) -> bool {

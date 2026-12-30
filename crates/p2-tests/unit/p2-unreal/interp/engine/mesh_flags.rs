@@ -9,6 +9,7 @@ const KEEP: &str = "KeepFlags";
 const DRAW: &str = "DrawAs";
 const SWAP: &str = "ReplacePanel";
 const RESIZE: &str = "ResizePanel";
+const STRETCH: &str = "StretchPanel";
 const LINK: &str = "LinkPanel";
 const SET_LOD: &str = "SetLodStaticMesh";
 const EXT: Vector = Vector::new(1.0, 1.0, 1.0);
@@ -26,7 +27,7 @@ struct Panel {
 
 impl Panel {
     fn new(tag: &str) -> Self {
-        let (mut p, actor, class, _) = mesh_trace_package();
+        let (mut p, actor, class, vec) = mesh_trace_package();
         let rotation = structure(&mut p, "Rotator", &["Pitch", "Yaw", "Roll"], Ty::Int);
         p.property(actor, Actor::Rotation.declared().name, rotation, 0);
         for field in [Actor::bHidden, Actor::bBlockPlayers, Actor::bBlockActors, Actor::bCollideWorld, Actor::bMovable] {
@@ -60,6 +61,7 @@ impl Panel {
         mesh_setter(&mut p, actor, class, "SetDrawType", DRAW, Ty::Byte);
         mesh_setter(&mut p, actor, class, "SetStaticMesh", SWAP, Ty::Object);
         mesh_setter(&mut p, actor, class, "SetDrawScale", RESIZE, Ty::Float);
+        mesh_setter(&mut p, actor, class, "SetDrawScale3D", STRETCH, vec);
         p.property(actor, Actor::Mesh.declared().name, Ty::Object, 0);
         mesh_setter(&mut p, actor, class, "LinkMesh", LINK, Ty::Object);
         let (mut vm, class, caller) = fixture(p, tag);
@@ -512,6 +514,109 @@ fn zero_size_moves_hit_the_line_shape_and_sized_moves_the_box() {
                 }
                 for &x in &everywhere {
                     p.line(x, shown.filter(|([_, lx], _)| *lx == x).map(|(_, paint)| paint));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pivoted_mesh_blocks_on_its_drawn_faces_after_stretching_and_swapping() {
+    const PIVOT: Vector = Vector::new(32.0, -16.0, 8.0);
+    const AT: Vector = Vector::new(512.0, -256.0, 128.0);
+    const PAWN: Vector = Vector::new(6.0, 6.0, 10.0);
+    const REACH: f32 = 48.0;
+    const SIMPLE: usize = 2;
+    let v = Vector::new;
+    let r = std::f32::consts::FRAC_1_SQRT_2;
+    let faces = [
+        [[128.0, -48.0, 104.0], [192.0, -48.0, 40.0], [160.0, 48.0, 72.0]],
+        [[-112.0, 80.0, -56.0], [-80.0, 16.0, -56.0], [-96.0, 48.0, 136.0]],
+        [[0.0, -160.0, -88.0], [0.0, -128.0, -152.0], [96.0, -144.0, -120.0]],
+    ];
+    let scales = [
+        (v(-1.0, 2.0, 0.5), [(v(-128.0, 0.0, 32.0), v(-1.0, 0.0, 2.0)), (v(128.0, 128.0, 0.0), v(-4.0, 1.0, 0.0)), (v(0.0, -256.0, -64.0), v(0.0, 1.0, 2.0))]),
+        (v(1.0, -1.0, -2.0), [(v(128.0, 0.0, -128.0), v(2.0, 0.0, -1.0)), (v(-128.0, -64.0, 0.0), v(2.0, -1.0, 0.0)), (v(0.0, 128.0, 256.0), v(0.0, -4.0, -1.0))]),
+    ];
+    let poses = [
+        (rot(0, 8192, 16384), [v(r, r, 0.0), v(0.0, 0.0, -1.0), v(-r, r, 0.0)]),
+        (rot(8192, 16384, 0), [v(0.0, r, r), v(-1.0, 0.0, 0.0), v(0.0, -r, r)]),
+    ];
+    let simple = p2_assets::Model { points: faces[SIMPLE].to_vec(), ..crate::collision::floor_model() };
+    let saved = [true, false].map(|simple_box| {
+        let slots = if simple_box { [0u16, 1] } else { [1, 0] };
+        let sections = slots.map(|slot| p2_assets::MeshSection {
+            is_strip: false, first_index: 3 * slot, min_vertex_index: 3 * slot, max_vertex_index: 3 * slot + 2, num_triangles: 1, num_primitives: 1,
+        });
+        p2_assets::StaticMesh {
+            sections: sections.to_vec(), indices: (0..6).collect(), positions: faces[..SIMPLE].concat(),
+            collision_triangles: vec![[0, 1, 2], [3, 4, 5]], collision_materials: slots.map(u32::from).to_vec(),
+            ..crate::collision::floor_mesh(&simple, simple_box, !simple_box)
+        }
+    });
+    for fixed in [false, true] {
+        for (rotation, [x, y, z]) in &poses {
+            let mut p = Panel::new("panel-pivot");
+            let other = p.vm.stub("OtherPanel", crate::bones::STATIC_MESH);
+            for (mesh, geometry) in [p.mesh, other].into_iter().zip(&saved) {
+                p.vm.world.primitives.seed_saved_mesh(mesh, geometry, Some(&simple));
+            }
+            for (field, value) in [(Actor::Location, AT), (Actor::PrePivot, PIVOT), (Actor::DrawScale3D, scales[0].0)] {
+                assert!(p.vm.store.set(p.wall, field, Value::Vector(value)));
+            }
+            assert!(p.vm.store.set(p.wall, Actor::Rotation, rotation.clone()));
+            assert!(p.vm.store.set(p.wall, Actor::bStatic, Bool(fixed)));
+            assert!(p.vm.store.set(p.wall, Actor::Skins, Value::Array(p.paint.map(|paint| Object(Some(paint))).to_vec())));
+            let mover = p.mover();
+            p.vm.cache_world_shapes(p2_collision::StaticWorld::default());
+            let turned = |body: Vector| *x * body.x + *y * body.y + *z * body.z;
+            for (edit, live, simple_box) in [
+                (None, 0, true),
+                (Some((SWAP, Object(Some(other)))), 0, false),
+                (Some((STRETCH, Value::Vector(scales[1].0))), 1, false),
+                (Some((SWAP, Object(Some(p.mesh)))), 1, true),
+            ] {
+                if let Some((name, value)) = edit {
+                    p.set(name, [value]);
+                }
+                let drawn = p.vm.drawn_placement(p.wall);
+                let drawn = p2_assets::pose::actor_to_world(drawn.location, drawn.rotation, drawn.scale, drawn.pre_pivot);
+                let mesh = &saved[usize::from(!simple_box)];
+                let mut materials = [None; 3];
+                for (slot, &section) in mesh.sections.iter().enumerate() {
+                    let triangle = mesh.section_triangles(section).next().unwrap();
+                    let [a, b, c] = triangle.map(|index| Vector::from(drawn.transform_point(mesh.positions[usize::from(index)])));
+                    let face = if simple_box { slot } else { 1 - slot };
+                    let (offset, normal) = scales[live].1[face];
+                    let center = AT + turned(offset);
+                    assert!(((a + b + c) * (1.0 / 3.0) - center).size() < 0.01, "{rotation:?} section {slot} center");
+                    assert!((b - a).cross(c - a).normalize().dot(turned(normal).normalize()).abs() > 0.9999, "{rotation:?} section {slot} normal");
+                    materials[face] = Some(p.paint[slot]);
+                }
+                for (scale, (_, placed)) in scales.iter().enumerate() {
+                    for (face, &(center, normal)) in placed.iter().enumerate() {
+                        let (center, normal) = (AT + turned(center), turned(normal).normalize());
+                        let (start, end) = (center + normal * REACH, center - normal * REACH);
+                        for (extent, uses_simple, simple_units) in [(Vector::ZERO, !simple_box, 0.5), (PAWN, simple_box, 4.0)] {
+                            let case = format!("fixed={fixed} {rotation:?} live={live} simple_box={simple_box} scale={scale} face={face} size={extent:?}");
+                            let struck = scale == live && (face == SIMPLE) == uses_simple;
+                            let mut args = [Value::Map, Value::Map, Value::Vector(end), Value::Vector(start), Value::Map, Value::Vector(extent), Object(None)];
+                            let traced = p.vm.trace_native(crate::native_id::group::Trace::Trace, None, &mut args).unwrap();
+                            assert_eq!(traced, Some(Object(struck.then_some(p.wall))), "{case}: trace");
+                            assert_eq!(args[6], Object(materials[face].filter(|_| struck)), "{case}: material");
+                            p.vm.set_collision_size(mover, (extent.x, extent.z));
+                            let moved = p.vm.move_check(mover, start, end - start);
+                            assert_eq!(moved.map(|(.., actor)| actor), struck.then_some(Some(p.wall)), "{case}: move");
+                            let Some((time, move_normal, _)) = moved else { continue };
+                            let [Value::Vector(trace_at), Value::Vector(trace_normal), ..] = args else { panic!("{case}") };
+                            let gap = normal.map(f32::abs).dot(extent) + if uses_simple { simple_units } else { 1.0 };
+                            let rest = center + normal * gap;
+                            for (query, at, facing) in [("trace", trace_at, trace_normal), ("move", start.lerp(end, time), move_normal)] {
+                                assert!((at - rest).size() < 0.01, "{case}: {query} stopped at {at:?}, expected {rest:?}");
+                                assert!((facing - normal).size() < 0.001, "{case}: {query} normal {facing:?}, expected {normal:?}");
+                            }
+                        }
+                    }
                 }
             }
         }

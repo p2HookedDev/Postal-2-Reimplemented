@@ -133,25 +133,6 @@ impl<L: LoaderRef> Vm<L> {
         Ok(!self.store.is_deleted(actor) && self.touches(actor, other))
     }
 
-    pub(super) fn overlapping(&mut self, actor: ObjectId) -> Vec<ObjectId> {
-        let at = self.store.vector(actor, classes::Actor::Location);
-        let nearby = self.colliders_near([at[0], at[1]], [at[0], at[1]], self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0));
-        let overlapping = nearby
-            .iter()
-            .map(|e| e.actor)
-            .filter(|&other| {
-                other != actor
-                    && self.store.is_a(other, Kind::Actor)
-                    && !self.store.is_deleted(other)
-                    && self.store.read_or(other, classes::Actor::bCollideActors, false)
-                    && self.may_overlap(actor, other)
-                    && self.shapes_overlap(actor, other)
-            })
-            .collect();
-        self.give_entries(nearby);
-        overlapping
-    }
-
     pub(crate) fn set_collision(&mut self, actor: ObjectId, changes: [Option<bool>; 3]) -> Result<(), Error> {
         use classes::Actor;
 

@@ -1,4 +1,4 @@
-use p2_math::Vector;
+use p2_math::{Rotator, Vector};
 use crate::find_spot::Placing;
 use crate::volumes::{OldZone, ZoneEvents};
 use crate::{Error, Kind, ObjectId, LoaderRef, Value, Vm};
@@ -17,35 +17,45 @@ impl<L: LoaderRef> Vm<L> {
         if !tested {
             return Ok(false);
         }
-        let found: Vec<ObjectId> = self
-            .at_location(actor, at, |vm| vm.encroachment_found(actor))
-            .into_iter()
-            .filter(|&other| Some(other) != self.level && !self.is_joined_to(other, actor))
-            .collect();
+        let found = self.at_location(actor, at, |vm| vm.encroachment_found(actor));
         let rotation = self.store.rotator_of(actor, classes::Actor::Rotation);
+        self.resolve_encroachment(actor, at, rotation, found)
+    }
+
+    pub(crate) fn resolve_encroachment(&mut self, actor: ObjectId, at: Vector, rotation: Rotator, found: Vec<ObjectId>) -> Result<bool, Error> {
+        // Keep the query order. Each script can change how a later actor responds.
+        let skip = |vm: &Self, other| Some(other) == vm.level || vm.store.is_deleted(other) || vm.is_joined_to(other, actor);
+        let encroacher = self.is_encroacher(actor);
         for &other in &found {
-            if self.store.is_deleted(other) || !self.is_blocked_by(actor, other) {
+            if skip(self, other) || !self.is_blocked_by(actor, other) {
                 continue;
             }
-            if encroacher && !self.is_encroacher(other) && self.pushed_clear(actor, other, at, rotation)? {
+            let cleared = encroacher && !self.is_encroacher(other) && self.pushed_clear(actor, other, at, rotation)?;
+            if self.store.is_deleted(actor) {
+                return Ok(true);
+            }
+            if cleared || self.store.is_deleted(other) {
                 continue;
             }
-            if self.event_bool(actor, crate::states::Event::EncroachingOn, [Value::Object(Some(other))])? {
+            if self.event_bool(actor, crate::states::Event::EncroachingOn, [Value::Object(Some(other))])? || self.store.is_deleted(actor) {
                 return Ok(true);
             }
         }
         self.end_touches(actor)?;
+        if self.store.is_deleted(actor) {
+            return Ok(true);
+        }
         for other in found {
-            if self.store.is_deleted(actor) {
-                break;
-            }
-            if self.store.is_deleted(other) {
+            if skip(self, other) {
                 continue;
             }
             if self.is_blocked_by(actor, other) {
                 self.event(other, crate::states::Event::EncroachedBy, [Value::Object(Some(actor))])?;
             } else {
                 self.begin_touch(actor, other)?;
+            }
+            if self.store.is_deleted(actor) {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -59,15 +69,30 @@ impl<L: LoaderRef> Vm<L> {
         result
     }
 
-    pub(super) fn encroachment_found(&mut self, actor: ObjectId) -> Vec<ObjectId> {
+    pub(crate) fn encroachment_found(&mut self, actor: ObjectId) -> Vec<ObjectId> {
         let encroacher = self.is_encroacher(actor);
-        self.overlapping(actor)
-            .into_iter()
+        let nearby = if encroacher && let Some((min, max)) = self.shape_reach(actor) {
+            self.colliders_near([min[0], min[1]], [max[0], max[1]], 0.0)
+        } else {
+            let at = self.store.vector(actor, classes::Actor::Location);
+            self.colliders_near([at[0], at[1]], [at[0], at[1]], self.store.read_or(actor, classes::Actor::CollisionRadius, 0.0))
+        };
+        let found = nearby
+            .iter()
+            .map(|e| e.actor)
             .filter(|&other| {
-                self.should_trace(other, Some(actor), crate::world::trace::ALL_COLLIDING)
+                other != actor
+                    && self.store.is_a(other, Kind::Actor)
+                    && !self.store.is_deleted(other)
+                    && self.store.read_or(other, classes::Actor::bCollideActors, false)
                     && !(encroacher && self.store.read_or(other, classes::Actor::bWorldGeometry, false))
+                    && self.may_overlap(actor, other)
+                    && self.should_trace(other, Some(actor), crate::world::trace::ALL_COLLIDING)
+                    && self.shapes_overlap(actor, other)
             })
-            .collect()
+            .collect();
+        self.give_entries(nearby);
+        found
     }
 
     pub(crate) fn encroached(&mut self, actor: ObjectId) -> Option<ObjectId> {

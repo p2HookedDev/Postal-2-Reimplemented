@@ -14,6 +14,7 @@ use bevy::camera::{Camera, Camera3d};
 use bevy::color::LinearRgba;
 use bevy::ecs::world::World;
 use bevy::image::Image;
+use bevy::material::AlphaMode;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::math::{Quat, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
@@ -99,7 +100,12 @@ fn ground_under_and_beside(modern: bool, ground_kind: Ground) -> (u8, u8) {
 
 fn ground_with_flag(flag: u32, ground_kind: Ground) -> (u8, u8) {
     let last = ground_picture(flag, ground_kind, SIZE);
-    (last[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize], last[((4 * SIZE + 4) * 4) as usize])
+    under_and_beside(&last)
+}
+
+fn under_and_beside(frame: &[u8]) -> (u8, u8) {
+    let red = |at| frame[((at * SIZE + at) * 4) as usize];
+    (red(SIZE / 2), red(4))
 }
 
 fn spawn_raised_sheet(world: &mut World, mesh: Handle<Mesh>, facing_up: Transform) {
@@ -116,6 +122,11 @@ fn spawn_raised_sheet(world: &mut World, mesh: Handle<Mesh>, facing_up: Transfor
 }
 
 fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
+    let (mut app, _) = ground_scene(flag, ground_kind, size);
+    settled_ground(&mut app, size)
+}
+
+fn ground_scene(flag: u32, ground_kind: Ground, size: u32) -> (App, Handle<StandardMaterial>) {
     let actor = ground_kind == Ground::Actor;
     let seen = RenderLayers::from_layers(&[0, SUN_VIEW_LAYER]);
     let mut app = App::new();
@@ -216,14 +227,14 @@ fn ground_picture(flag: u32, ground_kind: Ground, size: u32) -> Vec<u8> {
         Ground::StaticMesh | Ground::RaisedSheet(_) => {}
         Ground::Actor | Ground::Bsp(_) => {
             let actor = FollowActor { actor: ObjectId::from_index(1), scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
-            world.spawn((Mesh3d(caster), MeshMaterial3d(plain), over, RenderLayers::layer(MOVER_LAYER), actor));
+            world.spawn((Mesh3d(caster), MeshMaterial3d(plain.clone()), over, RenderLayers::layer(MOVER_LAYER), actor));
         }
         Ground::Indoor => {
-            world.spawn((Mesh3d(caster), MeshMaterial3d(plain), over, RenderLayers::layer(3)));
+            world.spawn((Mesh3d(caster), MeshMaterial3d(plain.clone()), over, RenderLayers::layer(3)));
         }
     }
     world.spawn(common::modern_sun(LinearRgba::rgb(SUN_TERM, SUN_TERM, SUN_TERM), Vec3::NEG_Y));
-    settled_ground(&mut app, size)
+    (app, plain)
 }
 
 fn settled_ground(app: &mut App, size: u32) -> Vec<u8> {
@@ -323,6 +334,39 @@ fn an_actor_takes_a_movers_sun_shadow() {
     let (under, beside) = ground_under_and_beside(true, Ground::Actor);
     assert!(beside > 0, "the model did not draw");
     assert!(under + 10 < beside, "no sun shadow on the actor: under {under}, beside {beside}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn stationary_cutout_recasts_after_threshold_image_and_pixel_changes() {
+    let (mut app, caster) = ground_scene(1, Ground::Actor, SIZE);
+    let masks = [128, 255].map(|alpha| {
+        app.world_mut().resource_mut::<Assets<Image>>().add(Image::new(
+            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2, vec![255, 255, 255, alpha], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default(),
+        ))
+    });
+    for (index, cutoff, pixels, shadow) in [
+        (0, 0.25, None, true),
+        (0, 0.75, None, false),
+        (1, 0.75, None, true),
+        (1, 0.75, Some(0), false),
+        (1, 0.75, Some(255), true),
+    ] {
+        let mask: &Handle<Image> = &masks[index];
+        if let Some(alpha) = pixels {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            images.get_mut(mask).unwrap().data.as_mut().unwrap()[3] = alpha;
+        } else {
+            let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let mut base = materials.get_mut(&caster).unwrap();
+            base.base_color_texture = Some(mask.clone());
+            base.alpha_mode = AlphaMode::Mask(cutoff);
+        }
+        let (under, beside) = under_and_beside(&settled_ground(&mut app, SIZE));
+        let correct = if shadow { under.saturating_add(10) < beside } else { under.abs_diff(beside) <= 2 };
+        assert!(beside > 20 && correct, "mask {index} cutoff {cutoff} pixel update {pixels:?}: expected shadow {shadow}, under {under}, beside {beside}");
+    }
 }
 
 #[test]

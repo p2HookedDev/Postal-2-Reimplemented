@@ -13,6 +13,7 @@ const SEEN_PHYSICS: &str = "SeenPhysics";
 const LANDINGS: &str = "Landings";
 const CONTACT: &str = "Contact";
 const PRIOR_NOTICES: &str = "PriorNotices";
+const LANDED_AT: &str = "LandedAt";
 
 fn contact_event(p: &mut PackageBuilder, class: i32, name: &str, vector: i32, [count, seen]: [i32; 2]) -> (i32, i32, Script) {
     p.probe(class, probe_bit(name).unwrap());
@@ -23,12 +24,13 @@ fn contact_event(p: &mut PackageBuilder, class: i32, name: &str, vector: i32, [c
     (event, normal, code)
 }
 
-fn listening_loader() -> Loader {
-    let PawnPackage { package: mut p, vector, actor, physics, base, pawn, fps_pawn, owner, controller } = pawn_package();
+fn listening_loader(tag: &str) -> Loader {
+    let PawnPackage { package: mut p, vector, actor, location, physics, base, pawn, fps_pawn, owner, controller } = pawn_package();
     p.post_increment(actor);
     let landing = [p.int_property(actor, LANDINGS, 0), p.property(actor, CONTACT, Ty::Struct(vector), 0)];
     let notice = [p.int_property(controller, NOTICES, 0), p.property(controller, NOTICED, Ty::Struct(vector), 0)];
     let prior = p.int_property(pawn, PRIOR_NOTICES, 0);
+    let landed_at = p.property(pawn, LANDED_AT, Ty::Struct(vector), 0);
     let body = p.property(controller, PAWN, Ty::Object, 0);
     let handled = p.property(controller, HANDLED, Ty::Bool, 0);
     let seen_base = p.property(controller, SEEN_BASE, Ty::Object, 0);
@@ -47,11 +49,12 @@ fn listening_loader() -> Loader {
     p.probe(fps_pawn, probe_bit(LANDED).unwrap());
     let forwarded = p.name(LANDED) as i32;
     p.script(landed, code
+        .token(Token::Let).token(Token::InstanceVariable).object(landed_at).token(Token::InstanceVariable).object(location)
         .token(Token::Let).token(Token::InstanceVariable).object(prior).context_field(owner, notice[0], 4)
         .token(Token::Context).token(Token::InstanceVariable).object(owner).word(11).byte(0)
         .token(Token::VirtualFunction).object(forwarded).token(Token::LocalVariable).object(normal)
         .token(Token::EndFunctionParms).return_void());
-    load(&p, "released-landing")
+    load(&p, tag)
 }
 
 fn place(vm: &mut Vm<&Loader>, actor: ObjectId, at: Vector) {
@@ -64,8 +67,56 @@ fn set_physics(vm: &mut Vm<&Loader>, actor: ObjectId, physics: EPhysics) {
 }
 
 #[test]
+fn stopping_physics_after_landing_keeps_the_adjusted_height_until_wake() {
+    let loader = listening_loader("landing-before-stasis");
+    for z in [GROUND, -1440.0, -832.0] {
+        for hz in [20, 60, 120, 240, 267] {
+            let (mut vm, pawn, level, controller) = landing_pawn(&loader, FPS_PAWN);
+            vm.cache_world_shapes(p2_collision::StaticWorld::new(Some(floor(z)), Vec::new(), Some(level.0)));
+            vm.store.set_vector(pawn, Actor::Location, Vector::new(0.0, 0.0, z + 80.0));
+            assert!(vm.store.set(controller, PAWN, Value::Object(Some(pawn))));
+            let dt = 1.0 / hz as f32;
+            let case = format!("{z} at {hz} Hz");
+            let mut tick = 0;
+            while vm.store.physics_of(pawn) == Some(EPhysics::Falling) && tick < hz {
+                tick += 1;
+                vm.tick_actor(pawn, dt).unwrap();
+            }
+            let contact = vm.store.vector(pawn, LANDED_AT).z - z;
+            let held = vm.store.location(pawn);
+            // From rest the last step travels g dt² (tick - 1/2). The BSP pullback includes the two-unit move extension.
+            let travel = 1500.0 * dt * dt * (tick as f32 - 0.5);
+            let expected = 72.0 + 2.0 + 0.1 * (travel + 2.0);
+            let up = Vector::new(0.0, 0.0, 1.0);
+            let base = Some(Value::Object(Some(level)));
+            assert_eq!(vm.store.get(controller, SEEN_BASE), base, "{case}");
+            assert_eq!(vm.store.vector(pawn, CONTACT), up, "{case}");
+            assert_eq!(vm.store.physics_of(pawn), Some(EPhysics::Walking), "{case}");
+            assert!((contact - expected).abs() < 0.001, "{case} hit on tick {tick} at {contact}, expected {expected}");
+            assert!((held.z - z - contact - 2.15).abs() < 0.001, "{case} held at {held:?}");
+            set_physics(&mut vm, pawn, EPhysics::None);
+            for _ in 0..hz {
+                vm.tick_actor(pawn, dt).unwrap();
+            }
+            assert_eq!(vm.store.location(pawn), held, "{case}");
+            assert_eq!(vm.store.get(pawn, Actor::Base), base, "{case}");
+            assert_eq!(vm.store.vector(pawn, Pawn::Floor), up, "{case}");
+            assert_eq!(vm.store.get(pawn, LANDINGS), Some(Value::Int(1)), "{case}");
+            set_physics(&mut vm, pawn, EPhysics::Falling);
+            for _ in 0..hz {
+                vm.tick_actor(pawn, dt).unwrap();
+            }
+            assert_eq!(vm.store.get(pawn, LANDINGS), Some(Value::Int(2)), "{case}");
+            assert_eq!(vm.store.get(pawn, Actor::Base), base, "{case}");
+            assert_eq!(vm.store.physics_of(pawn), Some(EPhysics::Walking), "{case}");
+            assert!((vm.store.location(pawn).z - z - 77.85).abs() < 0.001, "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_pawn_released_by_a_script_follower_lands_and_reports_once() {
-    let loader = listening_loader();
+    let loader = listening_loader("released-landing");
     let up = Vector::new(0.0, 0.0, 1.0);
     let [first, buried, last, release] = [[80.0, -60.0, 120.0], [200.0, -150.0, 40.0], [320.0, -240.0, 160.0], [352.0, -216.0, 200.0]]
         .map(|[x, y, z]| Vector::new(x, y, GROUND + z));
@@ -73,7 +124,7 @@ fn a_pawn_released_by_a_script_follower_lands_and_reports_once() {
     for (kind, (hz, handled)) in [PAWN, FPS_PAWN].into_iter().flat_map(|kind| runs.map(|run| (kind, run))) {
         let case = format!("{kind}, {hz} Hz, handled {handled}");
         let (mut vm, pawn, level, controller) = landing_pawn(&loader, kind);
-        vm.cache_world_shapes(p2_collision::StaticWorld::new(Some(floor()), Vec::new(), Some(level.0)));
+        vm.cache_world_shapes(p2_collision::StaticWorld::new(Some(floor(GROUND)), Vec::new(), Some(level.0)));
         assert!(vm.store.set(controller, PAWN, Value::Object(Some(pawn))));
         assert!(vm.store.set(controller, HANDLED, Value::Bool(handled)));
         assert!(vm.store.set(pawn, PRIOR_NOTICES, Value::Int(-1)));
