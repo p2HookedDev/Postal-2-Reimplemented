@@ -1,7 +1,7 @@
 use super::*;
 use bevy::math::Mat4;
 use bevy::camera::visibility::RenderLayers;
-use crate::world::components::{OVERLAY_LIGHT_LAYER, SUN_VIEW_LAYER};
+use crate::world::components::{HUD_PROXY_LAYER, OVERLAY_LIGHT_LAYER, SUN_VIEW_LAYER};
 use crate::hud::overlay_route::{CarriedSlot, HudSlotPlan, first_carried_slot};
 use bevy_egui::{EguiOutput, EguiRenderOutput};
 use bevy::camera::{Camera3dDepthLoadOp, CameraOutputMode, Hdr, RenderTarget};
@@ -156,8 +156,10 @@ fn prepare_overlay_cameras(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system's parameters")]
 fn place_overlay_cameras(
     view: Res<MainView>,
+    hold: Option<Res<crate::gpu::compiling::LoadHold>>,
     hud: Res<HudView>,
     facts: Res<FrameFacts>,
     look: Res<crate::world::components::OverlayLook>,
@@ -196,6 +198,9 @@ fn place_overlay_cameras(
         view.set_fov(&mut projection, slots.clone().map(fov_of).reduce(f32::max).unwrap_or(view_fov));
         let lights = if slots.is_empty() { RenderLayers::none() } else { RenderLayers::layer(OVERLAY_LIGHT_LAYER) };
         let mut seen = slots.fold(lights, |seen, slot| seen.with(FIRST_OVERLAY_LAYER + slot));
+        if role == OverlayCamera::Hud && hold.as_deref().is_some_and(|hold| hold.0) {
+            seen = seen.with(HUD_PROXY_LAYER);
+        }
         if layers.intersects(&RenderLayers::layer(SUN_VIEW_LAYER)) {
             seen = seen.with(SUN_VIEW_LAYER);
         }

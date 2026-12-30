@@ -61,13 +61,9 @@ pub(super) fn follow_pipeline_proxies(
 }
 
 fn static_proxy_sections(meshes: &mut Assets<Mesh>, sections: &[SectionView]) -> Vec<SectionView> {
-    let mut copies = relit_sections(meshes, sections);
+    let mut copies = spawned::lit_static_sections(meshes, sections);
     for section in &mut copies {
         section.no_scene_lights = true;
-        if let Some(mut mesh) = meshes.get_mut(&section.mesh) {
-            let count = mesh.count_vertices();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
-        }
     }
     copies
 }

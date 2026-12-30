@@ -401,12 +401,25 @@ impl MeshActor {
     }
 }
 
+pub(super) fn lit_static_sections(meshes: &mut Assets<Mesh>, sections: &[SectionView]) -> Vec<SectionView> {
+    let copies = relit_sections(meshes, sections);
+    for section in &copies {
+        if let Some(mut mesh) = meshes.get_mut(&section.mesh)
+            && !mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR)
+        {
+            let count = mesh.count_vertices();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
+        }
+    }
+    copies
+}
+
 pub(super) fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<StaticMesh>, sections: &[SectionView], follow: FollowActor, unlit: bool) -> (Vec<SectionView>, Option<ActorLit>) {
     let mirrored = crate::actors::mirrored_scale(follow.scale);
     if unlit && !mirrored {
         return (sections.to_vec(), None);
     }
-    let copies = relit_sections(meshes, sections);
+    let copies = if unlit { relit_sections(meshes, sections) } else { lit_static_sections(meshes, sections) };
     if mirrored {
         for section in &copies {
             if let Some(mut copy) = meshes.get_mut(&section.mesh) {

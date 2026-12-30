@@ -268,18 +268,33 @@ pub(super) fn warm_pickups(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<MeshLitMaterial>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
+    mut blended: ResMut<Assets<BlendedMaterial>>,
 ) {
     use bevy::camera::visibility::VisibilityRange;
+    use p2_assets::{Blending, RenderState};
+    use crate::world::scene::MaterialImages;
     use crate::lighting::actor_light::ATTRIBUTE_ZONE_TINT;
     if !proxies.needed(&mut commands, hold.0) {
         return;
     }
     let section = SectionView::textured(Handle::default(), None);
+    let mut plain = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
+    plain.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]]);
+    plain.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]]);
+    plain.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]]);
+    let hud = RenderState { blending: Some(Blending::Modulate), darken: true, ..Default::default() };
+    let world = RenderState { blending: Some(Blending::Additive), two_sided: true, ..Default::default() };
+    for (state, layer) in [(hud, Some(crate::world::components::HUD_PROXY_LAYER)), (world, None)] {
+        let effect = SectionView::textured(Handle::default(), Some(MaterialImages { state, ..Default::default() }));
+        let base = section_standard(&effect, SceneLights::Ignored);
+        let material = blended.add(BlendedMaterial { base: effect.layers.lit(base), extension: OpaqueDecals::new(&effect.layers) });
+        let entity = proxies.add(&mut commands, &mut meshes, plain.clone(), material);
+        if let Some(layer) = layer {
+            commands.entity(entity).insert(RenderLayers::layer(layer));
+        }
+    }
     for (alpha_mode, colored, glow) in [(AlphaMode::Opaque, false, false), (AlphaMode::Premultiplied, false, false), (AlphaMode::Opaque, true, false), (AlphaMode::Mask(0.5), false, false), (AlphaMode::Mask(0.5), true, true)] {
-        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]]);
+        let mut mesh = plain.clone();
         if colored {
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]]);
         }

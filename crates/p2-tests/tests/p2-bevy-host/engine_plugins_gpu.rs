@@ -1,4 +1,6 @@
 mod common;
+#[path = "engine_plugins_gpu/blended.rs"]
+mod blended;
 #[path = "engine_plugins_gpu/carried.rs"]
 mod carried;
 #[path = "engine_plugins_gpu/distant.rs"]

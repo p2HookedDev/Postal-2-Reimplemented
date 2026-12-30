@@ -260,6 +260,44 @@ fn stationary_mesh_swap_keeps_skin_slots_and_mirrors_only_the_actor_copy() {
 }
 
 #[test]
+fn a_lit_static_starts_with_white_vertices_on_its_own_copy_and_keeps_saved_alpha() {
+    use bevy::mesh::VertexAttributeValues::Float32x4;
+
+    let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let alphas = [51, 153, 255];
+    let source = Arc::new(StaticMesh { positions: corners.to_vec(), alphas: alphas.map(|alpha| [255, 255, 255, alpha]).to_vec(), ..StaticMesh::default() });
+    let opaque = Float32x4(vec![[1.0; 4]; corners.len()]);
+    let fading = Float32x4(alphas.map(|alpha| [1.0, 1.0, 1.0, f32::from(alpha) / 255.0]).to_vec());
+
+    let mut meshes = Assets::<Mesh>::default();
+    let (plain, _) = triangle(&mut meshes);
+    meshes.get_mut(&plain).unwrap().insert_attribute(Mesh::ATTRIBUTE_POSITION, corners.to_vec());
+    let mut colored = meshes.get(&plain).unwrap().clone();
+    colored.insert_attribute(Mesh::ATTRIBUTE_COLOR, fading.clone());
+    let sections = [plain, meshes.add(colored)].map(|mesh| SectionView::textured(mesh, None));
+    let saved = [None, Some(fading.clone())];
+    let white = [Some(opaque), Some(fading)];
+    let colors = |meshes: &Assets<Mesh>, section: &SectionView| meshes.get(&section.mesh).unwrap().attribute(Mesh::ATTRIBUTE_COLOR).cloned();
+
+    for (unlit, mirrored) in [(true, false), (true, true), (false, false), (false, true)] {
+        let scale = p2_math::Vector::new(if mirrored { -1.0 } else { 1.0 }, 1.0, 1.0);
+        let follow = FollowActor { actor: ObjectId::from_index(1), scale, pre_pivot: p2_math::Vector::ZERO, skeletal: None };
+        let (drawn, lit) = static_actor_sections(&mut meshes, &source, &sections, follow, unlit);
+        assert_eq!(lit.is_none(), unlit);
+        assert_eq!(drawn.len(), sections.len());
+        let expected = if unlit { &saved } else { &white };
+        for (index, (section, original)) in drawn.iter().zip(&sections).enumerate() {
+            let case = format!("section {index}, unlit {unlit}, mirrored {mirrored}");
+            assert_eq!(section.mesh == original.mesh, unlit && !mirrored, "{case}");
+            assert_eq!(colors(&meshes, section), expected[index], "{case}");
+            assert_eq!(indices(&meshes, &section.mesh), if mirrored { [0, 2, 1] } else { [0, 1, 2] }, "{case}");
+            assert_eq!(colors(&meshes, original), saved[index], "{case}");
+            assert_eq!(indices(&meshes, &original.mesh), [0, 1, 2], "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_section_takes_projectors_only_while_its_actor_is_attached() {
     let (attached, other) = (ObjectId::from_index(1), ObjectId::from_index(2));
     let list: FxHashSet<ObjectId> = [attached].into_iter().collect();

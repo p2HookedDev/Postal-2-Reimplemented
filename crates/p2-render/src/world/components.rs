@@ -13,6 +13,8 @@ pub const SKY_LAYER: usize = 2;
 
 pub(crate) const OVERLAY_LIGHT_LAYER: usize = 1;
 
+pub(crate) const HUD_PROXY_LAYER: usize = 4;
+
 pub const SUN_VIEW_LAYER: usize = 7;
 
 pub const CASTER_LAYER: usize = 8;
