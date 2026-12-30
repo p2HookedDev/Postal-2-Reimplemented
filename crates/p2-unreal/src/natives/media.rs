@@ -89,7 +89,10 @@ fn heard_sound<L: LoaderRef>(vm: &Vm<L>, native: group::Sound, this: ObjectId, a
     let radius = optional_float(args, 4, actor_float(vm, Some(this), classes::Actor::TransientSoundRadius));
     let mut pitch = optional_float(args, 5, 1.0);
     let dilation = vm.level().map_or(1.0, |level| vm.store.read_or(level, classes::LevelInfo::TimeDilation, 1.0));
-    let player_controlled = |actor: ObjectId| vm.is_player_pawn(actor) || (vm.store.is_a(actor, Kind::PlayerController) && vm.store.read_or(actor, classes::PlayerController::Player, None).is_some());
+    let player_controlled = |actor| {
+        let controller = if vm.store.is_a(actor, Kind::Pawn) { vm.store.read_or(actor, classes::Pawn::Controller, None) } else { Some(actor) };
+        controller.is_some_and(|id| vm.store.is_a(id, Kind::PlayerController) && vm.local_player_controller(id))
+    };
     if !owned && dilation != 1.0 && !owner.is_some_and(player_controlled) {
         pitch = (pitch * dilation).max(MIN_DILATED_PITCH);
     }

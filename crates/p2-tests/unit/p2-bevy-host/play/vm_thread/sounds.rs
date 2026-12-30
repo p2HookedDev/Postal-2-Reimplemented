@@ -109,7 +109,16 @@ fn put_compacts(out: &mut Vec<u8>, values: &[i32]) {
     }
 }
 
-fn rooms_model(far_zone_info: i32) -> Vec<u8> {
+fn put_zone_set(out: &mut Vec<u8>, zones: impl IntoIterator<Item = u8>) {
+    let mut set = [0_u8; 32];
+    for zone in zones {
+        set[usize::from(zone / 8)] |= 1 << (zone % 8);
+    }
+    put_ints(out, &[set.len() as i32]);
+    out.extend(set);
+}
+
+fn rooms_model(far_zone_info: i32, joins: &[[u8; 2]]) -> Vec<u8> {
     const PRIMITIVE_SIZE: usize = 41;
     const UNREAD_NODE_BYTES: usize = 32;
     const NOT_CSG: u8 = 0x01;
@@ -159,11 +168,13 @@ fn rooms_model(far_zone_info: i32) -> Vec<u8> {
     }
     let (shared_sides, zones) = (0, i32::from(FAR_ZONE) + 1);
     put_ints(&mut out, &[shared_sides, zones]);
-    for zone in 0..zones {
-        let actor = if zone == i32::from(FAR_ZONE) { far_zone_info } else { 0 };
-        let (connectivity, visibility, last_render_time) = (EMPTY, EMPTY, 0.0);
+    for zone in 0..=FAR_ZONE {
+        let actor = if zone == FAR_ZONE { far_zone_info } else { 0 };
+        let connectivity = joins.iter().filter(|[from, _]| *from == zone).map(|&[_, to]| to).chain([zone]);
+        let (visibility, last_render_time) = (0..=FAR_ZONE, 0.0);
         compact(&mut out, actor);
-        put_ints(&mut out, &[connectivity, visibility]);
+        put_zone_set(&mut out, connectivity);
+        put_zone_set(&mut out, visibility);
         put_floats(&mut out, &[last_render_time]);
     }
     let (polys, bounds, leaf_hulls, leaves, lights) = (0, EMPTY, EMPTY, EMPTY, EMPTY);
@@ -234,6 +245,10 @@ struct Rooms {
 
 impl Rooms {
     fn new(tag: &str) -> Self {
+        Self::joined(tag, &[[LISTENER_ZONE, FAR_ZONE], [FAR_ZONE, LISTENER_ZONE]])
+    }
+
+    fn joined(tag: &str, joins: &[[u8; 2]]) -> Self {
         use classes::Actor;
         let mut package = PackageBuilder::new(ROOMS);
         let model_class = package.class("Model", None);
@@ -283,7 +298,7 @@ impl Rooms {
         package.property(info, classes::LevelInfo::Game.declared().name, PropertyType::Object, 0);
         package.object(info, "MapLevel");
         let cellar = package.object(zone_info, "Cellar");
-        package.native_data(model, rooms_model(cellar));
+        package.native_data(model, rooms_model(cellar, joins));
         let game_name = classes::GameInfo::bGameHighDetail.class().name;
         let game = package.class(game_name, Some(actor));
         put_login(&mut package, game);
@@ -310,7 +325,9 @@ impl Rooms {
             assert_eq!([lane, far].map(|point| vm.zone_number(point)), [LISTENER_ZONE, FAR_ZONE]);
             assert_eq!(vm.is_audible_at(far, lane, None, ESoundOcclusion::Default), clear);
         }
-        assert_eq!(vm.zone_hops_between(LISTENER_ZONE, FAR_ZONE), 1);
+        for &[from, to] in joins {
+            assert_eq!(vm.zone_hops_between(from, to), 1, "zone {from} to {to}");
+        }
 
         let class = vm.find_class(ROOMS, actor_name).unwrap();
         let pawn = vm.new_object(class, None);
@@ -653,6 +670,32 @@ fn an_actor_song_gets_one_live_wall_check_before_its_first_mix() {
     assert_eq!(rooms.read(WALLED_LANE, &[]).muffling, [(source, None)]);
     assert_eq!(rooms.read(WALLED_LANE, &[source]).muffling, [(source, None)]);
     assert!(rooms.read(WALLED_LANE, &[]).muffling.is_empty());
+}
+
+#[test]
+fn a_blocked_source_follows_the_one_way_join_from_its_own_zone_to_the_listener() {
+    let one_join = p2_collision::radius_multiplier(1);
+    let near = WALLED_LANE;
+    let far = near + Vector::new(ONE_PORTAL_REACH - 1.0, 0.0, 0.0);
+    for (zone, at, listener, to_listener, to_source) in [(FAR_ZONE, far, near, one_join, 0.0), (LISTENER_ZONE, near, far, 0.0, one_join)] {
+        let mut rooms = Rooms::joined("rooms-one-way", &[[FAR_ZONE, LISTENER_ZONE]]);
+        let [source] = rooms.ambients(listener, [at.x - listener.x]);
+        assert_eq!(rooms.sim.vm.zone_number(at), zone);
+        rooms.listen(listener);
+        let mut frame = VmFrame::default();
+        let play = MusicCommand::Play {
+            handle: 1, song: String::new(), actor: Some(source), fade_in: 0.0, volume: 1.0, radius: SOUND_RADIUS, pitch: 1.0,
+            legacy: true, in_scene: false, allow_pause: true,
+        };
+        frame.audio.commands.push(AudioCommand::Music(play, Some(at), Some(silent_song())));
+        rooms.sim.read_audio(&mut frame, &[]);
+
+        let audio = frame.audio;
+        assert_eq!(audio.muffling, [(source, Some(to_listener))], "from zone {zone}");
+        assert_eq!(audio.zone_multipliers[usize::from(zone)], to_listener, "from zone {zone}");
+        assert_eq!(audio.ambients.len(), usize::from(to_listener > 0.0), "from zone {zone}");
+        assert_eq!(rooms.sim.vm.zone_radius_multiplier(listener, at), to_source, "a controller's hearing starts at the listener, away from zone {zone}");
+    }
 }
 
 #[test]

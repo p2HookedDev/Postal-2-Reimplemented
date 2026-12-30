@@ -7,6 +7,7 @@ use p2_assets::{Model, Terrain};
 use p2_math::Vector;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::reach::MAX_ZONES;
 use crate::{
     BspHulls, CYLINDER_PULL_BACK, Hit, MeshCollision, Primitive, Sides, box_check, fast_line_check, line_check_node, line_pull_back_units, mesh_box_check_at, mesh_box_overlaps, mesh_line_check,
     nearest_triangle, point_check, point_zone, pull_back, pull_back_units, segment_cylinder, sweep::terrain_box_contact, terrain_box_check, terrain_line_contact, zone_hops,
@@ -220,7 +221,7 @@ impl StaticWorld {
 
     pub fn zone_hops_between(&self, zone_a: u8, zone_b: u8) -> u8 {
         let Some(model) = self.model.as_ref() else { return 0 };
-        let count = model.zones.len().max(1);
+        let count = model.zones.len().clamp(1, MAX_ZONES);
         let [a, b] = [zone_a, zone_b].map(usize::from);
         if a < count && b < count { self.zone_hops.get(a * count + b).copied().unwrap_or(u8::MAX) } else { u8::MAX }
     }

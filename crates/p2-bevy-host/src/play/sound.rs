@@ -294,6 +294,7 @@ fn start_sounds(
         && let Some(waiting) = book.waiting_zones.take_if(|waiting| {
             waiting.needs_channel || restarted || flash_ended || waiting.sound_volume != world.frame.audio.sound_volume
                 || world.frame.audio.commands.iter().any(|command| matches!(command, AudioCommand::Music(..)))
+                || world.frame.audio.sound_files.iter().any(|(path, _)| waiting.entries.iter().any(|entry| entry.sound.as_ref() == Some(path)))
         })
     {
         world.frame.audio.zone_sounds = Some(waiting.entries);
@@ -982,33 +983,47 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
     let mut needs_channel = false;
     let mut held = vec![Vec::new(); book.zone_sounds.len()];
     let mut waiting = false;
+    let mut blocked_source = None;
     for zone_sound in &heard {
-        let entry = ZoneEntry { key: zone_sound.key, volume: zone_sound.entry_volume.clamp(0.0, 1.0) };
-        let existing = book.zone_sounds.iter().position(|playing| playing.entries.iter().any(|old| old.key == entry.key) && playing.name.adopts(&zone_sound.name));
-        let shared = existing.or_else(|| book.zone_sounds.iter().position(|playing| playing.entity.is_some() && playing.name.adopts(&zone_sound.name)));
+        let entry = ZoneEntry { key: zone_sound.key, volume: zone_sound.entry_volume };
+        let entry_level = entry.volume.clamp(0.0, 1.0);
+        let existing = book.zone_sounds.iter().enumerate().find_map(|(index, playing)| {
+            let old = playing.entries.iter().find(|old| old.key == entry.key)?;
+            playing.name.adopts(&zone_sound.name).then_some((index, *old))
+        });
+        if blocked_source == Some(entry.key.0) {
+            if let Some((index, old)) = existing {
+                held[index].push(old);
+            }
+            continue;
+        }
+        let shared = existing.map(|(index, _)| index)
+            .or_else(|| book.zone_sounds.iter().position(|playing| playing.entity.is_some() && playing.name.adopts(&zone_sound.name)));
         if let Some(index) = shared {
             held[index].push(entry);
             let playing = &mut book.zone_sounds[index];
             playing.fade_out = zone_sound.fade_out;
-            let change = match playing.entries.iter().find(|old| old.key == entry.key) {
-                Some(old) if old.volume == entry.volume => continue,
-                Some(_) => ZoneChange::Edit,
-                None => ZoneChange::Enter,
+            let (volume, change) = match existing {
+                Some((_, old)) if old.volume == entry.volume => continue,
+                Some(_) if matches!(zone_sound.name, ZoneSoundName::Sound(_)) => (zone_sound.volume, ZoneChange::Edit),
+                Some(_) => (entry_level, ZoneChange::Edit),
+                None => (entry_level, ZoneChange::Enter),
             };
             if let Some(entity) = playing.entity {
-                fade_to(commands, entity, entry.volume, zone_sound.fade_in, change);
+                fade_to(commands, entity, volume, zone_sound.fade_in, change);
             }
             continue;
         }
         if let Some(song) = book.songs.values().filter(|song| song.name.adopts(&zone_sound.name)).min_by_key(|song| song.start) {
-            fade_to(commands, song.entity, entry.volume, zone_sound.fade_in, ZoneChange::Enter);
+            fade_to(commands, song.entity, entry_level, zone_sound.fade_in, ZoneChange::Enter);
             book.zone_sounds.push(PlayingZoneSound {
                 entries: Vec::new(), name: song.name.clone(), entity: Some(song.entity), fade_out: zone_sound.fade_out,
             });
             held.push(vec![entry]);
             continue;
         }
-        if matches!(zone_sound.name, ZoneSoundName::Song(_)) {
+        let effect_source = matches!(zone_sound.name, ZoneSoundName::Sound(_)).then_some(entry.key.0);
+        if effect_source.is_none() {
             if zone_sound.volume == 0.0 {
                 book.pending_song = Some(PendingSong::Zone(zone_sound.name.clone(), zone_sound.song.clone()));
                 waiting = true;
@@ -1020,20 +1035,23 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
                 continue;
             }
         } else if zone_sound.volume <= 0.0 {
+            blocked_source = effect_source;
             waiting |= entry.volume > 0.0;
             continue;
         }
         if book.flashbang.is_some() {
+            blocked_source = effect_source;
             waiting = true;
             continue;
         }
-        let bytes = match (&zone_sound.song, &zone_sound.sound) {
-            (Some(song), _) => Arc::clone(&song.bytes),
-            (None, Some(path)) => {
-                let Some(Some(loaded)) = book.sounds.get(path) else { continue };
-                Arc::clone(&loaded.bytes)
-            }
-            (None, None) => continue,
+        let bytes = if let Some(song) = &zone_sound.song {
+            Arc::clone(&song.bytes)
+        } else if let Some(clip) = zone_sound.sound.as_deref().and_then(|path| book.sound(path)) {
+            clip.bytes
+        } else {
+            blocked_source = effect_source;
+            waiting = true;
+            continue;
         };
         let (fade_in, fade_out) = (zone_sound.fade_in, zone_sound.fade_out);
         let settings = PlaybackSettings::LOOP.with_volume(Volume::SILENT).with_speed(zone_sound.pitch);
@@ -1046,11 +1064,12 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
         let Some(entity) = book.start_voice(commands, channel, || {
             (hearing.panned(&bytes, &Pan::default()), settings, faded, Pausable, background)
         }) else {
+            blocked_source = effect_source;
             needs_channel = true;
             waiting = true;
             continue;
         };
-        if world.frame.audio.scene_running && matches!(zone_sound.name, ZoneSoundName::Sound(_)) {
+        if world.frame.audio.scene_running && effect_source.is_some() {
             commands.entity(entity).insert(SceneSound);
         }
         book.zone_sounds.push(PlayingZoneSound { entries: Vec::new(), name: zone_sound.name.clone(), entity: Some(entity), fade_out });

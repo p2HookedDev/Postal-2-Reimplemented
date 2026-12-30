@@ -847,7 +847,6 @@ impl Game {
         let mut hops = 0;
         // A chain can cross packages and return to the same switch through a modifier.
         for _ in 0..MAX_HOPS * p2_assets::MAX_MATERIAL_DEPTH {
-            // Only a loop that passes a switch can open again.
             let above = enclosing.filter(|&(package, _)| package == id && switch.is_some());
             let mut trace = SwitchTrace { enclosing: above.map(|(_, export)| export_reference(export)), returned: false };
             let found = self.with_objects(id, |objects, source| material_segment(objects, source, material, &mut *state, mode, Some(&mut trace)));

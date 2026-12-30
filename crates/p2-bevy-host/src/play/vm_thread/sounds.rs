@@ -152,6 +152,9 @@ impl Simulation {
         actors.dedup();
         let Some(listener) = self.view.as_ref().map(|view| view.location) else { return };
         let vm = &mut self.vm;
+        // Playback reads from the source to the listener. Controller hearing reads the reverse direction.
+        let listener_zone = vm.zone_number(listener);
+        frame.zone_multipliers.extend((0..=u8::MAX).map(|from| p2_collision::radius_multiplier(vm.zone_hops_between(from, listener_zone))));
         frame.muffling.extend(actors.iter().filter_map(|&actor| {
             if vm.store.is_deleted(actor) {
                 return None;
@@ -159,10 +162,8 @@ impl Simulation {
             let at = vm.store.location(actor);
             let occlusion = p2_unreal::ESoundOcclusion::of(vm, Some(actor));
             let hidden = !vm.is_audible_at(at, listener, Some(actor), occlusion);
-            Some((actor, hidden.then(|| vm.zone_radius_multiplier(listener, at))))
+            Some((actor, hidden.then(|| frame.zone_multipliers[usize::from(vm.zone_number(at))])))
         }));
-        let zone = vm.zone_number(listener);
-        frame.zone_multipliers.extend((0..=u8::MAX).map(|to| p2_collision::radius_multiplier(vm.zone_hops_between(zone, to))));
     }
 
     pub(super) fn read_audio(&mut self, out: &mut VmFrame, sounding: &[ObjectId]) {

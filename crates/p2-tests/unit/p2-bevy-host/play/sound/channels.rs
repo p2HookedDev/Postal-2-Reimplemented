@@ -62,11 +62,7 @@ impl MusicStage {
     }
 
     fn cue_zone_loop(&mut self, name: &ZoneSoundName, volume: f32) {
-        let (sound, song) = match name {
-            ZoneSoundName::Sound(_) => (Some(HIT.to_owned()), None),
-            ZoneSoundName::Song(_) => (None, Some(silent_song())),
-        };
-        let entry = ZoneSound { key: (singer(), 0), name: name.clone(), sound, song, entry_volume: volume, volume, pitch: ZONE_LOOP, fade_in: 0.0, fade_out: 0.0 };
+        let entry = ZoneSound { entry_volume: volume, volume, ..zone_slot(singer(), 0, name, ZONE_LOOP) };
         self.played().frame.audio.zone_sounds = Some(vec![entry]);
     }
 
@@ -803,6 +799,211 @@ fn a_muted_ambient_cannot_start_but_one_on_a_dark_light_can() {
             };
             stage.played().frame.audio.ambients.push((singer(), dark, HIT.into()));
             assert_eq!(stage.pitches_after_a_frame().len(), started, "attached {attached}, priority volume {priority_volume}");
+        }
+    }
+}
+
+fn song_named(name: &str) -> ZoneSoundName {
+    ZoneSoundName::Song(name.to_owned())
+}
+
+fn zone_slot(zone: ObjectId, slot: usize, name: &ZoneSoundName, pitch: f32) -> ZoneSound {
+    let (sound, song) = match name {
+        ZoneSoundName::Sound(_) => (Some(HIT.to_owned()), None),
+        ZoneSoundName::Song(_) => (None, Some(silent_song())),
+    };
+    ZoneSound { key: (zone, slot), name: name.clone(), sound, song, entry_volume: 1.0, volume: 1.0, pitch, fade_in: 0.0, fade_out: 0.0 }
+}
+
+impl MusicStage {
+    fn cue_zone_slots(&mut self, slots: impl IntoIterator<Item = ZoneSound>) {
+        let audio = &mut self.played().frame.audio;
+        let mut slots: Vec<_> = slots.into_iter().collect();
+        for slot in slots.iter_mut().filter(|slot| matches!(slot.name, ZoneSoundName::Sound(_))) {
+            slot.volume = (slot.entry_volume * audio.sound_volume).clamp(0.0, 1.0);
+        }
+        audio.zone_sounds = Some(slots);
+    }
+}
+
+#[test]
+fn an_unavailable_effect_delays_the_rest_of_the_zone_until_its_clip_arrives() {
+    let [song, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(2);
+    stage.world.resource_mut::<SoundBook>().sounds.remove(HIT);
+    stage.cue_zone_slots([zone_slot(singer(), 0, &effect, ZONE_LOOP), zone_slot(singer(), 1, &song, FIRST_SONG)]);
+    assert!(stage.pitches_after_a_frame().is_empty());
+    stage.played().frame.audio.sound_files.push(hit_file(SILENT_WAV.to_vec()));
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, ZONE_LOOP]);
+}
+
+#[test]
+fn a_zero_volume_entry_delays_the_next_song_until_the_effect_is_edited() {
+    let [song, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(2);
+    for level in [0.0, 1.0] {
+        let first = ZoneSound { entry_volume: level, ..zone_slot(singer(), 0, &effect, ZONE_LOOP) };
+        stage.cue_zone_slots([first, zone_slot(singer(), 1, &song, FIRST_SONG)]);
+        let playing = stage.pitches_after_a_frame();
+        if level == 0.0 {
+            assert!(playing.is_empty());
+        } else {
+            assert_eq!(playing, [FIRST_SONG, ZONE_LOOP]);
+        }
+    }
+}
+
+#[test]
+fn a_muted_zone_effect_holds_back_only_the_later_slots_of_its_zone_until_sound_returns() {
+    const NEXT_ZONE: ObjectId = ObjectId::from_index(8);
+    let [_, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(8);
+    stage.played().frame.audio.sound_volume = 0.0;
+    stage.cue_zone_slots([
+        zone_slot(singer(), 0, &song_named("harbor"), FIRST_SONG),
+        zone_slot(singer(), 1, &effect, ZONE_LOOP),
+        zone_slot(singer(), 2, &song_named("town"), SECOND_SONG),
+        zone_slot(NEXT_ZONE, 0, &song_named("market"), EFFECT),
+    ]);
+    for _ in 0..2 {
+        assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, EFFECT]);
+    }
+    stage.played().frame.audio.sound_volume = 0.25;
+    for _ in 0..2 {
+        assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, SECOND_SONG, ZONE_LOOP, EFFECT]);
+    }
+}
+
+#[test]
+fn a_zone_effect_refused_a_voice_holds_back_the_song_after_it_until_voices_are_free() {
+    let [song, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(2);
+    stage.cue_song(SONG_HANDLE, None, FIRST_SONG);
+    stage.cue_song(OTHER_HANDLE, None, FIRST_SONG);
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG; 2]);
+    stage.cue_zone_slots([zone_slot(singer(), 0, &effect, ZONE_LOOP), zone_slot(singer(), 1, &song, SECOND_SONG)]);
+    for _ in 0..2 {
+        assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG; 2], "the zone song outranks both, but its turn never comes");
+    }
+    stage.played().frame.audio.commands.push(AudioCommand::Music(MusicCommand::StopAll { fade_out: 0.0 }, None, None));
+    assert_eq!(stage.pitches_after_a_frame(), [SECOND_SONG, ZONE_LOOP]);
+}
+
+#[test]
+fn a_zone_song_after_a_muted_effect_takes_a_live_script_song_only_once_sound_returns() {
+    let [song, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(8);
+    stage.played().frame.audio.sound_volume = 0.0;
+    stage.cue_song(SONG_HANDLE, None, FIRST_SONG);
+    let Some(AudioCommand::Music(MusicCommand::Play { song: name, .. }, ..)) = stage.played().frame.audio.commands.last_mut() else { panic!("the song is cued") };
+    *name = "town".to_owned();
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG]);
+    let live = only_voice(&mut stage);
+    stage.cue_zone_slots([zone_slot(singer(), 0, &effect, ZONE_LOOP), zone_slot(singer(), 1, &song, SECOND_SONG)]);
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG]);
+    assert_eq!(stage.channel_volume(live), SONG_VOLUME, "the zone sets its own level too early");
+    stage.played().frame.audio.sound_volume = 1.0;
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, ZONE_LOOP]);
+    assert_eq!(stage.channel_volume(live), 1.0);
+}
+
+#[test]
+fn a_zone_song_that_cannot_start_leaves_the_next_slot_its_turn() {
+    let [song, effect] = zone_loop_names();
+    let missing = ZoneSound { song: None, ..zone_slot(singer(), 0, &song, FIRST_SONG) };
+    let muted = ZoneSound { entry_volume: 0.0, volume: 0.0, ..zone_slot(singer(), 0, &song, FIRST_SONG) };
+    for (case, failed) in [("missing", missing), ("muted", muted)] {
+        let mut stage = MusicStage::with_voice_limit(8);
+        stage.cue_zone_slots([failed, zone_slot(singer(), 1, &effect, ZONE_LOOP)]);
+        assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP], "{case}");
+    }
+
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.cue_song(SONG_HANDLE, None, EFFECT);
+    assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+    let quiet = SONG_VOLUME / 2.0;
+    let refused = ZoneSound { entry_volume: quiet, volume: quiet, ..zone_slot(singer(), 0, &song, FIRST_SONG) };
+    stage.cue_zone_slots([refused, zone_slot(singer(), 1, &song_named("harbor"), SECOND_SONG)]);
+    assert_eq!(stage.pitches_after_a_frame(), [SECOND_SONG], "the louder song still takes the voice");
+}
+
+#[test]
+fn zone_edits_scale_effects_by_sound_volume_and_keep_song_levels_independent() {
+    const ENTRY: f32 = 0.8;
+    const EDITED: f32 = 0.6;
+    const LOWERED: f32 = 0.25;
+    let [song, effect] = zone_loop_names();
+    for (name, setting, started, edited) in [(&effect, LOWERED, 0.2, 0.15), (&effect, 0.0, 0.2, 0.0), (&song, LOWERED, ENTRY, EDITED), (&song, 0.0, ENTRY, EDITED)] {
+        let case = format!("{name:?} edited at {setting}");
+        let slot = |volume| ZoneSound { entry_volume: volume, volume, fade_in: ZONE_FADE, ..zone_slot(singer(), 0, name, ZONE_LOOP) };
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.played().frame.audio.sound_volume = LOWERED;
+        stage.cue_zone_slots([slot(ENTRY)]);
+        stage.world.run_system_once(start_sounds).expect("the sound system runs");
+        let voice = only_voice(&mut stage);
+        stage.open_sink(voice);
+        let assert_level = |stage: &MusicStage, expected| {
+            let base = stage.world.get::<BaseVolume>(voice).expect("the zone loop has a base volume").0;
+            for volume in [stage.channel_volume(voice), base] {
+                assert!(close(volume, expected), "{case}: {volume}, not {expected}");
+            }
+        };
+        assert_level(&stage, started);
+        assert!(stage.faded_gains(voice, [ZONE_FADE])[0].is_some_and(|gain| close(gain, started)), "{case}: the loop fades in first");
+
+        stage.played().frame.audio.sound_volume = setting;
+        stage.cue_zone_slots([slot(EDITED)]);
+        stage.world.run_system_once(start_sounds).expect("the sound system runs");
+        assert_eq!(only_voice(&mut stage), voice, "{case}: the loop starts again");
+        assert_level(&stage, edited);
+        let gains = stage.faded_gains(voice, [0.0, ZONE_FADE / 2.0, ZONE_FADE / 2.0]);
+        for (gain, expected) in gains.into_iter().zip([started, (started + edited) / 2.0, edited]) {
+            assert!(gain.is_some_and(|gain| close(gain, expected)), "{case}: {gain:?}, not {expected}");
+        }
+    }
+}
+
+#[test]
+fn a_new_zone_takes_over_an_effect_at_the_declared_entry_level() {
+    let [_, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.played().frame.audio.sound_volume = 0.25;
+    let slot = |zone| ZoneSound { entry_volume: 0.6, ..zone_slot(zone, 0, &effect, ZONE_LOOP) };
+    stage.cue_zone_slots([slot(singer())]);
+    assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+    let voice = only_voice(&mut stage);
+    assert_eq!(stage.channel_volume(voice), 0.15);
+    stage.cue_zone_slots([slot(ObjectId::from_index(8))]);
+    assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+    assert_eq!(only_voice(&mut stage), voice);
+    assert_eq!(stage.channel_volume(voice), 0.6);
+}
+
+#[test]
+fn effect_edits_above_one_stay_distinct_before_the_sound_setting_applies() {
+    let [_, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.played().frame.audio.sound_volume = 0.25;
+    for (entry_volume, expected) in [(2.0, 0.5), (1.5, 0.375)] {
+        stage.cue_zone_slots([ZoneSound { entry_volume, ..zone_slot(singer(), 0, &effect, ZONE_LOOP) }]);
+        assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+        let voice = only_voice(&mut stage);
+        assert_eq!(stage.channel_volume(voice), expected);
+    }
+}
+
+#[test]
+fn a_playing_zone_slot_outlives_an_earlier_effect_that_cannot_start() {
+    let refused = ZoneSoundName::Sound(ObjectId::from_index(4));
+    for active in zone_loop_names() {
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.cue_zone_slots([zone_slot(singer(), 1, &active, ZONE_LOOP)]);
+        assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+        let voice = only_voice(&mut stage);
+        stage.cue_zone_slots([zone_slot(singer(), 0, &refused, EFFECT), zone_slot(singer(), 1, &active, ZONE_LOOP)]);
+        for _ in 0..2 {
+            assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP], "{active:?}");
+            assert_eq!(only_voice(&mut stage), voice, "{active:?} starts again");
         }
     }
 }

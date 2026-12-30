@@ -39,7 +39,7 @@ const PICTURES: usize = 8;
 enum Shown {
     FrontWall,
     BackWall,
-    PaneOverBackWall,
+    BlendedPane,
 }
 
 impl Shown {
@@ -47,7 +47,7 @@ impl Shown {
         match centre.map(|channel| channel > LIT) {
             [false, true, false] => Some(Self::FrontWall),
             [false, false, true] => Some(Self::BackWall),
-            [true, false, true] => Some(Self::PaneOverBackWall),
+            [true, false, true] => Some(Self::BlendedPane),
             _ => None,
         }
     }
@@ -182,7 +182,7 @@ fn turn_to_pane(app: &mut App, pane: Entity, output: Output, stride: u64) {
         after.push(centre);
         match Shown::at(centre) {
             Some(Shown::FrontWall) => {}
-            Some(Shown::PaneOverBackWall) => {
+            Some(Shown::BlendedPane) => {
                 assert!(!used.is_empty() && used.is_subset(&intended), "{output:?} after the turn, update {update}: the pane uses {used:?}, intended {intended:?}");
                 return;
             }

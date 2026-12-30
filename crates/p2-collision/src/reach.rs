@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use p2_assets::Model;
 use p2_math::Vector;
 
@@ -49,35 +47,49 @@ pub fn light_zones(model: &Model, start: Vector, radius: f32) -> Vec<u8> {
     zones
 }
 
-const ZONE_RADIUS_FACTOR: f32 = 0.85;
+const ZONE_RADIUS_FACTOR: f64 = 0.85;
 
-pub fn radius_multiplier(hops: u8) -> f32 {
-    ZONE_RADIUS_FACTOR.powf(f32::from(hops) * f32::from(hops))
-}
-
-pub fn zone_hops(model: &Model) -> Vec<u8> {
-    hops_between(model.zones.len().max(1), model.nodes.iter().filter(|node| node.is_portal(&model.surfaces)).map(|node| node.zones))
-}
-
-fn hops_between(count: usize, portals: impl Iterator<Item = [u8; 2]>) -> Vec<u8> {
-    let mut joined = vec![Vec::new(); count];
-    for [a, b] in portals.map(|zones| zones.map(usize::from)).filter(|&[a, b]| a < count && b < count) {
-        joined[a].push(b);
-        joined[b].push(a);
+pub fn radius_multiplier(pass: u8) -> f32 {
+    match pass {
+        0 => 1.0,
+        u8::MAX => 0.0,
+        _ => ZONE_RADIUS_FACTOR.powf(f64::from(pass) * f64::from(pass)) as f32,
     }
+}
+
+pub(crate) const MAX_ZONES: usize = u8::MAX as usize + 1;
+
+/// Each entry is the first pass that links the row's zone to the column's, not a count of zones crossed.
+pub fn zone_hops(model: &Model) -> Vec<u8> {
+    let count = model.zones.len().clamp(1, MAX_ZONES);
+    let mut links = vec![[0; 4]; count];
+    for (row, zone) in links.iter_mut().zip(&model.zones) {
+        *row = zone.connectivity;
+    }
+    let mut next = vec![[0; 4]; count];
     let mut hops = vec![u8::MAX; count * count];
-    for (from, row) in hops.chunks_exact_mut(count).enumerate() {
-        row[from] = 0;
-        let mut queue = VecDeque::from([from]);
-        while let Some(zone) = queue.pop_front() {
-            let step = row[zone].saturating_add(1);
-            for &other in &joined[zone] {
-                if row[other] == u8::MAX {
-                    row[other] = step;
-                    queue.push_back(other);
+    for own in hops.iter_mut().step_by(count + 1) {
+        *own = 0;
+    }
+    for pass in 1..u8::MAX {
+        for (from, row) in hops.chunks_exact_mut(count).enumerate() {
+            let expanded = &mut next[from];
+            *expanded = [0; 4];
+            for (to, hop) in row.iter_mut().enumerate() {
+                if links[from][to / 64] & (1 << (to % 64)) == 0 {
+                    continue;
+                }
+                *hop = (*hop).min(pass);
+                for (word, via) in expanded.iter_mut().zip(links[to]) {
+                    *word |= via;
                 }
             }
         }
+        // A pass with no new pairs can still change which links the next pass can follow.
+        if next == links {
+            break;
+        }
+        std::mem::swap(&mut links, &mut next);
     }
     hops
 }

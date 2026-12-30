@@ -96,7 +96,9 @@ impl<L: LoaderRef> Vm<L> {
         let at = self.store.vector(pawn, classes::Actor::Location);
         let distance_squared = (at - noise).dot(at - noise);
         let threshold = self.store.read_or(pawn, classes::Pawn::HearingThreshold, 0.0);
-        let perceived = (self.store.read_or(pawn, classes::Pawn::Alertness, 0.0) + 1.0).max(0.0) * threshold * threshold * loudness;
+        // The intermediate rounding matters at the inclusive hearing limit.
+        let range_squared = threshold * loudness * threshold;
+        let perceived = (self.store.read_or(pawn, classes::Pawn::Alertness, 0.0) + 1.0).max(0.0) * range_squared;
         if distance_squared > perceived {
             return false;
         }
@@ -136,14 +138,21 @@ impl<L: LoaderRef> Vm<L> {
         let mut corners: Vec<(i32, Vector)> = Vec::new();
         let first = self.level.and_then(|level| self.store.read_or(level, classes::LevelInfo::NavigationPointList, None));
         for nav in std::iter::successors(first, |&nav| self.store.read_or(nav, classes::NavigationPoint::nextNavigationPoint, None)).take(MAX_NAVIGATION_POINTS) {
+            if !self.store.read_or(nav, classes::NavigationPoint::bPropagatesSound, false) {
+                continue;
+            }
             let spot = self.store.vector(nav, classes::Actor::Location);
             let (to_listener, to_maker) = ((spot - listener).dot(spot - listener), (spot - maker).dot(spot - maker));
-            if self.store.read_or(nav, classes::NavigationPoint::bPropagatesSound, false) && to_listener < reach && to_maker < reach {
+            if to_listener < reach && to_maker < reach {
                 let cost = (to_listener + to_maker) as i32;
-                corners.insert(corners.partition_point(|&(other, _)| other < cost), (cost, spot));
+                let index = corners.partition_point(|&(other, _)| other < cost);
+                if index < MAX_SOUND_CORNERS {
+                    corners.truncate(MAX_SOUND_CORNERS - 1);
+                    corners.insert(index, (cost, spot));
+                }
             }
         }
-        corners.into_iter().take(MAX_SOUND_CORNERS).map(|(_, spot)| spot).collect()
+        corners.into_iter().map(|(_, spot)| spot).collect()
     }
 
     pub fn region_zone(&self, actor: ObjectId) -> Option<ObjectId> {

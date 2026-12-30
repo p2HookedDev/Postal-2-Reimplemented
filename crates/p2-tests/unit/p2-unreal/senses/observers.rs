@@ -5,7 +5,7 @@ use p2_package::Loader;
 use p2_script::flags::{CPF_PARM, CPF_RETURN_PARM, FUNC_EVENT};
 use p2_test_package::{PackageBuilder, PropertyType as Ty, Script, token::Token};
 
-use crate::classes::{Actor, Controller, LevelInfo, Pawn, PlayerController};
+use crate::classes::{Actor, Controller, LevelInfo, NavigationPoint, Pawn, PlayerController};
 use crate::enums::ENetMode;
 use crate::states::{Event, probe_bit};
 use crate::{ObjectId, Value::{Bool, Byte, Float, Object}, Vm};
@@ -17,6 +17,7 @@ const PACKAGE: &str = "Fixture";
 const CONTROLLER: &str = "Controller";
 const PLAYER: &str = "PlayerController";
 const PAWN: &str = "Pawn";
+const NAVIGATION_POINT: &str = "NavigationPoint";
 const ADD: &str = "AddController";
 const REMOVE: &str = "RemoveController";
 const CAN_SEE: &str = "CheckVision";
@@ -30,7 +31,12 @@ fn observer_fixture(tag: &str) -> TestVm {
     for axis in ["X", "Y", "Z"] {
         p.property(vector, axis, Ty::Float, 0);
     }
+    let region = p.struct_type("PointRegion");
+    for (name, ty) in [("Zone", Ty::Object), ("iLeaf", Ty::Int), ("ZoneNumber", Ty::Byte)] {
+        p.property(region, name, ty, 0);
+    }
     let actor = p.class("Actor", None);
+    p.property(actor, Actor::Region.declared().name, Ty::Struct(region), 0);
     p.property(actor, Actor::Level.declared().name, Ty::Object, 0);
     p.property(actor, Actor::Location.declared().name, Ty::Struct(vector), 0);
     for field in [Actor::LastRenderTime, Actor::CollisionRadius] {
@@ -41,18 +47,25 @@ fn observer_fixture(tag: &str) -> TestVm {
     }
     let level = p.class("LevelInfo", Some(actor));
     p.object(level, "MapLevel");
-    p.property(level, LevelInfo::ControllerList.declared().name, Ty::Object, 0);
+    for field in [LevelInfo::ControllerList, LevelInfo::NavigationPointList] {
+        p.property(level, field.declared().name, Ty::Object, 0);
+    }
     p.property(level, LevelInfo::bBegunPlay.declared().name, Ty::Bool, 0);
     p.property(level, LevelInfo::TimeSeconds.declared().name, Ty::Float, 0);
     p.property(level, LevelInfo::NetMode.declared().name, Ty::Byte, 0);
+    let point = p.class(NAVIGATION_POINT, Some(actor));
+    p.property(point, NavigationPoint::nextNavigationPoint.declared().name, Ty::Object, 0);
+    p.property(point, NavigationPoint::bPropagatesSound.declared().name, Ty::Bool, 0);
     let pawn = p.class(PAWN, Some(actor));
     p.property(pawn, Pawn::Visibility.declared().name, Ty::Byte, 0);
-    for field in [Pawn::SightRadius, Pawn::PeripheralVision] {
+    for field in [Pawn::SightRadius, Pawn::PeripheralVision, Pawn::HearingThreshold, Pawn::Alertness] {
         p.property(pawn, field.declared().name, Ty::Float, 0);
     }
     p.property(pawn, Pawn::Controller.declared().name, Ty::Object, 0);
     p.property(pawn, Pawn::SoundDampening.declared().name, Ty::Float, 0);
-    p.property(pawn, Pawn::bLOSHearing.declared().name, Ty::Bool, 0);
+    for flag in [Pawn::bLOSHearing, Pawn::bSameZoneHearing, Pawn::bAdjacentZoneHearing, Pawn::bMuffledHearing, Pawn::bAroundCornerHearing] {
+        p.property(pawn, flag.declared().name, Ty::Bool, 0);
+    }
     for (spot, time, loud) in super::NOISE_SLOTS {
         p.property(pawn, spot.declared().name, Ty::Struct(vector), 0);
         p.property(pawn, time.declared().name, Ty::Float, 0);
@@ -109,6 +122,17 @@ fn observer_fixture(tag: &str) -> TestVm {
     let remove = |s: Script| s.token(Token::Context).token(Token::InstanceVariable).object(unlink)
         .word(3).byte(0).native(530).token(Token::EndFunctionParms).return_void();
     p.script(event, remove(record().token(Token::LocalVariable).object(volume)));
+    let heard_at = p.property(controller, "HeardAt", Ty::Struct(vector), 0);
+    let ai_hear = p.function(controller, "AIHearSound", FUNC_EVENT);
+    p.probe(controller, probe_bit("AIHearSound").unwrap());
+    for (name, ty) in [("Maker", Ty::Object), ("Id", Ty::Int), ("S", Ty::Object)] {
+        p.property(ai_hear, name, ty, CPF_PARM);
+    }
+    let at = p.property(ai_hear, "Location", Ty::Struct(vector), CPF_PARM);
+    p.property(ai_hear, "Parameters", Ty::Struct(vector), CPF_PARM);
+    p.property(ai_hear, "Attenuate", Ty::Bool, CPF_PARM);
+    p.script(ai_hear, Script::new().token(Token::Let).token(Token::InstanceVariable).object(heard_at)
+        .token(Token::LocalVariable).object(at).return_void());
     let sound = p.function(player, "ClientHearSound", FUNC_EVENT);
     for (name, ty) in [("Source", Ty::Object), ("Id", Ty::Int), ("S", Ty::Object), ("Location", Ty::Struct(vector)),
         ("Parameters", Ty::Struct(vector)), ("Attenuate", Ty::Bool), ("AllowPause", Ty::Bool), ("Priority", Ty::Bool)] {
@@ -305,3 +329,6 @@ fn hearing_callbacks_unlink_a_later_listener_before_its_turn() {
         assert_eq!(vm.store.get(last, "Heard"), Some(heard), "{name}");
     }
 }
+
+#[path = "observers/hearing.rs"]
+mod hearing;

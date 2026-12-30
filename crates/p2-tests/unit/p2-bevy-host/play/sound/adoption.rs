@@ -235,6 +235,10 @@ fn a_zero_entry_uses_the_music_setting_only_when_it_starts_a_voice() {
     let voice = only(&fresh.voices_in_zone(Some(entry())));
     fresh.open_at_start_volume(voice);
     assert_gains(&mut fresh, voice, &[(ZONE_FADE, 0.6)]);
+    assert_eq!(fresh.voices_in_zone(Some(zone_song(STREET, PART_OF_IT, 0.8))), [voice]);
+    assert_gains(&mut fresh, voice, &[(ZONE_FADE, 0.8)]);
+    assert_eq!(fresh.voices_in_zone(Some(entry())), [voice]);
+    assert_gains(&mut fresh, voice, &[(ZONE_FADE, 0.0)]);
 
     let (mut stage, song) = MusicStage::with_script_song(None);
     assert_eq!(stage.voices_in_zone(Some(entry())), [song]);
