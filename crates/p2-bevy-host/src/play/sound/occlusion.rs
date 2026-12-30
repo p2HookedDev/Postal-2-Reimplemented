@@ -13,11 +13,12 @@ pub(crate) struct Muffling {
     from: f32,
     to: Option<f32>,
     elapsed: f32,
+    pub(super) reach: Option<f32>,
 }
 
 impl Muffling {
     pub(super) fn new() -> Self {
-        Self { from: 0.0, to: None, elapsed: GLIDE_SECONDS }
+        Self { from: 0.0, to: None, elapsed: GLIDE_SECONDS, reach: None }
     }
 
     pub(super) fn heard_radius(&mut self, muffle: Option<f32>, radius: f32, seconds: f32) -> f32 {

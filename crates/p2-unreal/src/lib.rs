@@ -302,7 +302,7 @@ pub(crate) struct HostIo {
     pub(crate) fullscreen: Option<bool>,
     pub(crate) viewport: Option<([u32; 2], bool)>,
     pub(crate) music_handle: i32,
-    pub(crate) silent_song: Option<SilentSong>,
+    pub(crate) pending_song: Option<String>,
     pub(crate) save_dir: Option<std::path::PathBuf>,
     pub(crate) saved_slots: FxHashSet<i32>,
     pub(crate) links: links::Links,
@@ -387,13 +387,6 @@ pub enum ProjectorEvent {
     Attach(ObjectId),
     Detach(ObjectId),
     Abandon(ObjectId, f32),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SilentSong {
-    pub(crate) song: String,
-    pub(crate) fade_in: f32,
-    pub(crate) playing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

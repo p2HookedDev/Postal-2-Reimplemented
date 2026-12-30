@@ -347,12 +347,18 @@ enum StreamFade {
 }
 
 impl StreamFade {
-    fn factor(self, volume: f32, distance: f32, radius: f32) -> f32 {
-        let past = (distance - radius) / ((AUDIO_MAX_RADIUS_MULTIPLIER - 1.0) * radius);
-        match self {
-            Self::No => 1.0,
-            Self::Legacy => (1.0 - past.max(0.0)).clamp(0.0, 1.0),
-            Self::FromVolume => (volume - past.max(0.0)).clamp(0.0, 1.0),
+    fn factor(self, volume: f32, distance: f32, reach: f32) -> f32 {
+        let basis = match self {
+            Self::No => return 1.0,
+            Self::Legacy => 1.0,
+            Self::FromVolume => volume,
+        };
+        if distance <= reach {
+            basis
+        } else if distance >= AUDIO_MAX_RADIUS_MULTIPLIER * reach {
+            0.0
+        } else {
+            (basis - (distance - reach) / ((AUDIO_MAX_RADIUS_MULTIPLIER - 1.0) * reach)).clamp(0.0, 1.0)
         }
     }
 }
@@ -365,7 +371,7 @@ fn heard_volume(
     play: Res<Play>,
     statics: Option<Res<LevelStatics>>,
     cameras: Query<&Transform, (With<SceneView>, Without<HeardSound>)>,
-    mut sounds: Query<(&mut HeardSound, &mut AudioSink, Option<&mut Muffling>, Option<&Channel>)>,
+    mut sounds: Query<(&mut HeardSound, Option<&mut AudioSink>, Option<&mut Muffling>, Option<&Channel>, Option<&Song>)>,
     mut sources: ResMut<SoundSources>,
 ) {
     sources.0.clear();
@@ -373,21 +379,20 @@ fn heard_volume(
     let view = world.view_location();
     let listener_velocity = world.view_target_velocity();
     let level = statics.as_deref().map(|statics| &**statics.world()).zip(view);
-    for (mut heard, mut sink, muffling, channel) in &mut sounds {
+    for (mut heard, sink, mut muffling, channel, song) in &mut sounds {
         let follows = heard.place == SoundPlace::FollowsActor;
+        let generation = channel.map(|channel| channel.generation).or(song.map(|song| song.0));
+        let traced = heard.actor.filter(|_| follows && generation == Some(play.generation));
+        if muffling.is_some() {
+            sources.0.extend(traced);
+        }
+        let Some(mut sink) = sink else { continue };
         if heard.centred {
             heard.position = camera.translation;
         } else if follows && let Some((location, _)) = heard.actor.and_then(|actor| world.place(actor)) {
             heard.position = world.scene_position(location);
         }
         heard.pan.set(side_of(camera, heard.position, world.frame.audio.stereo));
-        let mut radius = heard.radius;
-        if let (Some(mut muffling), Some((statics, listener))) = (muffling, level) {
-            let actor = heard.actor.filter(|_| follows && channel.is_some_and(|channel| channel.generation == play.generation));
-            sources.0.extend(actor);
-            let muffle = world.muffle(statics, listener, actor, world.level_position(heard.position));
-            radius = muffling.heard_radius(muffle, radius, time.delta_secs());
-        }
         let mut speed = heard.speed;
         if let (false, Some(listener)) = (heard.centred, view) {
             let source = heard.actor.map_or(p2_math::Vector::default(), |actor| world.natives.read(actor, p2_unreal::classes::Actor::Velocity));
@@ -398,8 +403,7 @@ fn heard_volume(
             sink.set_speed(speed);
         }
         let distance = camera.translation.distance(heard.position);
-        let gain = if heard.centred { 1.0 } else { distance_gain(distance, radius, world.frame.audio.rolloff) * heard.stream.factor(heard.volume, distance, radius) };
-        sink.set_volume(Volume::Linear(heard.volume * heard.fade * gain));
+        sink.set_volume(Volume::Linear(world.heard_level(&heard, muffling.as_deref_mut(), level, traced, distance, time.delta_secs())));
     }
 }
 
@@ -423,27 +427,28 @@ fn apply_music_commands(commands: &mut Commands, world: &mut PlayWorld, book: &m
             MusicCommand::Play { handle, actor, volume, radius, pitch, fade_in, legacy, in_scene, allow_pause, .. } => {
                 let Some(bytes) = song else { continue };
                 let heard_at = position.map(|position| world.scene_position(position)).filter(|_| radius > 0.0);
-                let gain = listener_gain(camera, heard_at, radius, hearing.rolloff);
-                let settings = PlaybackSettings::LOOP.with_volume(Volume::Linear(volume * gain)).with_speed(pitch_factor(pitch));
+                let settings = PlaybackSettings::LOOP.with_volume(Volume::Linear(volume)).with_speed(pitch_factor(pitch));
                 let entity = match heard_at {
                     Some(position) => {
                         let fading_in = fade_in > 0.0;
                         let stream = if legacy { StreamFade::Legacy } else { StreamFade::FromVolume };
-                        let pan = Pan::default();
+                        let pan = hearing.pan(Some(position));
                         let player = hearing.panned(&bytes, &pan);
                         let heard = HeardSound { actor, position, volume, radius, fade: if fading_in { 0.0 } else { 1.0 }, speed: pitch_factor(pitch), centred: false, stream, pan, place: SoundPlace::FollowsActor };
-                        let settings = if fading_in { settings.with_volume(Volume::SILENT) } else { settings };
-                        let entity = commands.spawn((player, settings, Song(generation), heard)).id();
+                        let mut muffling = Muffling::new();
+                        let distance = camera.map_or(0.0, |camera| camera.distance(position));
+                        let started = world.heard_level(&heard, Some(&mut muffling), hearing.level, actor, distance, 0.0);
+                        let entity = commands.spawn((player, settings.with_volume(Volume::Linear(started)), Song(generation), heard, muffling)).id();
                         if fading_in {
                             commands.entity(entity).insert(Fade::new(0.0, 1.0, fade_in, FadeEnd::Keep));
                         }
                         entity
                     }
                     None if fade_in > 0.0 => {
-                        let faded = (BaseVolume(volume * gain), Fade::new(0.0, 1.0, fade_in, FadeEnd::Keep));
+                        let faded = (BaseVolume(volume), Fade::new(0.0, 1.0, fade_in, FadeEnd::Keep));
                         commands.spawn((AudioPlayer::new(sources.add(AudioSource { bytes })), settings.with_volume(Volume::SILENT), Song(generation), faded)).id()
                     }
-                    None => commands.spawn((AudioPlayer::new(sources.add(AudioSource { bytes })), settings, Song(generation), BaseVolume(volume * gain))).id(),
+                    None => commands.spawn((AudioPlayer::new(sources.add(AudioSource { bytes })), settings, Song(generation), BaseVolume(volume))).id(),
                 };
                 if in_scene {
                     commands.entity(entity).insert(SceneSound);
@@ -588,6 +593,30 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
 }
 
 impl PlayWorld {
+    fn heard_level(&self, heard: &HeardSound, muffling: Option<&mut Muffling>, level: Option<(&p2_collision::StaticWorld, p2_math::Vector)>, actor: Option<ObjectId>, distance: f32, seconds: f32) -> f32 {
+        let (mut reach, mut reference) = (heard.radius, heard.radius);
+        if let (Some(muffling), Some((statics, listener))) = (muffling, level) {
+            let muffle = self.muffle(statics, listener, actor, self.level_position(heard.position));
+            reach = muffle.map_or(heard.radius, |zone| heard.radius * zone);
+            reference = muffling.heard_radius(muffle, heard.radius, seconds);
+            let earlier = muffling.reach.replace(reach);
+            if heard.stream == StreamFade::Legacy {
+                reach = earlier.unwrap_or(reach);
+            }
+        }
+        if heard.centred {
+            return heard.volume * heard.fade;
+        }
+        let rolled_off = distance_gain(distance, reference, self.frame.audio.rolloff);
+        let volume = match heard.stream {
+            StreamFade::No => return heard.volume * heard.fade * rolled_off,
+            _ if reach <= 0.0 => return 0.0,
+            StreamFade::Legacy => heard.volume,
+            StreamFade::FromVolume => heard.volume * reference / reach,
+        };
+        (volume * heard.stream.factor(volume, distance, reach) * heard.fade).clamp(0.0, 1.0) * rolled_off
+    }
+
     pub(crate) fn play_sound(&mut self, played: PlayedSound) {
         let at = played.location;
         self.frame.audio.sounds.push((played, at));

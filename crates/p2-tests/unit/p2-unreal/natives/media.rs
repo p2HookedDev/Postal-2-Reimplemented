@@ -81,11 +81,26 @@ fn a_sound_from_what_the_pawn_owns_plays_unpositioned_while_the_view_target_is_e
 }
 
 #[test]
-fn an_empty_song_plays_nothing_and_stopping_all_music_keeps_the_silent_song() {
+fn an_empty_or_audible_song_forgets_the_muted_one_but_attenuated_music_does_not() {
+    const REGULAR: &str = "PlayMusic";
+    const ATTENUATED: &str = "PlayMusicAttenuate";
+    const MUTED: &str = "Muted";
+    const OTHER: &str = "Other";
     let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
-    let mut vm = Vm::new(&loader);
-    assert_eq!(vm.call_native("PlayMusic", None, &mut [Value::Str("".into()), Value::Float(0.0), Value::Float(0.5)]).unwrap(), Some(Value::Int(0)));
-    vm.host.silent_song = Some(SilentSong { song: "song".to_owned(), fade_in: 0.0, playing: true });
-    vm.call_native("StopAllMusic", None, &mut [Value::Float(0.0)]).unwrap();
-    assert!(vm.host.silent_song.as_ref().is_some_and(|silent| !silent.playing));
+    for (native, song, volume, kept) in [(REGULAR, "", 0.5, false), (REGULAR, OTHER, 0.5, false), (ATTENUATED, "", 1.0, true), (ATTENUATED, OTHER, 1.0, true)] {
+        let mut vm = Vm::new(&loader);
+        vm.add_config("System", p2_package::Ini::parse("[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\n[ALAudio.ALAudioSubsystem]\nMusicVolume=0\n"));
+        let mut play = |native: &str, song: &str, volume: f32| {
+            let handle = vm.call_native(native, None, &mut [Value::Str(song.into()), Value::Float(0.0), Value::Float(volume)]).unwrap();
+            let played = vm.take_commands(|command| matches!(command, HostCommand::Music(_))).count();
+            (handle != Some(Value::Int(0)), played)
+        };
+        assert_eq!(play(REGULAR, MUTED, 0.0), (false, 0));
+        let audible = native == REGULAR && song == OTHER;
+        assert_eq!(play(native, song, volume), (audible, usize::from(audible)), "{native} {song}");
+        vm.call_native("ConsoleCommand", None, &mut [Value::Str("set ini:Engine.Engine.AudioDevice MusicVolume 0.5".into())]).unwrap();
+        let started: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Music(_))).collect();
+        assert_eq!(started.len(), usize::from(kept), "{native} {song}");
+        assert!(started.iter().all(|command| matches!(command, HostCommand::Music(MusicCommand::Play { song, .. }) if song == MUTED)));
+    }
 }

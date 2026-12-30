@@ -251,6 +251,9 @@ pub(super) struct SceneReads {
 }
 
 pub(super) struct AudioReads {
+    nearby: Vec<(ObjectId, crate::actors::AmbientActor)>,
+    trace_actors: Vec<ObjectId>,
+    before_mix: Vec<ObjectId>,
     volumes: Vec<ObjectId>,
     zone_keys: Vec<((ObjectId, usize), u32)>,
     reverb_choice: sound::ReverbChoice,

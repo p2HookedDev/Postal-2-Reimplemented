@@ -1,9 +1,13 @@
 use super::*;
 use p2_unreal::classes;
+use crate::actors::AmbientActor;
 
 impl AudioReads {
     pub(super) fn new(vm: &Vm<Arc<Loader>>) -> Self {
         Self {
+            nearby: Vec::new(),
+            trace_actors: Vec::new(),
+            before_mix: Vec::new(),
             volumes: vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::Volume) && !vm.store.is_deleted(actor)).collect(),
             zone_keys: Vec::new(),
             reverb_choice: sound::ReverbChoice::default(),
@@ -96,15 +100,24 @@ impl MusicReads {
 }
 
 impl Simulation {
-    fn read_muffling(&mut self, frame: &mut AudioFrame, sounding: &[ObjectId]) {
+    fn read_muffling(&mut self, frame: &mut AudioFrame, music: &MusicFrame, sounding: &[ObjectId]) {
         let Some(listener) = self.view.as_ref().map(|view| view.location) else { return };
         let started = frame.sounds.iter().filter(|(played, at)| played.attenuate && at.is_some()).filter_map(|(played, _)| played.actor);
-        let ambients = frame.ambients.iter().filter(|(_, ambient, _)| !ambient.attached).map(|&(actor, ..)| actor);
-        let mut actors: Vec<ObjectId> = sounding.iter().copied().chain(started).chain(ambients).collect();
+        let songs = music.commands.iter().filter_map(|command| match command {
+            (MusicCommand::Play { actor, .. }, Some(_), Some(_)) => *actor,
+            _ => None,
+        });
+        let ambients = self.audio.nearby.iter().filter(|(_, ambient)| !ambient.attached).map(|&(actor, _)| actor);
+        let actors = &mut self.audio.trace_actors;
+        actors.clear();
+        // The worker can start the next step before the mixer reports these new voices.
+        actors.append(&mut self.audio.before_mix);
+        self.audio.before_mix.extend(started.chain(songs));
+        actors.extend(sounding.iter().chain(&self.audio.before_mix).copied().chain(ambients));
         actors.sort_unstable();
         actors.dedup();
         let vm = &mut self.vm;
-        frame.muffling.extend(actors.into_iter().filter_map(|actor| {
+        frame.muffling.extend(actors.iter().filter_map(|&actor| {
             if vm.store.is_deleted(actor) {
                 return None;
             }
@@ -117,21 +130,29 @@ impl Simulation {
         frame.zone_multipliers.extend((0..=u8::MAX).map(|to| p2_collision::radius_multiplier(vm.zone_hops_between(zone, to))));
     }
 
-    pub(super) fn read_audio(&mut self, frame: &mut AudioFrame, sounding: &[ObjectId]) {
+    pub(super) fn read_audio(&mut self, frame: &mut AudioFrame, music: &MusicFrame, sounding: &[ObjectId]) {
         let (ambient_volume, sound_volume, dilation) = (self.vm.audio().ambient_volume, self.vm.audio().sound_volume, self.vm.time_dilation());
         let mut new_paths: Vec<Arc<str>> = Vec::new();
-        let (vm, ambient_paths, view) = (&self.vm, &mut self.audio.ambient_paths, self.view.as_ref());
-        let listener = view.map(|view| (view.location, vm.zone_number(view.location)));
-        for actor in vm.actors() {
-            let Some(ambient) = crate::actors::ambient_actor(vm, actor) else { continue };
-            let beyond = listener.is_some_and(|(listener, listener_zone)| {
-                let (distance, reach) = ((ambient.location - listener).size(), ambient.radius.abs() * AUDIO_MAX_RADIUS_MULTIPLIER);
-                distance > reach || distance > reach * p2_collision::radius_multiplier(vm.zone_hops_between(vm.zone_number_of(actor), listener_zone))
-            });
-            if beyond {
+        let (vm, view) = (&self.vm, self.view);
+        let within = |ambient: &AmbientActor, zone_multiplier: f32| view.is_none_or(|view| {
+            let reach = ambient.radius * zone_multiplier * AUDIO_MAX_RADIUS_MULTIPLIER;
+            (ambient.location - view.location).size_squared() <= reach * reach
+        });
+        let target = view.and_then(|view| view.actor);
+        self.audio.nearby.extend(vm.actors().filter_map(|actor| {
+            let ambient = crate::actors::ambient_actor(vm, actor).filter(|ambient| within(ambient, 1.0))?;
+            Some((actor, AmbientActor { attached: target.is_some_and(|target| vm.is_owned_by(actor, target)), ..ambient }))
+        }));
+        self.read_muffling(frame, music, sounding);
+        let (vm, ambient_paths) = (&self.vm, &mut self.audio.ambient_paths);
+        for (actor, ambient) in self.audio.nearby.drain(..) {
+            if !ambient.attached
+                && let Ok(index) = frame.muffling.binary_search_by_key(&actor, |&(id, _)| id)
+                && let Some(zone_multiplier) = frame.muffling[index].1
+                && !within(&ambient, zone_multiplier)
+            {
                 continue;
             }
-            let attached = view.and_then(|view| view.actor).is_some_and(|target| vm.is_owned_by(actor, target));
             let path = ambient_paths.entry(ambient.sound).or_insert_with(|| {
                 let path: Arc<str> = Arc::from(vm.store.object(ambient.sound).path.as_str());
                 new_paths.push(Arc::clone(&path));
@@ -139,9 +160,8 @@ impl Simulation {
             });
             let path = Arc::clone(path);
             let volume = ambient_gain(ambient.volume, ambient_volume, sound_volume);
-            frame.ambients.push((actor, crate::actors::AmbientActor { volume, pitch: ambient.pitch * dilation, attached, ..ambient }, path));
+            frame.ambients.push((actor, AmbientActor { volume, pitch: ambient.pitch * dilation, ..ambient }, path));
         }
-        self.read_muffling(frame, sounding);
         frame.zone_sounds = self.view.and_then(|view| self.audio.zone_sounds(&mut self.vm, &mut self.music, view.location));
         frame.zone_reverb = self.view.and_then(|view| self.audio.reverb_choice.choose(&mut self.vm, view.location));
         self.audio.send_sound_files(&mut self.vm, frame, &new_paths);

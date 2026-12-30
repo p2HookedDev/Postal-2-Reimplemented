@@ -755,17 +755,77 @@ MusicVolume=0.1
 MusicVolume=0
 "));
     assert_eq!(play(&mut vm, 0.0), (Some(Value::Int(0)), vec![]));
-    let raise = |vm: &mut Vm<&Loader>| {
-        vm.add_config("System", Ini::parse("[ALAudio.ALAudioSubsystem]
-MusicVolume=0.5
-"));
-        vm.take_commands(|command| matches!(command, HostCommand::Music(_))).count()
-    };
-    assert_eq!(raise(&mut vm), 1);
-    assert_eq!(raise(&mut vm), 0);
-    assert_eq!(vm.call_native("ConsoleCommand", None, &mut [Value::Str("SOUND_REBOOT".into())]).unwrap(), Some(Value::Str(String::new().into())));
-    let restarted: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Music(_) | HostCommand::StopSounds(_))).collect();
-    assert!(matches!(restarted.as_slice(), [HostCommand::StopSounds(_), HostCommand::Music(crate::MusicCommand::Play { .. })]));
+}
+
+const MUTED_SONG: &str = "TestSong";
+const SET_MUSIC_VOLUME: &str = "set ini:Engine.Engine.AudioDevice MusicVolume";
+const SOUND_REBOOT: &str = "SOUND_REBOOT";
+const STOP_EVERY_SOUND: [HostCommand; 1] = [HostCommand::StopSounds(crate::SoundStop::All)];
+
+fn audio_after(vm: &mut Vm<&Loader>, native: &str, args: &mut [Value]) -> (Option<Value>, Vec<HostCommand>) {
+    let answer = vm.call_native(native, None, args).unwrap();
+    (answer, vm.take_commands(|command| matches!(command, HostCommand::Music(_) | HostCommand::StopSounds(_))).collect())
+}
+
+fn audio_after_command(vm: &mut Vm<&Loader>, command: &str) -> Vec<HostCommand> {
+    let (answer, queued) = audio_after(vm, "ConsoleCommand", &mut [Value::Str(command.into())]);
+    assert_eq!(answer, Some(Value::Str("".into())), "{command}");
+    queued
+}
+
+fn mute_and_ask_for_a_song(vm: &mut Vm<&Loader>) {
+    assert!(audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0")).is_empty());
+    let mut args = [Value::Str(MUTED_SONG.into()), Value::Float(2.5), Value::Float(0.0), Value::Bool(false)];
+    assert_eq!(audio_after(vm, "PlayMusic", &mut args), (Some(Value::Int(0)), vec![]));
+}
+
+fn stop_all_music(vm: &mut Vm<&Loader>) {
+    let stopped = HostCommand::Music(crate::MusicCommand::StopAll { fade_out: 0.0 });
+    assert_eq!(audio_after(vm, "StopAllMusic", &mut [Value::Float(0.0)]), (None, vec![stopped]));
+}
+
+fn unmuting_starts_the_song(vm: &mut Vm<&Loader>) {
+    let queued = audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0.5"));
+    let [HostCommand::Music(crate::MusicCommand::Play { song, volume, fade_in, allow_pause, .. })] = queued.as_slice() else { panic!("{queued:?}") };
+    assert_eq!((song.as_str(), *volume, *fade_in, *allow_pause), (MUTED_SONG, 0.5, 0.0, true));
+}
+
+fn vm_with_devices(loader: &Loader) -> Vm<&Loader> {
+    let mut vm = Vm::new(loader);
+    vm.add_config("System", Ini::parse("[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\nViewportManager=WinDrv.WindowsClient\n"));
+    vm
+}
+
+#[test]
+fn a_song_asked_for_while_muted_starts_only_once_when_music_is_turned_up() {
+    let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    let mut vm = vm_with_devices(&loader);
+    mute_and_ask_for_a_song(&mut vm);
+    stop_all_music(&mut vm);
+    unmuting_starts_the_song(&mut vm);
+
+    stop_all_music(&mut vm);
+    let music_volume = format!("{SET_MUSIC_VOLUME} 0.4");
+    for (command, queued) in [
+        ("set ini:Engine.Engine.ViewportManager Brightness 0.7", vec![]),
+        (music_volume.as_str(), vec![]),
+        ("set ini:Engine.Engine.AudioDevice SoundVolume 0.3", vec![]),
+        (SOUND_REBOOT, STOP_EVERY_SOUND.to_vec()),
+    ] {
+        assert_eq!(audio_after_command(&mut vm, command), queued, "{command}");
+    }
+
+    mute_and_ask_for_a_song(&mut vm);
+    unmuting_starts_the_song(&mut vm);
+}
+
+#[test]
+fn a_sound_reboot_forgets_the_song_asked_for_while_muted() {
+    let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    let mut vm = vm_with_devices(&loader);
+    mute_and_ask_for_a_song(&mut vm);
+    assert_eq!(audio_after_command(&mut vm, SOUND_REBOOT), STOP_EVERY_SOUND);
+    assert!(audio_after_command(&mut vm, &format!("{SET_MUSIC_VOLUME} 0.5")).is_empty());
 }
 
 #[test]

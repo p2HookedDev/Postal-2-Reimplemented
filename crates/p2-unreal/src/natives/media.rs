@@ -1,6 +1,6 @@
 use p2_math::Vector;
 use crate::native_id::group;
-use crate::{Error, HostCommand, Kind, LoaderRef, MusicCommand, ObjectId, PlayedSound, ProjectorEvent, SilentSong, SoundPlace, Value, Vm};
+use crate::{Error, HostCommand, Kind, LoaderRef, MusicCommand, ObjectId, PlayedSound, ProjectorEvent, SoundPlace, Value, Vm};
 use super::{AUDIO_DEFAULT_RADIUS, bool_arg, float_arg, given, int_arg, object_arg, optional_bool, optional_float, sound_radius, str_arg, text_arg, vec3};
 use crate::classes;
 use crate::hearing::HeardSound;
@@ -25,9 +25,6 @@ pub(super) fn sound_native<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, t
             play_music(vm, native, this, args)
         }
         group::Sound::StopAllMusic => {
-            if let Some(silent) = vm.host.silent_song.as_mut() {
-                silent.playing = false;
-            }
             vm.host.commands.push(HostCommand::Music(MusicCommand::StopAll { fade_out: float_arg(args, 0) }));
             return Ok(None);
         }
@@ -152,23 +149,24 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<O
     let volume = volume.clamp(0.0, 1.0);
     let song = text_arg(args, 0);
     if !attenuate {
-        vm.host.silent_song = (volume == 0.0 && !song.is_empty()).then(|| SilentSong { song: song.clone(), fade_in: float_arg(args, 1), playing: false });
+        vm.host.pending_song = (volume == 0.0 && !song.is_empty()).then(|| song.clone());
     }
     if volume == 0.0 || song.is_empty() {
         return Value::Int(0);
     }
     vm.host.music_handle += 1;
+    let actor = this.filter(|_| attenuate);
     let radius = if attenuate { optional_float(args, 3, actor_float(vm, this, classes::Actor::TransientSoundRadius)) } else { 0.0 };
     let play = MusicCommand::Play {
         handle: vm.host.music_handle,
         song,
-        actor: this.filter(|_| attenuate),
+        actor,
         fade_in: float_arg(args, 1),
         volume,
         radius: if attenuate && radius <= 0.0 { AUDIO_DEFAULT_RADIUS } else { radius },
         pitch: if attenuate && given(args, 4) { float_arg(args, 4) } else { 1.0 },
         legacy: optional_bool(args, 7).unwrap_or(true),
-        in_scene: vm.sound_in_scene(this),
+        in_scene: vm.sound_in_scene(actor),
         allow_pause: optional_bool(args, if attenuate { 6 } else { 3 }).unwrap_or(true),
     };
     vm.host.commands.push(HostCommand::Music(play));
@@ -176,14 +174,10 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<O
 }
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn play_silent_song(&mut self) {
-        let volume = self.audio().music_volume.clamp(0.0, 1.0);
-        let Some(silent) = self.host.silent_song.as_mut().filter(|silent| !silent.playing && volume > 0.0) else { return };
-        silent.playing = true;
-        let (song, fade_in) = (silent.song.clone(), silent.fade_in);
-        self.host.music_handle += 1;
-        let play = MusicCommand::Play { handle: self.host.music_handle, song, actor: None, fade_in, volume, radius: 0.0, pitch: 1.0, legacy: true, in_scene: false, allow_pause: false };
-        self.host.commands.push(HostCommand::Music(play));
+    pub(crate) fn play_pending_song(&mut self) {
+        if self.audio().music_volume > 0.0 && let Some(song) = self.host.pending_song.take() {
+            play_music(self, group::Sound::PlayMusic, None, &[Value::Str(song.into())]);
+        }
     }
 }
 

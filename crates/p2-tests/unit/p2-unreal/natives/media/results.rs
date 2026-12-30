@@ -8,6 +8,7 @@ const ACTOR: &str = "Actor";
 const MUSIC: &str = "PlayMusic";
 const POSITIONAL: &str = "PlayMusicAttenuate";
 const SONG: &str = "TestSong";
+const SOUND_VOLUME: &str = "TransientSoundVolume";
 
 fn audio_fixture(p: PackageBuilder, tag: &str, name: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, crate::ClassId, ObjectId) {
     let dir = p.write_to_temp(tag).unwrap();
@@ -23,7 +24,7 @@ fn audio_fixture(p: PackageBuilder, tag: &str, name: &str) -> (Vm<std::sync::Arc
 fn music_wrappers_forward_handles_and_keep_a_skipped_pause_before_legacy() {
     let mut p = PackageBuilder::new(PACKAGE);
     let actor = p.class(ACTOR, None);
-    for property in ["TransientSoundVolume", "TransientSoundRadius"] {
+    for property in [SOUND_VOLUME, "TransientSoundRadius"] {
         p.property(actor, property, Ty::Float, 0);
     }
     for name in [MUSIC, POSITIONAL] {
@@ -88,6 +89,58 @@ fn music_wrappers_forward_handles_and_keep_a_skipped_pause_before_legacy() {
     assert_eq!(vm.call_native("StopAllMusic", Some(maker), &mut [Float(0.5)]).unwrap(), None);
     assert_eq!(vm.host.commands, [HostCommand::Music(MusicCommand::StopAll { fade_out: 0.5 })]);
     assert!(vm.diagnostics.missing_natives.is_empty());
+}
+
+#[test]
+fn skipping_a_scene_stops_only_the_attenuated_music_started_during_it() {
+    use crate::classes::{PlayerController, SceneManager};
+    const SCENE: &str = "SceneManager";
+    const VIEWER: &str = "PlayerController";
+    let mut p = PackageBuilder::new(PACKAGE);
+    let actor = p.class(ACTOR, None);
+    p.property(actor, "bDeleteMe", Ty::Bool, 0);
+    p.property(actor, SOUND_VOLUME, Ty::Float, 0);
+    let scene = p.class(SCENE, Some(actor));
+    for flag in ["bIsRunning", "bIsSceneStarted", "bLetPlayerSkip"] {
+        p.property(scene, flag, Ty::Bool, 0);
+    }
+    for time in ["CurrentTime", "TotalSceneTime"] {
+        p.property(scene, time, Ty::Float, 0);
+    }
+    p.property(scene, "Viewer", Ty::Object, 0);
+    let viewer = p.class(VIEWER, Some(actor));
+    p.property(viewer, "bWantsToSkip", Ty::Byte, 0);
+    let (mut vm, _, maker) = audio_fixture(p, "music-scene-skip", ACTOR);
+    let [scene, viewer] = [SCENE, VIEWER].map(|name| {
+        let class = vm.find_class(PACKAGE, name).unwrap();
+        vm.new_object(class, None)
+    });
+    assert!(vm.store.set(maker, classes::Actor::TransientSoundVolume, Float(1.0)));
+    let play = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| {
+        [MUSIC, POSITIONAL].map(|name| {
+            let Some(Int(handle)) = vm.call_native(name, Some(maker), &mut [Str(SONG.into()), Float(0.0)]).unwrap() else { panic!("{name}") };
+            let Some(&HostCommand::Music(MusicCommand::Play { handle: queued, actor, in_scene, .. })) = vm.host.commands.last() else { panic!("{name}") };
+            assert_eq!(handle, queued, "{name}");
+            (actor, in_scene)
+        })
+    };
+    assert_eq!(play(&mut vm), [(None, false), (Some(maker), false)], "no scene runs");
+    assert!(vm.store.set(scene, SceneManager::bIsRunning, Bool(true)));
+    assert_eq!(play(&mut vm), [(None, false), (Some(maker), true)], "a scene runs");
+
+    assert!(vm.store.set(scene, SceneManager::bIsSceneStarted, Bool(true)));
+    assert!(vm.store.set(scene, SceneManager::bLetPlayerSkip, Bool(true)));
+    assert!(vm.store.set(scene, SceneManager::TotalSceneTime, Float(10.0)));
+    assert!(vm.store.set(scene, SceneManager::Viewer, Object(Some(viewer))));
+    assert!(vm.store.set(viewer, PlayerController::bWantsToSkip, Value::Byte(1)));
+    vm.scene_tick(scene, 0.0).unwrap();
+    let Some(HostCommand::StopSounds(stop)) = vm.host.commands.pop() else { panic!("the skip stops the scene's sounds") };
+    assert_eq!(stop, crate::SoundStop::Scene);
+    let kept: Vec<_> = vm.host.commands.iter().filter_map(|command| match command {
+        HostCommand::Music(MusicCommand::Play { actor, in_scene, .. }) if !stop.stops(*in_scene) => Some(*actor),
+        _ => None,
+    }).collect();
+    assert_eq!(kept, [None, Some(maker), None], "both songs from before the scene and its regular one play on");
 }
 
 #[test]

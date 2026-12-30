@@ -51,7 +51,7 @@ impl Simulation {
         frame.level_time = level_time(vm);
         frame.time_dilation = vm.time_dilation();
         frame.quit = self.quit;
-        self.read_audio(&mut frame.audio, sounding);
+        self.read_audio(&mut frame.audio, &frame.music, sounding);
         self.read_settings(frame);
         self.scene.read_zone_fogs(&self.vm, frame);
         self.scene.read_scene_links(&self.vm, self.view, frame);

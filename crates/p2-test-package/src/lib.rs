@@ -144,7 +144,7 @@ enum Kind {
     Struct,
     Property { flags: u32, references: [Option<i32>; 2], dim: i32 },
     Enum { names: Vec<usize> },
-    Object,
+    Object { native: Vec<u8> },
     Texture { mips: Vec<([u32; 2], Vec<u8>)> },
     Palette { colors: Vec<[u8; 4]> },
     StaticMesh { corners: [[f32; 3]; 3] },
@@ -282,7 +282,12 @@ impl PackageBuilder {
     }
 
     pub fn object(&mut self, class: i32, name: &str) -> i32 {
-        self.declare(class, 0, 0, name, Kind::Object)
+        self.declare(class, 0, 0, name, Kind::Object { native: Vec::new() })
+    }
+
+    pub fn native_data(&mut self, object: i32, data: Vec<u8>) {
+        let Kind::Object { native } = &mut self.exports[object as usize - 1].kind else { panic!("expected a plain object") };
+        *native = data;
     }
 
     pub fn texture(&mut self, class: i32, name: &str, mips: Vec<([u32; 2], Vec<u8>)>) -> i32 {
@@ -535,8 +540,11 @@ impl PackageBuilder {
 }
 
 fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
-    if matches!(export.kind, Kind::Object | Kind::Texture { .. } | Kind::Palette { .. } | Kind::StaticMesh { .. } | Kind::StaticMeshInstance { .. }) {
+    if matches!(export.kind, Kind::Object { .. } | Kind::Texture { .. } | Kind::Palette { .. } | Kind::StaticMesh { .. } | Kind::StaticMeshInstance { .. }) {
         write_tags(export, out);
+        if let Kind::Object { native } = &export.kind {
+            out.extend_from_slice(native);
+        }
         if let Kind::Palette { colors } = &export.kind {
             compact(out, colors.len() as i32);
             out.extend_from_slice(colors.as_flattened());
@@ -589,7 +597,7 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
                 compact(out, name as i32);
             }
         }
-        Kind::Object | Kind::Texture { .. } | Kind::Palette { .. } | Kind::StaticMesh { .. } | Kind::StaticMeshInstance { .. } => {}
+        Kind::Object { .. } | Kind::Texture { .. } | Kind::Palette { .. } | Kind::StaticMesh { .. } | Kind::StaticMeshInstance { .. } => {}
         Kind::Function { flags, native } => {
             write_struct(export, out);
             out.extend(native.to_le_bytes());
@@ -740,7 +748,7 @@ fn write_tags(export: &Declared, out: &mut Vec<u8>) {
     compact(out, NONE);
 }
 
-fn compact(out: &mut Vec<u8>, value: i32) {
+pub fn compact(out: &mut Vec<u8>, value: i32) {
     let magnitude = value.unsigned_abs();
     let mut rest = magnitude >> 6;
     let sign = if value < 0 { 0x80 } else { 0 };
