@@ -7,6 +7,7 @@ use p2_assets::Model;
 use p2_render_cpu::{LightEffect, MeshLight};
 use p2_host::settings::{ModernLevel, Settings};
 use crate::world::level_collision::StaticCollision;
+use crate::world::placements::{CasterGroup, RemovedCasters};
 use crate::lighting::actor_light::LightEnvironment;
 use super::atlas::{ATLAS_UNITS, LampBake, lamp_bake, world_masked, world_triangles};
 use super::book::{BookData, LampRecord};
@@ -86,9 +87,16 @@ fn patch_zones(model: &Model, patch: &PatchBox, origin: Vec3) -> [u8; 2] {
     [front, if patch.sides == grid::Sides::One { front } else { zone(-1.0) }]
 }
 
-pub(super) fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, (triangles, sunlit): (&[[[f32; 3]; 3]], usize), surfaces: &[ShadowSurface], origin: Vec3, side: u32) -> LampJobResult {
+pub(super) fn lamp_job(environment: &LightEnvironment, collision: &StaticCollision, (triangles, sunlit): (&[[[f32; 3]; 3]], usize), surfaces: &[ShadowSurface], origin: Vec3, side: u32, removed: &RemovedCasters) -> LampJobResult {
     let lamps = map_lamps(environment);
-    let fixtures: Vec<_> = lamps.iter().map(|light| crate::lighting::lamp_size::fixture_of(light.location.into(), &collision.fixtures)).collect();
+    let active;
+    let boxes = if removed.count == 0 {
+        &collision.fixtures
+    } else {
+        active = removed.remaining(CasterGroup::Fixtures, &collision.fixtures).copied().collect();
+        &active
+    };
+    let fixtures: Vec<_> = lamps.iter().map(|light| crate::lighting::lamp_size::fixture_of(light.location.into(), boxes)).collect();
     let owners = crate::lighting::lamp_size::shadow_owners(&lamps.iter().zip(&fixtures).map(|(light, fixture)| (light.location.into(), light.color(1.0).iter().sum(), fixture.map(|(index, _)| index))).collect::<Vec<_>>());
     let reaches = crate::lighting::lamp_size::shadow_reaches(&lamps.iter().map(MeshLight::world_radius).collect::<Vec<_>>(), &owners);
     let records: Vec<_> = lamps
@@ -100,7 +108,7 @@ pub(super) fn lamp_job(environment: &LightEnvironment, collision: &StaticCollisi
         })
         .collect();
     let spheres: Vec<_> = (0u32..).zip(&records).map(|(lamp, record)| (record.shadow_owner == lamp).then_some((record.position.to_array(), record.shadow_reach))).collect();
-    let bake = (side > 0).then(|| lamp_bake(triangles, sunlit, &world_masked(collision, origin), &spheres));
+    let bake = (side > 0).then(|| lamp_bake(triangles, sunlit, &world_masked(collision, origin, removed), &spheres));
     let surfaces: Vec<_> = surfaces.iter().filter(|_| bake.is_some()).map(|surface| ShadowSurface { origin: (Vec3::from(surface.origin) + origin).to_array(), ..surface.clone() }).collect();
     let (firsts, patches) = cut(&surfaces);
     let zones = on_threads(lamps.len(), |lamp| p2_collision::light_zones(&collision.model, lamps[lamp].location, lamps[lamp].world_radius()));
@@ -171,7 +179,7 @@ pub(crate) fn bake_for_load(environment: &LightEnvironment, collision: &StaticCo
         return None;
     }
     let side = atlas_side((LOAD_LEVELS.load(Ordering::Relaxed) & 255) as u8);
-    let (world, sunlit) = world_triangles(collision, origin, sky_zone);
+    let (world, sunlit) = world_triangles(collision, origin, sky_zone, &Default::default());
     let (baked, how) = cached_lamp_job(environment, collision, (&world, sunlit), surfaces, origin, side);
     Some((Arc::new(LightBakes { lamps: Prebaked::new(side, baked) }), how))
 }
@@ -182,12 +190,12 @@ pub(super) fn cached_lamp_job(environment: &LightEnvironment, collision: &Static
     if let Some(mut baked) = place.as_ref().and_then(|(folder, key)| bake_cache::load::<LampJobResult>(folder, *key)) {
         baked.lights = map_lamps(environment);
         if let Some(bake) = &mut baked.bake {
-            bake.restore(world, sunlit, &world_masked(collision, origin));
+            bake.restore(world, sunlit, &world_masked(collision, origin, &Default::default()));
         }
         return (baked, LoadBake::Cached);
     }
     let start = Instant::now();
-    let baked = lamp_job(environment, collision, (world, sunlit), surfaces, origin, side);
+    let baked = lamp_job(environment, collision, (world, sunlit), surfaces, origin, side, &Default::default());
     let lamps = start.elapsed();
     if let Some((folder, key)) = place {
         let copy = baked.clone();

@@ -162,7 +162,8 @@ impl StaticWorld {
         self
     }
 
-    pub fn with_cylinders(mut self, cylinders: Vec<StaticCylinder>) -> Self {
+    pub fn with_cylinders(mut self, mut cylinders: Vec<StaticCylinder>) -> Self {
+        cylinders.sort_by_key(|cylinder| cylinder.owner);
         self.cylinder_grid = ShapeGrid::new(cylinders.iter().map(StaticCylinder::bounds));
         self.cylinders = cylinders;
         self
@@ -174,6 +175,10 @@ impl StaticWorld {
 
     pub fn terrain_owned_by(&self, owner: u32) -> Option<&Terrain> {
         self.terrains.iter().find(|t| t.owner == owner).map(|t| &t.terrain)
+    }
+
+    pub fn cylinder_owned_by(&self, owner: u32) -> Option<&StaticCylinder> {
+        self.cylinders.binary_search_by_key(&owner, |cylinder| cylinder.owner).ok().map(|index| &self.cylinders[index])
     }
 
     pub fn box_owners(&self) -> impl Iterator<Item = u32> {

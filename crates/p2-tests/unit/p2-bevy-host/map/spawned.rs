@@ -2,6 +2,9 @@ use super::*;
 use bevy::mesh::{Indices, Mesh3d, PrimitiveTopology};
 use p2_unreal::{Value, classes::Actor};
 
+#[path = "spawned/pending.rs"]
+mod pending;
+
 const COATING: &str = "Paint.Blue";
 const TEXTURE: &str = "Texture";
 const PANEL: &str = "Props.Panel";
@@ -425,6 +428,47 @@ fn switch_package(name: &str) -> p2_test_package::PackageBuilder {
 }
 
 #[test]
+fn a_first_frame_replacement_hides_only_its_own_placement_even_after_travel() {
+    use p2_render::world::scene::{ModelView, Scene, SceneChange, SectionSource, SectionView};
+
+    let mut app = load::tests::host();
+    app.init_resource::<p2_render::effects::wounds::WoundSplats>().add_plugins(MapPresentPlugin);
+    let [a, b] = [3, 5].map(ObjectId::from_index);
+    for (hidden, left) in [(a, 2), (b, 1)] {
+        let (mesh, _) = triangle(&mut app.world_mut().resource_mut::<Assets<Mesh>>());
+        let models = [(a, 1.0), (b, 2.0)].map(|(actor, x)| {
+            let section = SectionView { source: SectionSource::Fixed(actor), ..SectionView::textured(mesh.clone(), None) };
+            ModelView { sections: vec![section], instances: vec![Transform::from_xyz(x, 0.0, 0.0)], zone: None, casts: true }
+        });
+        let scene = Scene {
+            models: models.into(),
+            placements: Default::default(),
+            center: Vec3::ZERO,
+            sky: None,
+            start: None,
+            collision: None,
+            fogs: Vec::new(),
+            actors: Vec::new(),
+            attachments: Vec::new(),
+            lighting: None,
+            light_bakes: None,
+            antiportals: Vec::new(),
+            light_maps: Vec::new(),
+            shadow_surfaces: Default::default(),
+            child_scenes: Vec::new(),
+        };
+        app.world_mut().write_message(SceneChange::Show(Box::new(scene)));
+        let mut play = PlayWorld::with_actors([]);
+        play.hide_placement(hidden);
+        app.world_mut().resource_mut::<Play>().set(Some(play));
+        app.update();
+        let world = app.world_mut();
+        let seen: Vec<_> = world.query::<(&Mesh3d, &Transform)>().iter(world).filter(|(draw, _)| draw.0 == mesh).map(|(_, t)| t.translation.x as i32).collect();
+        assert_eq!(seen, [left]);
+    }
+}
+
+#[test]
 fn a_model_taken_in_after_its_switch_changed_shows_the_present_choice() {
     use bevy::ecs::system::RunSystemOnce;
     const FILE: &str = "System/Boards.u";
@@ -557,4 +601,144 @@ fn a_skin_fade_keeps_one_model_and_its_pending_build_until_the_model_changes() {
     changed.mesh = None;
     assert_eq!(pending.update_colors(&mut changed), Some(Vec::new()));
     assert!(changed.restyled && pending.painted.is_empty());
+}
+
+#[test]
+fn actor_sections_keep_vertex_light_only_from_fitting_instances_in_the_current_map() {
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_render::lighting::actor_light::Shading;
+
+    let colors = vec![[13, 27, 38, 42], [86, 59, 73, 29], [96, 34, 57, 91]];
+    let mut package = switch_package("Street");
+    let class = package.class("StaticMeshInstance", None);
+    package.static_mesh_instance(class, "Lamp", colors.clone());
+    package.static_mesh_instance(class, "Other", vec![[255; 4]]);
+    let system = package.write_to_temp("placed-light/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut loader = Loader::new(&system, &["*.u".into()]).unwrap();
+    loader.load("Street").unwrap();
+    let loader = Arc::new(loader);
+    let mut app = load::tests::host();
+    let world = app.world_mut();
+    let root = system.parent().unwrap();
+    let file = "System/Street.u";
+    let mut session = world.resource_mut::<Session>();
+    session.library = Library::new(None);
+    session.library.open(root, file).unwrap();
+    session.map_system = Some(Library::system_of(root, file));
+    let play = PlayWorld::new(Vm::new(loader.clone()), loader, Vec3::ZERO, None, PathBuf::new());
+    world.resource_mut::<Play>().set(Some(play));
+
+    let (mut vm, object) = mesh_fixture("baked-light");
+    let mesh = vm.stub(PANEL, STATIC_MESH_CLASS);
+    assert!(vm.store.set(object, Actor::StaticMesh, Value::Object(Some(mesh))));
+    let original = mesh_actor(&vm, object).unwrap();
+    let (handle, mesh) = triangle(&mut world.resource_mut::<Assets<Mesh>>());
+    let sections = vec![SectionView::textured(handle, None); 2];
+    let key = static_model_key(PANEL, &original.skins);
+    world.resource_mut::<SpawnedActors>().spawn_models.insert(key, Some(SpawnModel::Static { mesh, sections }));
+
+    for (index, (map, path, fits)) in (1..).zip([(file, "Street.Lamp", true), (file, "Street.Other", false), ("Maps/Park.fuk", "Street.Lamp", false)]) {
+        let actor = ObjectId::from_index(index);
+        world.resource_mut::<Session>().map = Some(map.to_owned());
+        let placed = MeshActor { object: actor, movable: false, instance: Some(path.to_owned()), pick: LightPick { special_lit: true, baked: true }, ..original.clone() };
+        world.resource_mut::<SpawnedActors>().spawn_waiting.extend(SpawnedActor::new(actor, Some(placed), None));
+        world.run_system_once(present_spawned).unwrap();
+        let mut count = 0;
+        for lit in world.query::<&ActorLit>().iter(world).filter(|lit| lit.actor == actor) {
+            let Shading::Vertices { pick, instance, .. } = &lit.shading else { panic!("expected vertex lighting") };
+            assert!(pick.special_lit && pick.baked);
+            assert_eq!(instance.as_ref().map(|saved| &saved.colors), fits.then_some(&colors), "{map}, {path}");
+            assert!(instance.as_ref().is_none_or(|saved| saved.lights.is_empty()));
+            count += 1;
+        }
+        assert_eq!(count, 2);
+    }
+}
+
+#[test]
+fn the_tint_cache_distinguishes_a_new_light_instance_and_light_group() {
+    let (mut vm, actor) = mesh_fixture("tinted-lighting");
+    let mesh = vm.stub(PANEL, STATIC_MESH_CLASS);
+    assert!(vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(mesh))));
+    let mut mesh = mesh_actor(&vm, actor).unwrap();
+    mesh.skins[1] = Some(SkinMaterial::Constant { color: [15; 4], two_sided: true, alpha_blend: false });
+    let mut pending = SpawnedActors::default();
+    let mut rebuild = |mesh: &MeshActor| {
+        let mut event = crate::play::Spawned { actor, mesh: Some(mesh.clone()), skeletal: None, emitter: None, sprite: None, corona: None, restyled: true };
+        pending.update_colors(&mut event);
+        event.restyled
+    };
+    assert!(rebuild(&mesh));
+    assert!(!rebuild(&mesh));
+    mesh.instance = Some("Street.Lamp".to_owned());
+    assert!(rebuild(&mesh));
+    mesh.pick.special_lit = true;
+    assert!(rebuild(&mesh));
+    mesh.pick.baked = true;
+    assert!(rebuild(&mesh));
+    assert!(!rebuild(&mesh));
+}
+
+#[test]
+fn a_replaced_mesh_casts_live_shadows_unless_it_is_fixed_with_its_shadow_off() {
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_render::world::view::NoSunCast;
+    const FILE: &str = "System/Shadows.u";
+    const FAR: &str = "Props.Far";
+
+    let system = switch_package("Shadows").write_to_temp("replaced-mesh-shadows/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let root = system.parent().unwrap();
+    let (mut vm, actor) = mesh_fixture("replaced-shadow");
+    let mesh = vm.stub(PANEL, STATIC_MESH_CLASS);
+    assert!(vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(mesh))));
+    let original = mesh_actor(&vm, actor).unwrap();
+
+    let mut app = load::tests::host();
+    let world = app.world_mut();
+    let mut library = Library::new(None);
+    library.open(root, FILE).unwrap();
+    let mut session = world.resource_mut::<Session>();
+    session.library = library;
+    session.map_system = Some(Library::system_of(root, FILE));
+    world.resource_mut::<Play>().set(Some(PlayWorld::with_actors([])));
+    for path in [PANEL, FAR] {
+        let (handle, mesh) = triangle(&mut world.resource_mut::<Assets<Mesh>>());
+        let sections = vec![SectionView::textured(handle, None); 2];
+        world.resource_mut::<SpawnedActors>().spawn_models.insert(static_model_key(path, &original.skins), Some(SpawnModel::Static { mesh, sections }));
+    }
+
+    let levels = (Arc::<[(f32, usize)]>::from([(500.0, 1)]), vec![FAR.to_owned()]);
+    let cases = [(false, false, false), (false, true, true), (true, false, true), (true, true, true)];
+    for (index, ((movable, shadow_cast, live), lod)) in (1..).zip(cases.into_iter().flat_map(|case| [(case, None), (case, Some(levels.clone()))])) {
+        let object = ObjectId::from_index(index);
+        let count = if lod.is_some() { 4 } else { 2 };
+        let models = SpawnedActor::new(object, Some(MeshActor { object, movable, shadow_cast, lod, ..original.clone() }), None);
+        world.resource_mut::<SpawnedActors>().spawn_waiting.extend(models);
+        world.run_system_once(present_spawned).unwrap();
+        let markers: Vec<_> = world
+            .query::<(&FollowActor, Has<NoSunCast>)>()
+            .iter(world)
+            .filter(|(follow, ..)| follow.actor == object)
+            .map(|(_, no_sun)| no_sun)
+            .collect();
+        assert_eq!(markers, vec![!live; count], "movable {movable}, shadow_cast {shadow_cast}, {count} sections");
+    }
+}
+
+#[test]
+fn a_tinted_fixed_mesh_is_rebuilt_when_only_its_shadow_flag_changes() {
+    let (mut vm, actor) = mesh_fixture("tinted-shadow-flag");
+    let mesh = vm.stub(PANEL, STATIC_MESH_CLASS);
+    assert!(vm.store.set(actor, Actor::StaticMesh, Value::Object(Some(mesh))));
+    let original = MeshActor { movable: false, ..mesh_actor(&vm, actor).unwrap() };
+    let mut pending = SpawnedActors::default();
+    for (shadow_cast, alpha, rebuilt) in [(true, 10, true), (true, 20, false), (false, 20, true), (false, 30, false), (true, 30, true)] {
+        let mut mesh = MeshActor { shadow_cast, ..original.clone() };
+        mesh.skins[1] = Some(SkinMaterial::Constant { color: [alpha; 4], two_sided: true, alpha_blend: false });
+        let mut event = crate::play::Spawned { actor, mesh: Some(mesh), skeletal: None, emitter: None, sprite: None, corona: None, restyled: true };
+        assert_eq!(pending.update_colors(&mut event), Some(vec![[255; 4], [alpha; 4]]));
+        assert_eq!((event.restyled, event.mesh.is_some()), (rebuilt, rebuilt), "shadow_cast {shadow_cast}, alpha {alpha}");
+    }
 }

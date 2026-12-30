@@ -35,10 +35,11 @@ use p2_bevy_assets::library::{Game, Library};
 use p2_host::settings::{MODERN_AO, MODERN_CONTACT_SHADOWS, MODERN_GRAPHICS, Settings};
 use p2_render::lighting::lamps::grid::{ShadowSurface, Sides};
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
-use p2_math::Rotator;
+use p2_math::{Rotator, Vector};
 use p2_package::PackageId;
 use p2_render::effects::animated_images::AnimatedImages;
 use p2_render::world::level::{MaterialCache, MaterialSwitches, PendingAssets, bsp_groups, bsp_models, switch_materials, switched_images};
+use p2_render::world::placements::retire_fixed;
 use p2_render_cpu::{LightEffect, MeshLight};
 use p2_render::lighting::actor_light::LightEnvironment;
 use p2_render::lighting::lamps::LampsPlugin;
@@ -589,6 +590,42 @@ fn check_switch(saved: &str, tag: &str) {
         let beside = check_plate(&mut app, choice, shadow);
         assert!(beside.abs_diff(lit) <= 2, "{choice}: the open ground changed from {lit} to {beside}");
     }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_retired_fixed_prop_takes_its_baked_shadow_with_it() {
+    const PROP: ObjectId = ObjectId::from_index(1);
+    const NEIGHBOUR: ObjectId = ObjectId::from_index(2);
+    const NEIGHBOUR_COLUMN: u32 = 55;
+    const COLUMNS: [u32; 2] = [SIZE / 2, NEIGHBOUR_COLUMN];
+    let ground = |app: &mut App| {
+        let frame = settled_ground(app, SIZE);
+        COLUMNS.map(|x| frame[((SIZE / 2 * SIZE + x) * 4) as usize])
+    };
+    let (mut app, _) = ground_scene(1, Ground::Actor, SIZE);
+    let world = app.world_mut();
+    let mover = world.query_filtered::<Entity, With<FollowActor>>().single(world).unwrap();
+    world.despawn(mover);
+    let open = ground(&mut app);
+    assert!(open.iter().all(|&red| red > 20), "the open ground is not lit: {open:?}");
+
+    let corners = [[-3.0, -3.0, 0.0], [3.0, -3.0, 0.0], [0.0, 6.0, 0.0]];
+    let actors = [(PROP, 0.0), (NEIGHBOUR, -6.0)].map(|(actor, x)| (actor, Vector::new(x, 0.0, CASTER_HEIGHT), 1.0));
+    let world = app.world_mut();
+    let parts = common::placed_panels(world, "render-retired-prop", corners, &actors);
+    world.insert_resource(parts.placements);
+    let mut level = common::level_casting(&[]);
+    let collision = level.0.as_mut().and_then(Arc::get_mut).unwrap();
+    (collision.lamp_casters, collision.fixtures) = (parts.lamp_casters, parts.fixtures);
+    world.insert_resource(level);
+    let standing = ground(&mut app);
+    assert!(standing.iter().zip(open).all(|(&red, open)| red.saturating_add(10) < open), "a standing prop casts no shadow: {standing:?}, open ground {open:?}");
+
+    retire_fixed(app.world_mut(), [PROP]);
+    let [under, beside] = ground(&mut app);
+    assert!(under.abs_diff(open[0]) <= 2, "the retired prop still casts its shadow: {under}, open ground {}", open[0]);
+    assert!(beside.saturating_add(10) < open[1], "the neighbour lost its shadow: {beside}, open ground {}", open[1]);
 }
 
 #[test]

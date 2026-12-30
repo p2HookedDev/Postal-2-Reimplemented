@@ -15,7 +15,7 @@ impl Simulation {
         self.seen += new.len();
         self.read_spawned(frame, &new);
         part(frame, "after hud: hud actors and spawned");
-        self.prepare_actor_batch();
+        self.prepare_actor_batch(frame);
         for index in 0..self.hud.drawn.len() {
             let actor = self.hud.drawn[index];
             self.pass_actor(actor, frame);

@@ -410,6 +410,7 @@ fn draws_under_a_zone_layered_root_follow_its_zones_also_when_they_join_later() 
 fn placed_scene(models: Vec<ModelView>, center: Vec3) -> Scene {
     Scene {
         models,
+        placements: Default::default(),
         center,
         sky: None,
         start: None,
@@ -449,6 +450,40 @@ fn a_shown_scene_is_spawned_and_a_clear_removes_it() {
     app.world_mut().write_message(SceneChange::Clear);
     app.update();
     assert_eq!(counts(&mut app), (0, 0));
+}
+
+#[test]
+fn replacing_a_fixed_actor_removes_its_individual_sections_and_sky_copy_only() {
+    use crate::world::placements::retire_fixed;
+    use crate::world::scene::{SectionSource, Sky};
+
+    let mut app = view_app();
+    let [old, neighbour] = [3, 5].map(ObjectId::from_index);
+    let model = |actor, x| {
+        let section = SectionView { source: SectionSource::Fixed(actor), ..SectionView::textured(Handle::default(), None) };
+        ModelView { sections: vec![section.clone(), section], instances: vec![Transform::from_xyz(x, 0.0, 0.0)], zone: None, casts: true }
+    };
+    let show = |app: &mut App| {
+        let mut scene = placed_scene(vec![model(old, 1.0), model(neighbour, 2.0)], Vec3::ZERO);
+        scene.sky = Some(Sky { zone: 7, position: Vec3::ZERO, rotation: Quat::IDENTITY, models: vec![model(old, 3.0)] });
+        app.world_mut().write_message(SceneChange::Show(Box::new(scene)));
+        app.update();
+    };
+    let columns = |app: &mut App| {
+        let world = app.world_mut();
+        let mut xs: Vec<_> = world.query_filtered::<&Transform, With<Mesh3d>>().iter(world).map(|t| t.translation.x as i32).collect();
+        xs.sort_unstable();
+        xs
+    };
+    show(&mut app);
+    assert_eq!(columns(&mut app), [1, 1, 2, 2, 3, 3]);
+    retire_fixed(app.world_mut(), [old, old]);
+    app.update();
+    assert_eq!(columns(&mut app), [2, 2]);
+    show(&mut app);
+    assert_eq!(columns(&mut app), [1, 1, 2, 2, 3, 3]);
+    retire_fixed(app.world_mut(), [neighbour]);
+    assert_eq!(columns(&mut app), [1, 1, 3, 3]);
 }
 
 pub(crate) fn view_app() -> App {

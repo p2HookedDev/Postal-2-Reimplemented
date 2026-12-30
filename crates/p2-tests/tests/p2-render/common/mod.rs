@@ -104,6 +104,42 @@ pub(crate) fn modern_sun(color: LinearRgba, toward: Vec3) -> impl Bundle {
     )
 }
 
+pub(crate) fn placed_panels(
+    world: &mut World,
+    tag: &str,
+    corners: [[f32; 3]; 3],
+    actors: &[(p2_handoff::ObjectId, p2_math::Vector, f32)],
+) -> p2_render::world::level::StaticParts {
+    use p2_assets::Model;
+    use p2_bevy_assets::{library::Library, unreal_transform};
+    use p2_math::{Rotator, Vector};
+    use p2_render::effects::animated_images::AnimatedImages;
+    use p2_render::lighting::actor_light::LightEnvironment;
+    use p2_render::world::level::{MaterialCache, MeshPlacing, PendingAssets, Placement, StaticLevel, static_models};
+
+    let mut package = p2_test_package::PackageBuilder::new("Statics");
+    let class = package.class("StaticMesh", None);
+    let mesh = package.static_mesh(class, "Panel", corners);
+    let system = package.write_to_temp(&format!("{tag}/System")).expect("the package is written");
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").expect("the settings are written");
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().expect("a game folder"), "System/Statics.u").expect("the package opens");
+    let source = game.clone();
+    let (pkg, file) = source.data(id);
+    let placings = actors.iter().map(|&(actor, location, scale_x)| {
+        let placement = Placement { location, rotation: Rotator::ZERO, scale: Vector::new(scale_x, 1.0, 1.0), pre_pivot: Vector::ZERO };
+        let transform = unreal_transform(location, placement.rotation, placement.scale, placement.pre_pivot);
+        MeshPlacing { actor, transform, instance: None, placement: Some(placement), floor: None, follow: None, fixed: Some(placement), only_from: None, lod: None, shadow_cast: true }
+    }).collect();
+    let mut pending = PendingAssets::new(world.resource(), &Assets::default(), &Assets::default());
+    let (model, environment) = (Model::default(), LightEnvironment::new(Default::default(), Vec::new(), 1.0));
+    let level = StaticLevel { pkg, file, model: &model, environment: &environment, sky_zone: None };
+    let (parts, missing, merged) = static_models(game, &mut pending, &MaterialCache::default(), &level, [(((id, mesh), Vec::new()), placings)].into());
+    assert_eq!((missing, merged, parts.models.len(), parts.lamp_casters.len()), (0, 1, 1, actors.len()), "expected one batch with a caster per panel");
+    pending.insert(&mut world.resource_mut::<Assets<Mesh>>(), &mut Assets::default(), &mut Assets::default(), &mut AnimatedImages::default());
+    parts
+}
+
 pub(crate) fn level_casting(casters: &[[[f32; 3]; 3]]) -> LevelCollision {
     LevelCollision(Some(Arc::new(StaticCollision {
         model: p2_assets::Model::default(),

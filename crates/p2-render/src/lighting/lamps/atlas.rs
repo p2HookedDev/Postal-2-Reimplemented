@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::book::{BookHeader, LampRecord};
 use super::cells::{BOOK_WIDTH, cell_word};
 use crate::world::level_collision::{FixedCut, MaskedCaster, NO_BSP_SHADOW, StaticCollision};
+use crate::world::placements::{CasterGroup, RemovedCasters};
 pub(crate) use crate::lighting::lamps::states::eye_fade;
 
 pub(super) const ATLAS_UNITS: u32 = 128;
@@ -369,7 +370,7 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], sunlit: usize, masked: &[Ma
     bake
 }
 
-pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3, sky_zone: Option<u8>) -> (Vec<[[f32; 3]; 3]>, usize) {
+pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3, sky_zone: Option<u8>, removed: &RemovedCasters) -> (Vec<[[f32; 3]; 3]>, usize) {
     let moved = |point: [f32; 3]| -> [f32; 3] { (Vec3::from(p2_bevy_assets::to_bevy(Vector::from(point))) + origin).into() };
     let model = &collision.model;
     let in_sky = |zone: u8| sky_zone == Some(zone);
@@ -383,7 +384,8 @@ pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3, sky_zon
     let fans = |polygons: Vec<ModelPolygon>| {
         polygons.into_iter().flat_map(|polygon| fan_triangles(polygon.positions.len()).map(|[a, b, c]| [polygon.positions[a], polygon.positions[b], polygon.positions[c]]).collect::<Vec<_>>())
     };
-    let mut triangles: Vec<_> = fans(open).chain(collision.lamp_casters.iter().copied()).chain(terrains.into_iter().flat_map(terrain_triangles)).collect();
+    let meshes = removed.remaining(CasterGroup::Solid, &collision.lamp_casters);
+    let mut triangles: Vec<_> = fans(open).chain(meshes.copied()).chain(terrains.into_iter().flat_map(terrain_triangles)).collect();
     let sunlit = triangles.len();
     triangles.extend(fans(sky).chain(sky_terrains.into_iter().flat_map(terrain_triangles)));
     triangles.iter_mut().for_each(|triangle| *triangle = triangle.map(moved));
@@ -391,16 +393,18 @@ pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3, sky_zon
     (triangles, sunlit)
 }
 
-pub(super) fn world_masked(collision: &StaticCollision, origin: Vec3) -> Vec<MaskedCaster> {
+pub(super) fn world_masked(collision: &StaticCollision, origin: Vec3, removed: &RemovedCasters) -> Vec<MaskedCaster> {
     let [ox, oy, oz] = origin.to_array();
     let moved = |corner: [f32; 5]| [corner[0] + ox, corner[1] + oy, corner[2] + oz, corner[3], corner[4]];
     collision
         .lamp_masked
         .iter()
-        .map(|caster| MaskedCaster {
+        .enumerate()
+        .map(|(index, caster)| MaskedCaster {
             cut: caster.cut.clone(),
-            triangles: caster.triangles.iter().map(|triangle| triangle.map(moved)).collect(),
+            triangles: removed.remaining(CasterGroup::Masked(index), &caster.triangles).map(|triangle| triangle.map(moved)).collect(),
         })
+        .filter(|caster| !caster.triangles.is_empty())
         .collect()
 }
 

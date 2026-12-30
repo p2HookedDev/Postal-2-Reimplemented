@@ -170,3 +170,86 @@ fn a_backdrop_is_reached_from_its_front_unless_two_sided_or_zoneless() {
     assert!(surface.reached(behind, Some(0), &unwalked));
     assert!(Backdrop { from_behind: true, ..surface }.reached(behind, Some(2), &unwalked));
 }
+
+#[test]
+fn a_forced_zone_restriction_outlasts_every_change_to_its_actors_box() {
+    bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+    let mut collision = two_zone_collision();
+    let level = collision.0.as_mut().and_then(Arc::get_mut).unwrap();
+    level.model.zones = vec![p2_assets::Zone { actor: 0, connectivity: [0; 4], last_render_time: 0.0 }; 3];
+    let mut app = App::new();
+    app.insert_resource(collision).init_resource::<ShownScene>().init_resource::<ShadowOnly>().init_resource::<WorldSeenZones>();
+    app.add_systems(Update, (follower_zones, zone_visibility).chain());
+    let camera = app.world_mut().spawn((SceneView::default(), Transform::default(), Projection::default())).id();
+
+    let bounds = |half: f32| Aabb::from_min_max(Vec3::splat(-half), Vec3::splat(half));
+    let at = |y: f32| Transform::from_xyz(0.0, y, 0.0);
+    let follow = |actor| FollowActor { actor, scale: [1.0; 3].into(), pre_pivot: [0.0; 3].into(), skeletal: None };
+    let restrictions = [None, Some(vec![1]), Some(vec![2]), Some(Vec::new())];
+    let actors = [1, 2, 3, 4].map(ObjectId::from_index);
+    let roots: Vec<_> = actors
+        .into_iter()
+        .zip(&restrictions)
+        .map(|(actor, only_from)| {
+            let root = app.world_mut().spawn((ActorModel(actor), Visibility::default())).id();
+            restrict_actor_view(&mut app.world_mut().commands(), root, only_from.clone());
+            app.world_mut().flush();
+            let first = if only_from.is_some() { Visibility::Hidden } else { Visibility::Inherited };
+            assert_eq!(app.world().get::<Visibility>(root), Some(&first));
+            (root, app.world_mut().spawn((follow(actor), at(50.0), bounds(10.0), ChildOf(root))).id())
+        })
+        .collect();
+    let check = |app: &mut App, zones: &[u8], change: &str| {
+        for (y, seen_from) in [(-50.0, 1), (50.0, 2)] {
+            *app.world_mut().get_mut::<Transform>(camera).unwrap() = at(y);
+            app.update();
+            for (&(root, _), only_from) in roots.iter().zip(&restrictions) {
+                let culled = app.world().get::<ZoneCulled>(root).unwrap();
+                assert_eq!((culled.zones.as_slice(), &culled.only_from), (zones, only_from), "{change}");
+                let drawn = only_from.as_ref().is_none_or(|from| from.contains(&seen_from));
+                let expected = if drawn { Visibility::Inherited } else { Visibility::Hidden };
+                assert_eq!(app.world().get::<Visibility>(root), Some(&expected), "{change}: {only_from:?} seen from zone {seen_from}");
+            }
+        }
+    };
+    check(&mut app, &[2], "first box");
+
+    let changes = [
+        ("moved within its zone", at(51.0), 10.0, vec![2]),
+        ("moved across the portal", at(0.0), 10.0, vec![1, 2]),
+        ("moved into the other zone", at(-50.0), 10.0, vec![1]),
+        ("scaled into both zones", at(-50.0).with_scale(Vec3::splat(6.0)), 10.0, vec![1, 2]),
+        ("scaled back", at(-50.0), 10.0, vec![1]),
+        ("given a larger mesh", at(-50.0), 60.0, vec![1, 2]),
+        ("given a smaller mesh", at(-50.0), 10.0, vec![1]),
+    ];
+    for (change, place, half, zones) in changes {
+        for &(_, section) in &roots {
+            app.world_mut().entity_mut(section).insert((place, bounds(half)));
+        }
+        check(&mut app, &zones, change);
+    }
+
+    for (actor, &(root, _)) in actors.into_iter().zip(&roots) {
+        app.world_mut().spawn((follow(actor), at(50.0), bounds(10.0), ChildOf(root)));
+    }
+    check(&mut app, &[1, 2], "a section added");
+    for &(_, section) in &roots {
+        app.world_mut().entity_mut(section).despawn();
+    }
+    check(&mut app, &[2], "its first section removed");
+}
+
+#[test]
+fn without_bsp_leaves_a_tag_does_not_wait_forever_for_a_box() {
+    let mut app = App::new();
+    let mut collision = two_zone_collision();
+    Arc::get_mut(collision.0.as_mut().unwrap()).unwrap().model.leaves.clear();
+    app.insert_resource(collision);
+    let world = app.world_mut();
+    let root = world.spawn(Visibility::Inherited).id();
+    restrict_actor_view(&mut world.commands(), root, Some(vec![1]));
+    world.flush();
+    assert!(world.get::<ZoneCulled>(root).is_none());
+    assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Inherited));
+}

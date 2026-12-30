@@ -16,7 +16,7 @@ use bevy::render::render_resource::{RenderPipelineDescriptor, ShaderType, Specia
 use bevy::shader::{Shader, ShaderRef};
 use p2_math::{Bounds, Rotator, Vector};
 use p2_assets::{Model, StaticMesh, StaticMeshInstance};
-use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
+use p2_render_cpu::{HardwareKind, HardwareLight, LightEffect, MeshLight, MeshPlacement, VertexLight, Walls, actor_ambient, ambient_glow, hardware_ambient, instance_fits, leaf_lights, leaves_ambient, relevant_lights, static_mesh_light};
 use p2_bevy_assets::{lighting_colors, set_vertex_colors, to_bevy, unreal_mesh_matrix};
 use p2_handoff::ObjectId;
 
@@ -87,14 +87,14 @@ pub(crate) fn brightest_sun<'a>(lights: impl IntoIterator<Item = &'a MeshLight>,
         })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LightPick {
-    pub(crate) special_lit: bool,
-    pub(crate) baked: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LightPick {
+    pub special_lit: bool,
+    pub baked: bool,
 }
 
 impl LightPick {
-    pub(crate) const PLAIN: Self = Self { special_lit: false, baked: false };
+    pub const PLAIN: Self = Self { special_lit: false, baked: false };
 
     fn takes(self, light: &MeshLight) -> bool {
         light.special_lit == self.special_lit && !(self.baked && light.bakes())
@@ -396,7 +396,7 @@ impl Plugin for ActorLightPlugin {
 
 #[derive(Clone)]
 pub enum Shading {
-    Vertices { mesh: Arc<StaticMesh>, sphere: (Vector, f32), scale: Vector, pre_pivot: Vector },
+    Vertices { mesh: Arc<StaticMesh>, sphere: (Vector, f32), scale: Vector, pre_pivot: Vector, pick: LightPick, instance: Option<Arc<StaticMeshInstance>> },
     Tint,
 }
 
@@ -506,7 +506,15 @@ impl ActorLit {
 
     pub fn static_mesh(actor: ObjectId, mesh: Arc<StaticMesh>, scale: Vector, pre_pivot: Vector) -> Self {
         let sphere = mesh_sphere(&mesh);
-        Self::new(actor, MAX_HARDWARE_LIGHTS, 0.0, Shading::Vertices { mesh, sphere, scale, pre_pivot })
+        Self::new(actor, MAX_HARDWARE_LIGHTS, 0.0, Shading::Vertices { mesh, sphere, scale, pre_pivot, pick: LightPick::PLAIN, instance: None })
+    }
+
+    pub fn with_mesh_lighting(mut self, pick: LightPick, instance: Option<Arc<StaticMeshInstance>>) -> Self {
+        if let Shading::Vertices { mesh, pick: held_pick, instance: held_instance, .. } = &mut self.shading {
+            *held_pick = pick;
+            *held_instance = instance.filter(|instance| instance_fits(mesh, instance));
+        }
+        self
     }
 }
 
@@ -813,7 +821,7 @@ struct VertexColors {
 }
 
 fn relight_vertices(key: VertexKey, lit: &ActorLit, frame: ActorPlace, target: &Handle<Mesh>, world: &RelightWorld, colors: &mut FxHashMap<VertexKey, VertexColors>, meshes: &mut Assets<Mesh>) -> bool {
-    let Shading::Vertices { mesh: source, sphere, scale, pre_pivot } = &lit.shading else { return true };
+    let Shading::Vertices { mesh: source, sphere, scale, pre_pivot, pick, instance } = &lit.shading else { return true };
     if !colors.contains_key(&key) {
         if colors.len() >= VERTEX_UPDATES_PER_FRAME {
             return false;
@@ -821,10 +829,10 @@ fn relight_vertices(key: VertexKey, lit: &ActorLit, frame: ActorPlace, target: &
         let placement = MeshPlacement { location: frame.location, rotation: frame.rotation, scale: (*scale), pre_pivot: (*pre_pivot) };
         let zone = p2_collision::point_zone(world.model, frame.location);
         let vertices = if frame.glow == 255 {
-            glow_vertices(&world.environment.mesh_light(world.model, source, *sphere, None, &placement, LightPick::PLAIN), world.environment.zone_ambient(zone))
+            glow_vertices(&world.environment.mesh_light(world.model, source, *sphere, instance.as_deref(), &placement, *pick), world.environment.zone_ambient(zone))
         } else {
-            let lighting = MeshLighting { placement, zone, glow: frame.glow, special_lit: false, baked: false };
-            VertexColors { color: lighting_colors(&world.environment.mesh_colors(world.model, source, *sphere, None, &lighting, world.level_time)), zone_tint: None }
+            let lighting = MeshLighting { placement, zone, glow: frame.glow, special_lit: pick.special_lit, baked: pick.baked };
+            VertexColors { color: lighting_colors(&world.environment.mesh_colors(world.model, source, *sphere, instance.as_deref(), &lighting, world.level_time)), zone_tint: None }
         };
         colors.insert(key, vertices);
     }

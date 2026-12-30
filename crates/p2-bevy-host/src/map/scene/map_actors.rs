@@ -91,15 +91,6 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         }
     }
     let zone_actors: Vec<Option<ObjectId>> = vm.zone_actors().collect();
-    let zone_tags: Vec<_> = zone_actors
-        .iter()
-        .map(|&object| {
-            match object.or(level_info).and_then(|object| vm.store.get(object, classes::Actor::Tag)) {
-                Some(p2_unreal::Value::Name(tag)) => Some(tag),
-                _ => None,
-            }
-        })
-        .collect();
     let project_tags: Vec<_> = vm
         .actors()
         .filter_map(|o| match vm.store.get(o, classes::Projector::ProjectTag) {
@@ -145,8 +136,8 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
             },
             zone,
             glow: actor.lighting.glow,
-            special_lit: actor.special_lit,
-            baked: actor.baked,
+            special_lit: actor.pick.special_lit,
+            baked: actor.pick.baked,
         };
         let instance = (!actor.lighting.unlit).then_some((actor.instance, lighting));
         let fixed = (!actor.movable).then_some(Placement { location: actor.location, rotation: actor.rotation, scale: actor.scale, pre_pivot: actor.pre_pivot });
@@ -154,13 +145,11 @@ pub(super) fn read_map_actors(started: StartedVm) -> MapActors {
         let aimed_at = matches!(vm.store.get(actor.object, classes::Actor::Tag), Some(p2_unreal::Value::Name(tag)) if project_tags.contains(&tag));
         let cullable = vm.store.get(actor.object, classes::Actor::Tag).is_some_and(|tag| cull_tags.contains(&tag));
         let distant = vm.store.read_or(actor.object, classes::Actor::CullDistance, 0.0) != 0.0;
-        let lod = actor.lod.filter(|_| actor.forced_zone_tag.is_none());
-        let own_model = (!actor.accepts_projectors || aimed_at || cullable || distant || lod.is_some()) && actor.forced_zone_tag.is_none();
+        let lod = actor.lod;
+        let own_model = !actor.accepts_projectors || aimed_at || cullable || distant || lod.is_some();
         let follow = (actor.movable || own_model).then_some(FollowActor { actor: actor.object, scale: actor.scale, pre_pivot: actor.pre_pivot, skeletal: None });
-        let only_from = actor.forced_zone_tag.as_ref().map(|tag| {
-            (0..=u8::MAX).filter(|&zone| zone_tags.get(usize::from(zone)).is_some_and(|zone_tag| zone_tag.as_ref() == Some(tag))).collect::<Vec<_>>()
-        });
-        place_mesh(&mut mesh_paths, (actor.static_mesh, actor.skins), MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod: None, shadow_cast: actor.shadow_cast }, lod);
+        let only_from = actor.only_from;
+        place_mesh(&mut mesh_paths, (actor.static_mesh, actor.skins), MeshPlacing { actor: actor.object, transform, instance, placement, floor, follow, fixed, only_from, lod: None, shadow_cast: actor.shadow_cast }, lod);
     }
     for ((draw_type, class), actors) in &undrawn {
         let shown_as = DRAW_TYPE_NAMES.get(usize::from(*draw_type)).copied().unwrap_or("an unknown draw type");
@@ -204,7 +193,7 @@ fn place_mesh(
     if let Some((entries, meshes)) = lod {
         let level = |level| Some(p2_render::world::components::StaticMeshLod { entries: Arc::clone(&entries), level });
         for (index, path) in meshes.into_iter().enumerate() {
-            let at_level = MeshPlacing { instance: placing.instance.clone(), placement: None, floor: None, fixed: None, only_from: None, lod: level(index + 1), ..placing };
+            let at_level = MeshPlacing { instance: placing.instance.clone(), placement: None, floor: None, fixed: None, only_from: placing.only_from.clone(), lod: level(index + 1), ..placing };
             mesh_paths.entry((path, skins.clone())).or_default().push(at_level);
         }
         placing.lod = level(0);

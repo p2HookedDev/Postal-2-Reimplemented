@@ -147,6 +147,8 @@ enum Kind {
     Object,
     Texture { mips: Vec<([u32; 2], Vec<u8>)> },
     Palette { colors: Vec<[u8; 4]> },
+    StaticMesh { corners: [[f32; 3]; 3] },
+    StaticMeshInstance { colors: Vec<[u8; 4]> },
 }
 
 struct Declared {
@@ -290,6 +292,14 @@ impl PackageBuilder {
     /// Red, green, blue, alpha, stored in that order unlike a tagged `Color`.
     pub fn palette(&mut self, class: i32, name: &str, colors: Vec<[u8; 4]>) -> i32 {
         self.declare(class, 0, 0, name, Kind::Palette { colors })
+    }
+
+    pub fn static_mesh(&mut self, class: i32, name: &str, corners: [[f32; 3]; 3]) -> i32 {
+        self.declare(class, 0, 0, name, Kind::StaticMesh { corners })
+    }
+
+    pub fn static_mesh_instance(&mut self, class: i32, name: &str, colors: Vec<[u8; 4]>) -> i32 {
+        self.declare(class, 0, 0, name, Kind::StaticMeshInstance { colors })
     }
 
     pub fn struct_type(&mut self, name: &str) -> i32 {
@@ -525,7 +535,7 @@ impl PackageBuilder {
 }
 
 fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
-    if matches!(export.kind, Kind::Object | Kind::Texture { .. } | Kind::Palette { .. }) {
+    if matches!(export.kind, Kind::Object | Kind::Texture { .. } | Kind::Palette { .. } | Kind::StaticMesh { .. } | Kind::StaticMeshInstance { .. }) {
         write_tags(export, out);
         if let Kind::Palette { colors } = &export.kind {
             compact(out, colors.len() as i32);
@@ -545,6 +555,16 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
                 }
                 out.extend(size.map(|dimension| dimension.ilog2() as u8));
             }
+        }
+        if let Kind::StaticMesh { corners } = export.kind {
+            write_static_mesh(corners, out);
+        }
+        if let Kind::StaticMeshInstance { colors } = &export.kind {
+            compact(out, colors.len() as i32);
+            out.extend_from_slice(colors.as_flattened());
+            let (revision, lights) = (0_i32, 0);
+            out.extend(revision.to_le_bytes());
+            compact(out, lights);
         }
         return;
     }
@@ -569,7 +589,7 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
                 compact(out, name as i32);
             }
         }
-        Kind::Object | Kind::Texture { .. } | Kind::Palette { .. } => {}
+        Kind::Object | Kind::Texture { .. } | Kind::Palette { .. } | Kind::StaticMesh { .. } | Kind::StaticMeshInstance { .. } => {}
         Kind::Function { flags, native } => {
             write_struct(export, out);
             out.extend(native.to_le_bytes());
@@ -586,6 +606,101 @@ fn write_export(export: &Declared, next: i32, out: &mut Vec<u8>) {
             write_class(export, flags, config, out);
         }
     }
+}
+
+fn write_static_mesh(corners: [[f32; 3]; 3], out: &mut Vec<u8>) {
+    const REVISION: [u8; 4] = [0; 4];
+    const TRIANGLE: [u16; 3] = [0, 1, 2];
+    const UVS: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    const FACE_AND_SIDE_PLANES: [f32; 16] = [0.0; 16];
+    const MATERIAL_SLOT: i32 = 0;
+    const NO_NODE: i32 = -1;
+
+    let axes = [0, 1, 2].map(|axis| corners.map(|corner| corner[axis]));
+    let min = axes.map(|[a, b, c]| a.min(b).min(c));
+    let max = axes.map(|[a, b, c]| a.max(b).max(c));
+    let center = [0, 1, 2].map(|axis| f32::midpoint(min[axis], max[axis]));
+    let bounds = |out: &mut Vec<u8>| {
+        write_mesh_floats(out, &min);
+        write_mesh_floats(out, &max);
+        out.push(1);
+    };
+    bounds(out);
+    write_mesh_floats(out, &center);
+    write_mesh_floats(out, &[length([0, 1, 2].map(|axis| max[axis] - center[axis]))]);
+
+    compact(out, 1);
+    let (is_strip, first_index, min_vertex, max_vertex, faces) = (0_i32, 0_u16, 0, 2, 1);
+    out.extend(is_strip.to_le_bytes());
+    out.extend([first_index, min_vertex, max_vertex, faces, faces].into_iter().flat_map(u16::to_le_bytes));
+    bounds(out);
+
+    let normal = front_normal(corners);
+    compact(out, corners.len() as i32);
+    for corner in corners {
+        write_mesh_floats(out, &corner);
+        write_mesh_floats(out, &normal);
+    }
+    out.extend(REVISION);
+    for _color_or_alpha in 0..2 {
+        compact(out, 0);
+        out.extend(REVISION);
+    }
+
+    let (uv_streams, coordinate_index) = (1, 0_i32);
+    compact(out, uv_streams);
+    compact(out, UVS.len() as i32);
+    write_mesh_floats(out, UVS.as_flattened());
+    out.extend(coordinate_index.to_le_bytes());
+    out.extend(REVISION);
+
+    compact(out, TRIANGLE.len() as i32);
+    out.extend(TRIANGLE.into_iter().flat_map(u16::to_le_bytes));
+    out.extend(REVISION);
+    let wireframe_indices = 0;
+    compact(out, wireframe_indices);
+    out.extend(REVISION);
+
+    let collision_model = NONE;
+    compact(out, collision_model);
+    compact(out, 1);
+    write_mesh_floats(out, &FACE_AND_SIDE_PLANES);
+    for index in TRIANGLE {
+        compact(out, i32::from(index));
+    }
+    compact(out, MATERIAL_SLOT);
+
+    compact(out, 1);
+    let (triangle, coplanar, children) = (0, NO_NODE, [NO_NODE; 2]);
+    for index in [triangle, coplanar, children[0], children[1]] {
+        compact(out, index);
+    }
+    bounds(out);
+
+    let empty_raw_triangles = [0_u8];
+    let end = (out.len() + size_of::<u32>() + empty_raw_triangles.len()) as u32;
+    out.extend(end.to_le_bytes());
+    out.extend(empty_raw_triangles);
+    let internal_version = 0_i32;
+    out.extend(internal_version.to_le_bytes());
+    let physics_props = NONE;
+    compact(out, physics_props);
+}
+
+fn front_normal([a, b, c]: [[f32; 3]; 3]) -> [f32; 3] {
+    let [u, v] = [c, b].map(|corner| [0, 1, 2].map(|axis| corner[axis] - a[axis]));
+    let normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let size = length(normal);
+    assert!(size.is_finite() && size > 0.0, "a mesh fixture needs three non-collinear corners");
+    normal.map(|part| part / size)
+}
+
+fn length(v: [f32; 3]) -> f32 {
+    v.iter().map(|part| part * part).sum::<f32>().sqrt()
+}
+
+fn write_mesh_floats(out: &mut Vec<u8>, values: &[f32]) {
+    out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
 }
 
 fn write_struct(export: &Declared, out: &mut Vec<u8>) {

@@ -1,6 +1,7 @@
 pub mod components;
 pub mod level;
 pub mod level_collision;
+pub mod placements;
 pub mod blended;
 pub mod lightmapped;
 pub mod mesh_light;

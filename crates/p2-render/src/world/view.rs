@@ -97,7 +97,7 @@ pub(crate) use restyle::{SwitchedLook, restyle_switched};
 pub(crate) use restyle::rebind_materials;
 pub use zone_culling::{BackdropSeen, ChildZoneVolumes};
 use crate::world::scene::{LayeredByZone, MovingModel, Scene, SceneChange, SectionView, Skin, SkinJoint, WorldPassUse, ZoneCulled, points_box, sky_and_world};
-pub use zone_culling::{NoSunCast, SeenWithin};
+pub use zone_culling::{NoSunCast, SeenWithin, restrict_actor_view};
 
 pub(crate) struct MainViewPlugin;
 
@@ -349,6 +349,20 @@ struct ShownLevel<'w> {
     level: ResMut<'w, LevelCollision>,
 }
 
+fn place_follower(commands: &mut Commands, materials: &mut ActorMaterials, origin: Vec3, model: MovingModel<FollowActor>) {
+    let MovingModel { sections, transform, follow, lit, lod, only_from, fixed } = model;
+    let parent = commands.spawn((MapModel, ActorModel(follow.actor), Transform::from_translation(origin), Visibility::default())).id();
+    restrict_actor_view(commands, parent, only_from);
+    let look = (materials, ActorLook::Follower);
+    let shown = |lod: &StaticMeshLod| if lod.drawn_at(None) { Visibility::Inherited } else { Visibility::Hidden };
+    match (lod, fixed) {
+        (Some(lod), true) => spawn_actor_sections(commands, parent, sections, transform, (follow.actor, follow), look, lit, (shown(&lod), lod, StaticActor)),
+        (Some(lod), false) => spawn_actor_sections(commands, parent, sections, transform, (follow.actor, follow), look, lit, (shown(&lod), lod)),
+        (None, true) => spawn_actor_sections(commands, parent, sections, transform, (follow.actor, follow), look, lit, StaticActor),
+        (None, false) => spawn_actor_sections(commands, parent, sections, transform, (follow.actor, follow), look, lit, ()),
+    }
+}
+
 fn apply_change(
     mut commands: Commands,
     mut changes: ResMut<Messages<SceneChange>>,
@@ -371,8 +385,12 @@ fn apply_change(
     for entity in &map_models {
         commands.entity(entity).despawn();
     }
-    let SceneChange::Show(scene) = change else { return };
-    let Scene { models, center, sky, start, collision, fogs, actors, attachments, lighting, light_bakes, antiportals, light_maps, shadow_surfaces, child_scenes } = *scene;
+    commands.insert_resource(super::placements::RemovedVertices::default());
+    let SceneChange::Show(scene) = change else {
+        commands.remove_resource::<super::placements::FixedPlacements>();
+        return;
+    };
+    let Scene { models, mut placements, center, sky, start, collision, fogs, actors, attachments, lighting, light_bakes, antiportals, light_maps, shadow_surfaces, child_scenes } = *scene;
     commands.insert_resource(child_scenes::PendingChildScenes(child_scenes));
     let sky_zone = sky.as_ref().map(|sky| sky.zone);
     let (sky, sky_models) = sky.map_or((None, Vec::new()), |sky| (Some((sky.position - center, sky.rotation)), sky.models));
@@ -390,16 +408,8 @@ fn apply_change(
     for MovingModel { sections, transform, follow, lit, .. } in attachments {
         spawn_actor_sections(&mut commands, attachments_root, sections, transform, (follow.actor, follow), (&mut section_materials.actors, ActorLook::Follower), lit, ());
     }
-    for MovingModel { sections, transform, follow, lit, lod, fixed } in actors {
-        let parent = commands.spawn((MapModel, ActorModel(follow.actor), Transform::from_translation(-center), Visibility::default())).id();
-        let look = (&mut section_materials.actors, ActorLook::Follower);
-        let shown = |lod: &StaticMeshLod| if lod.drawn_at(None) { Visibility::Inherited } else { Visibility::Hidden };
-        match (lod, fixed) {
-            (Some(lod), true) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, (shown(&lod), lod, StaticActor)),
-            (Some(lod), false) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, (shown(&lod), lod)),
-            (None, true) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, StaticActor),
-            (None, false) => spawn_actor_sections(&mut commands, parent, sections, transform, (follow.actor, follow), look, lit, ()),
-        }
+    for actor in actors {
+        place_follower(&mut commands, &mut section_materials.actors, -center, actor);
     }
     let world_supported = world.supported();
     let caster = SectionMaterial::Standard(section_materials.actors.materials.add(StandardMaterial { cull_mode: None, double_sided: true, ..Default::default() }));
@@ -420,11 +430,11 @@ fn apply_change(
                     let sort_node = section.bsp_node.and_then(|node| level.model()?.nodes.get(node).map(|bsp| SortedBspNode::new(node, bsp.plane, center)));
                     let terrain_layer = section.terrain_layer.map(TranslucentDraw::Terrain);
                     let cast_copy = (section.world_pass == WorldPassUse::CastOnly).then_some(section.alpha_mode == AlphaMode::Opaque);
-                    (section.mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy, range)
+                    (section.mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy, range, section.source)
                 })
                 .collect();
             for instance in model.instances {
-                for (mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy, range) in &sections {
+                for (mesh, material, lightmap, world_chunks, sort_node, terrain_layer, cast_copy, range, source) in &sections {
                     if let Some(chunks) = world_chunks {
                         let placement = WorldPlacement {
                             world_from_local: Transform::from_translation(-center).compute_affine() * instance.compute_affine(),
@@ -443,6 +453,9 @@ fn apply_change(
                         }
                     }
                     let mut entity = parent.spawn((Mesh3d(mesh.clone()), instance));
+                    if let super::scene::SectionSource::Fixed(actor) = source {
+                        placements.entity(*actor, entity.id());
+                    }
                     material.insert(&mut entity);
                     if let Some(range) = range {
                         entity.insert(range.clone());
@@ -469,6 +482,7 @@ fn apply_change(
             }
         }
     });
+    commands.insert_resource(placements);
     world.finish();
 }
 

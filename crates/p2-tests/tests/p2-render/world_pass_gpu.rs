@@ -10,13 +10,16 @@ use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::ecs::observer::On;
 use bevy::image::Image;
 use bevy::math::{Affine3A, Vec3, Vec4};
-use bevy::mesh::Mesh;
-use bevy::pbr::StandardMaterial;
+use bevy::mesh::{Mesh, Mesh3d};
+use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::prelude::Transform;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
+use p2_handoff::ObjectId;
+use p2_math::Vector;
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial};
+use p2_render::world::placements::retire_fixed;
 use p2_render::world::world_pass::{WorldCamera, WorldDraws, WorldPassPlugin, WorldSeenZones, WorldSection, WorldZoneVolumes, chunks_of};
 
 const SIZE: u32 = 64;
@@ -282,4 +285,106 @@ fn a_material_turning_masked_takes_the_masked_pipeline() {
     materials.get_mut(&material).expect("the material").alpha_mode = bevy::prelude::AlphaMode::Mask(0.5);
     let frame = run_until(&mut scene, |pixel: &dyn Fn(u32, u32) -> [u8; 4]| pixel(SIZE / 2, SIZE / 2)[0] == CLEAR);
     assert!(frame.is_some(), "the old pipeline stayed: nothing was discarded");
+}
+
+const MIRRORED: ObjectId = ObjectId::from_index(1);
+const NEIGHBOUR: ObjectId = ObjectId::from_index(2);
+const PAIR_CENTER: Vec3 = Vec3::new(1000.0, 0.0, 1000.0);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Route {
+    Chunks,
+    ChunksWithPrepass,
+    Entity,
+}
+
+fn add_placed_pair(scene: &mut Scene, tag: &str) -> (Handle<Mesh>, Arc<[p2_render::world::world_pass::Chunk]>) {
+    let corners = [[-3.0, 0.0, -3.0], [3.0, 0.0, -3.0], [0.0, 0.0, 3.0]];
+    let actors = [(MIRRORED, -4.0, -1.0), (NEIGHBOUR, 4.0, 1.0)].map(|(actor, x, side)| {
+        (actor, Vector::new(PAIR_CENTER.x + x, PAIR_CENTER.z, PAIR_CENTER.y), side)
+    });
+    let world = scene.app.world_mut();
+    let parts = common::placed_panels(world, tag, corners, &actors);
+    world.insert_resource(parts.placements);
+    let batch = &parts.models[0].sections[0];
+    let chunks = batch.chunks.clone().expect("a chunked batch");
+    assert_eq!(chunks.len(), 1, "the pair is not in one chunk");
+    (batch.mesh.clone(), chunks)
+}
+
+fn place_the_pair(route: Route, tag: &str) -> (Scene, Handle<Mesh>, Handle<StandardMaterial>) {
+    let mut scene = scene(route == Route::ChunksWithPrepass);
+    let (mesh, chunks) = add_placed_pair(&mut scene, tag);
+    let material = red_material(&mut scene);
+    if route == Route::Entity {
+        scene.app.world_mut().spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::from_translation(-PAIR_CENTER)));
+    } else {
+        let world_from_local = Affine3A::from_translation(-PAIR_CENTER);
+        let section = WorldSection { mesh: mesh.id(), material: material.id().untyped(), world_from_local, lightmap: None, chunks, casts: true, drawn: true, zones: None };
+        show(&mut scene, vec![section]);
+    }
+    (scene, mesh, material)
+}
+
+fn red_at(frame: &[u8], x: u32, y: u32) -> u8 {
+    frame[((y * SIZE + x) * 4) as usize]
+}
+
+fn check_the_pair(scene: &mut Scene, row: u32, visible: [bool; 2], step: &str) {
+    for _ in 0..13 {
+        common::update_and_wait(&mut scene.app);
+    }
+    scene.frames.lock().expect("lock").clear();
+    for _ in 0..3 {
+        common::update_and_wait(&mut scene.app);
+    }
+    let frames = scene.frames.lock().expect("lock");
+    assert!(frames.len() >= 3, "{step}: only {} fresh frames", frames.len());
+    for frame in frames.iter() {
+        let red = [SIZE / 4, SIZE * 3 / 4].map(|x| red_at(frame, x, row));
+        let right = red.into_iter().zip(visible).all(|(red, drawn)| if drawn { red > 200 } else { red == CLEAR });
+        assert!(right, "{step}: expected visible={visible:?}, red={red:?}");
+    }
+}
+
+fn retire_the_pair_in_turn(route: Route, tag: &str) {
+    let (mut scene, _mesh, _material) = place_the_pair(route, tag);
+    let both_visible = |pixel: &dyn Fn(u32, u32) -> [u8; 4]| [SIZE / 4, SIZE * 3 / 4].into_iter().all(|x| pixel(x, SIZE / 2)[0] > 200);
+    assert!(run_until(&mut scene, both_visible).is_some(), "the two placements never drew together");
+    retire_fixed(scene.app.world_mut(), [MIRRORED]);
+    check_the_pair(&mut scene, SIZE / 2, [false, true], "the mirrored one retired");
+    retire_fixed(scene.app.world_mut(), [NEIGHBOUR]);
+    check_the_pair(&mut scene, SIZE / 2, [false, false], "both retired");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_retired_placement_leaves_its_batch_and_its_neighbour_stays() {
+    retire_the_pair_in_turn(Route::Chunks, "retired-chunks");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_retired_placement_leaves_its_batch_with_a_depth_prepass() {
+    retire_the_pair_in_turn(Route::ChunksWithPrepass, "retired-prepass");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_retired_placement_leaves_a_batch_drawn_as_an_entity() {
+    retire_the_pair_in_turn(Route::Entity, "retired-entity");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_placement_retired_before_the_first_upload_stays_out_of_the_next_one() {
+    let (mut scene, mesh, _material) = place_the_pair(Route::Chunks, "retired-early");
+    let mut again = scene.app.world().resource::<Assets<Mesh>>().get(&mesh).expect("the batch").clone();
+    retire_fixed(scene.app.world_mut(), [MIRRORED]);
+    let first = run_until(&mut scene, |pixel: &dyn Fn(u32, u32) -> [u8; 4]| pixel(SIZE * 3 / 4, SIZE / 2)[0] > 200).expect("the neighbour never drew");
+    assert_eq!(red_at(&first, SIZE / 4, SIZE / 2), CLEAR, "the retired placement drew with the first upload");
+    check_the_pair(&mut scene, SIZE / 2, [false, true], "first upload");
+    again.translate_by(Vec3::NEG_Y * 4.0);
+    scene.app.world_mut().resource_mut::<Assets<Mesh>>().insert(mesh.id(), again).expect("the same batch");
+    check_the_pair(&mut scene, SIZE * 3 / 4, [false, true], "uploaded again, moved down");
 }

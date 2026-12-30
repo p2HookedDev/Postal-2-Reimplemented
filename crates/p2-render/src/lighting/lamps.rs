@@ -49,7 +49,8 @@ use p2_render_cpu::MeshLight;
 
 use crate::world::components::{MOVER_LAYER, RESTING_PROP_LAYER, SUN_VIEW_LAYER, SceneView};
 use p2_host::settings::{ModernLevel, Settings};
-use crate::world::level_collision::LevelCollision;
+use crate::world::level_collision::{LevelCollision, StaticCollision};
+use crate::world::placements::{FixedPlacements, RemovedCasters};
 use crate::world::view::SeenWithin;
 use crate::world::scene::ZoneCulled;
 use crate::lighting::actor_light::{LightEnvironment, reaches_sky};
@@ -189,9 +190,28 @@ pub(crate) struct LampSky {
 #[derive(Default)]
 struct LampJob {
     key: Option<(usize, usize, u32)>,
+    removed: usize,
     task: Option<Task<LampJobResult>>,
     ready: Option<LampJobResult>,
     sky: Option<(std::thread::JoinHandle<SkyBake>, Arc<AtomicBool>)>,
+}
+
+impl LampJob {
+    fn schedule(&mut self, environment: Arc<LightEnvironment>, collision: Arc<StaticCollision>, shown: &ShownScene, side: u32, removed: Arc<RemovedCasters>) {
+        self.removed = removed.count;
+        self.ready = shown.light_bakes.as_ref().filter(|_| removed.count == 0).and_then(|bakes| bakes.lamps.take(&side));
+        if self.ready.is_none() {
+            let (origin, surfaces, sky_zone) = (shown.origin, shown.shadow_surfaces.clone(), shown.sky_zone);
+            self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+                let (world, sunlit) = if side > 0 { world_triangles(&collision, origin, sky_zone, &removed) } else { (Vec::new(), 0) };
+                if removed.count == 0 {
+                    cached_lamp_job(&environment, &collision, (&world, sunlit), &surfaces, origin, side).0
+                } else {
+                    bake::lamp_job(&environment, &collision, (&world, sunlit), &surfaces, origin, side, &removed)
+                }
+            }));
+        }
+    }
 }
 
 fn lamp_zone(light: &MeshLight, model: &Model, lit_zones: &[u8]) -> ZoneCulled {
@@ -213,6 +233,7 @@ fn follow_lamps(
     settings: Res<Settings>,
     shown: Option<Res<ShownScene>>,
     level: Option<Res<LevelCollision>>,
+    placements: Option<Res<FixedPlacements>>,
     mut atlas: ResMut<LampAtlas>,
     mut sky: ResMut<LampSky>,
     mut job: Local<LampJob>,
@@ -228,7 +249,8 @@ fn follow_lamps(
     let environment = shown.as_deref().and_then(|shown| shown.lighting.clone()).filter(|_| modern);
     let collision = level.as_ref().and_then(|level| level.0.clone());
     let key = environment.as_ref().zip(collision.as_ref()).map(|(environment, collision)| (Arc::as_ptr(environment).addr(), Arc::as_ptr(collision).addr(), side));
-    if job.key != key {
+    let new_scene = job.key != key;
+    if new_scene {
         job.key = key;
         job.task = None;
         job.ready = None;
@@ -245,16 +267,15 @@ fn follow_lamps(
         for entity in &lamps {
             commands.entity(entity).despawn();
         }
-        if let (Some(environment), Some(collision), Some(shown)) = (environment.clone(), collision.clone(), shown.as_deref()) {
-            let (origin, surfaces, sky_zone) = (shown.origin, shown.shadow_surfaces.clone(), shown.sky_zone);
-            job.ready = shown.light_bakes.as_ref().and_then(|bakes| bakes.lamps.take(&side));
-            if job.ready.is_none() {
-                job.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-                    let (world, sunlit) = if side > 0 { world_triangles(&collision, origin, sky_zone) } else { (Vec::new(), 0) };
-                    cached_lamp_job(&environment, &collision, (&world, sunlit), &surfaces, origin, side).0
-                }));
-            }
-        }
+    }
+    let removed = placements.as_ref().map(|placements| &placements.removed);
+    let edited = job.removed != removed.map_or(0, |omitted| omitted.count);
+    // Publish a completed bake first so a stream of edits cannot keep the lamps dark.
+    let idle = job.task.is_none() && job.ready.is_none();
+    if (new_scene || (edited && idle))
+        && let (Some(environment), Some(collision), Some(shown)) = (&environment, &collision, shown.as_deref())
+    {
+        job.schedule(environment.clone(), collision.clone(), shown, side, removed.cloned().unwrap_or_default());
     }
     let light_scale = light_size_scale(settings.modern_level(ModernLevel::ShadowSoftness));
     if atlas.light_scale != light_scale {
@@ -275,7 +296,8 @@ fn follow_lamps(
     }
     let (Some(environment), Some(shown), Some(model)) = (environment, shown.as_deref(), level.as_ref().and_then(|level| level.model())) else { return };
     let Some(LampJobResult { lights, zones: map, bake, book: data, listed, patches }) = job.ready.take().or_else(|| job.task.take().map(block_on)) else { return };
-    if let Some(collision) = collision.filter(|_| !patches.is_empty()) {
+    let initial = atlas.book.is_none();
+    if let Some(collision) = collision.filter(|_| initial && !patches.is_empty()) {
         let surfaces = shown.shadow_surfaces.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let solid = {
@@ -299,10 +321,12 @@ fn follow_lamps(
         };
         job.sky = std::thread::Builder::new().name("sky bake".into()).spawn(traced).ok().map(|thread| (thread, cancel));
     }
-    for (index, (light, zones)) in lights.iter().zip(&map).enumerate() {
-        spawn_lamp(&mut commands, index, light, &environment, shown.origin, lamp_zone(light, model, zones));
+    if initial {
+        for (index, (light, zones)) in lights.iter().zip(&map).enumerate() {
+            spawn_lamp(&mut commands, index, light, &environment, shown.origin, lamp_zone(light, model, zones));
+        }
+        lamp_clock.start(&lights, shown.origin);
     }
-    lamp_clock.start(&lights, shown.origin);
     if !map.is_empty() {
         let zones: usize = map.iter().map(Vec::len).sum();
         let unknown = map.iter().filter(|zones| zones.is_empty()).count();

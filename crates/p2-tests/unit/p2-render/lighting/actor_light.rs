@@ -601,6 +601,101 @@ fn one_actor_with_different_lod_meshes_gets_colors_for_each_source() {
     }
 }
 
+fn panel() -> ActorLit {
+    let mesh = StaticMesh { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 3], ..Default::default() };
+    ActorLit::static_mesh(ObjectId::from_index(1), Arc::new(mesh), [1.0; 3].into(), Vector::ZERO)
+}
+
+fn saved_light(colors: &[[u8; 4]]) -> Arc<StaticMeshInstance> {
+    Arc::new(StaticMeshInstance { colors: colors.to_vec(), lights: Vec::new() })
+}
+
+fn world_with_light(light: MeshLight) -> bevy::ecs::world::World {
+    let mut world = light_world(vec![[0.5; 3]; 3]);
+    let light = MeshLight { location: [0.0, 0.0, 60.0].into(), brightness: 255.0, ..light };
+    Arc::get_mut(world.resource_mut::<ShownScene>().lighting.as_mut().unwrap()).unwrap().lights.insert(1, light);
+    Arc::get_mut(world.resource_mut::<LevelCollision>().0.as_mut().unwrap()).unwrap().model.lights = vec![1, 0];
+    world
+}
+
+fn vertex_values(mesh: &Mesh, attribute: MeshVertexAttribute) -> &[[f32; 4]] {
+    let Some(bevy::mesh::VertexAttributeValues::Float32x4(values)) = mesh.attribute(attribute) else { panic!("{} is missing", attribute.name) };
+    values
+}
+
+fn relight_through_resizes(world: &mut bevy::ecs::world::World, lit: ActorLit, glow: u8, check: impl Fn(&Mesh)) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+    let target = world.resource_mut::<Assets<Mesh>>().add(mesh);
+    let place = ActorPlace { location: [0.0, 0.0, 10.0].into(), rotation: Rotator::ZERO, glow };
+    let entity = world.spawn((lit, ActorFrame { place: Some(place), base: None }, Mesh3d(target.clone()))).id();
+    for scale in [None, Some([-2.0, 1.0, 0.5]), Some([1.0; 3])] {
+        if let Some(scale) = scale {
+            let mut query = world.query::<(&mut ActorLit, &mut ActorLightCache)>();
+            let (mut lit, mut cache) = query.get_mut(world, entity).unwrap();
+            lit.resize_static_mesh(&mut cache, scale.into(), [1.0, 2.0, 0.0].into());
+            world.resource_mut::<Assets<Mesh>>().get_mut(&target).unwrap().remove_attribute(Mesh::ATTRIBUTE_COLOR);
+        }
+        world.run_system_once(light_actors::<()>).unwrap();
+        check(world.resource::<Assets<Mesh>>().get(&target).unwrap());
+    }
+    world.despawn(entity);
+}
+
+const ROOM_AMBIENT: u8 = 63;
+
+#[test]
+fn a_placed_mesh_keeps_its_saved_light_through_resizes_and_glow() {
+    use p2_host::settings::MODERN_GRAPHICS;
+
+    let saved = [[10, 20, 30, 255], [40, 50, 60, 255], [70, 80, 90, 255]];
+    for modern in ["False", "True"] {
+        let mut world = world_with_light(MeshLight::default());
+        world.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { modern.to_owned() } else { String::new() }));
+        let lit = panel().with_mesh_lighting(LightPick::PLAIN, Some(saved_light(&saved)));
+        let steady = lighting_colors(&saved.map(|color| color.map(|c| c.saturating_add(ROOM_AMBIENT))));
+        relight_through_resizes(&mut world, lit.clone(), 0, |mesh| {
+            assert_eq!(vertex_values(mesh, Mesh::ATTRIBUTE_COLOR), steady, "modern={modern}");
+        });
+        let glowing = saved.map(|[r, g, b, _]| [f32::from(r), f32::from(g), f32::from(b), 1.0]);
+        relight_through_resizes(&mut world, lit, 255, |mesh| {
+            assert_eq!(vertex_values(mesh, Mesh::ATTRIBUTE_COLOR), glowing, "modern={modern}");
+            assert!(vertex_values(mesh, ATTRIBUTE_ZONE_TINT).iter().all(|tint| tint[..3] == [0.5; 3]));
+        });
+    }
+}
+
+#[test]
+fn a_placed_mesh_without_fitting_light_takes_only_the_lights_of_its_pick() {
+    let plain = MeshLight::default();
+    let [special, dynamic, changed] = [MeshLight { special_lit: true, ..plain }, MeshLight { dynamic: true, ..plain }, MeshLight { changed: true, ..plain }];
+    let pick = |special_lit, baked| LightPick { special_lit, baked };
+    for (pick, light, taken) in [
+        (pick(false, false), plain, true),
+        (pick(false, false), special, false),
+        (pick(true, false), special, true),
+        (pick(true, false), plain, false),
+        (pick(false, true), plain, false),
+        (pick(false, true), dynamic, true),
+        (pick(false, true), changed, true),
+        (pick(true, true), dynamic, false),
+    ] {
+        let mut world = world_with_light(light);
+        for instance in [None, Some(saved_light(&[[200; 4]; 2]))] {
+            let lit = panel().with_mesh_lighting(pick, instance);
+            for (glow, dark) in [(0, lighting_colors(&[[ROOM_AMBIENT; 4]])[0][0]), (255, 0.0)] {
+                relight_through_resizes(&mut world, lit.clone(), glow, |mesh| {
+                    let colors = vertex_values(mesh, Mesh::ATTRIBUTE_COLOR);
+                    assert_eq!(colors.len(), 3);
+                    assert!(colors.iter().all(|color| if taken { color[0] > dark } else { color[0] == dark }), "{pick:?} {light:?} glow={glow}: {colors:?}");
+                });
+            }
+        }
+    }
+}
+
 #[derive(Resource)]
 struct SpawnSections(ActorLook);
 

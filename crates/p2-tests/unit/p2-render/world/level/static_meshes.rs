@@ -85,7 +85,7 @@ fn blend(material2: &str) -> SkinMaterial {
 }
 
 fn placed() -> MeshPlacing<Option<String>> {
-    MeshPlacing { transform: Transform::IDENTITY, instance: None, placement: None, floor: None, follow: None, fixed: None, only_from: None, lod: None, shadow_cast: true }
+    MeshPlacing { actor: ObjectId::from_index(1), transform: Transform::IDENTITY, instance: None, placement: None, floor: None, follow: None, fixed: None, only_from: None, lod: None, shadow_cast: true }
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn placed_sections_share_shadow_triangles_only_with_the_same_picture_threshold_a
         found.state.alpha_ref = Some(alpha);
         found.state.uv.extend(modifier);
         let view = static_section(&mut section, &mesh, Some(found));
-        parts.cast_masked_section(&section, &view, &Transform::from_xyz(index as f32 * 100.0, 0.0, 0.0));
+        parts.cast_masked_section(placed().actor, &section, &view, &Transform::from_xyz(index as f32 * 100.0, 0.0, 0.0));
     }
     let groups: Vec<_> = parts.lamp_masked.iter().map(|caster| {
         let origins = caster.triangles.iter().map(|tri| tri[0][0]).collect::<Vec<_>>();
@@ -116,6 +116,81 @@ fn placed_sections_share_shadow_triangles_only_with_the_same_picture_threshold_a
         (b.id(), 63.5 / 255.0, vec![200.0]),
         (a.id(), 63.5 / 255.0, vec![400.0, 500.0]),
     ]);
+}
+
+#[test]
+fn replacing_two_placements_leaves_their_neighbours_and_the_bsp_shadow_intact() {
+    use crate::world::placements::retire_fixed;
+
+    let mesh = mesh_with(1);
+    let mut sections = static_mesh_to_meshes(&mesh);
+    let solid = [static_section(&mut sections[0], &mesh, Some(plain(None)))];
+    let mut mask = plain(None);
+    mask.state.blending = Some(p2_assets::Blending::Masked);
+    let masked = static_section(&mut sections[0], &mesh, Some(mask));
+    let actors = [1, 2, 3, 4].map(ObjectId::from_index);
+    let mut parts = StaticParts::default();
+    for (actor, x) in actors.into_iter().zip([10.0, 20.0, 30.0, 40.0]) {
+        let placing = MeshPlacing { actor, transform: Transform::from_xyz(x, 0.0, 0.0), ..placed() };
+        let collision = MeshCollision::new(&mesh, Vector::new(x, 0.0, 0.0), Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
+        parts.fixed_sections(&collision, &sections, &solid, &placing);
+        parts.cast_masked_section(actor, &sections[0], &masked, &placing.transform);
+    }
+    assert_eq!(parts.lamp_masked.len(), 1);
+    assert_eq!((parts.lamp_casters.len(), parts.lamp_masked[0].triangles.len(), parts.fixtures.len()), (4, 4, 4));
+    let mut masks = vec![MaskedCaster { cut: parts.lamp_masked[0].cut.clone(), triangles: vec![[[9.0; 5]; 3]] }];
+    parts.placements.append_masks(&mut masks, parts.lamp_masked);
+    let mut world = World::new();
+    world.insert_resource(parts.placements);
+    retire_fixed(&mut world, [actors[3]]);
+    let first = world.resource::<FixedPlacements>().removed.clone();
+    retire_fixed(&mut world, [actors[1], actors[3]]);
+    let now = &world.resource::<FixedPlacements>().removed;
+    assert_eq!((first.count, now.count), (1, 2));
+    assert_eq!(first.remaining(CasterGroup::Solid, &parts.lamp_casters).count(), 3);
+    let expected = [10.0, 30.0];
+    assert_eq!(now.remaining(CasterGroup::Solid, &parts.lamp_casters).map(|t| t[0][0]).collect::<Vec<_>>(), expected);
+    assert_eq!(now.remaining(CasterGroup::Fixtures, &parts.fixtures).map(|t| t[0][0]).collect::<Vec<_>>(), expected);
+    assert!(now.remaining(CasterGroup::Masked(0), &masks[0].triangles).eq(&masks[0].triangles));
+    assert_eq!(now.remaining(CasterGroup::Masked(1), &masks[1].triangles).map(|t| t[0][0]).collect::<Vec<_>>(), expected);
+    assert_eq!(parts.solid_meshes.len(), 4);
+}
+
+#[test]
+fn a_placed_follower_relights_with_its_own_pick_unless_its_saved_light_fits() {
+    use crate::lighting::actor_light::Shading;
+
+    let mut package = PackageBuilder::new("Statics");
+    let [mesh, instance] = ["StaticMesh", "StaticMeshInstance"].map(|class| package.class(class, None));
+    let mesh = package.static_mesh(mesh, "Panel", [[0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]);
+    let [fitting, other] = [("Fitting", 3), ("Other", 2)].map(|(name, vertices)| package.static_mesh_instance(instance, name, vec![[10, 20, 30, 255]; vertices]));
+    let system = package.write_to_temp("follower-light/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().unwrap(), "System/Statics.u").unwrap();
+    let source = game.clone();
+    let (pkg, file) = source.data(id);
+    let placement = MeshPlacement { location: Vector::ZERO, rotation: Rotator::ZERO, scale: Vector::new(1.0, 1.0, 1.0), pre_pivot: Vector::ZERO };
+    let actor = ObjectId::from_index(1);
+    let cases = [(Some(fitting), true, true), (Some(other), true, true), (Some(other), false, true), (None, true, false), (None, false, false)];
+    let placings = cases.map(|(instance, special_lit, baked)| {
+        let lighting = MeshLighting { placement, zone: 0, glow: 0, special_lit, baked };
+        let follow = FollowActor { actor, scale: placement.scale, pre_pivot: placement.pre_pivot, skeletal: None };
+        MeshPlacing { actor, transform: Transform::IDENTITY, instance: Some((instance, lighting)), placement: None, floor: None, follow: Some(follow), fixed: None, only_from: Some(vec![0, 3]), lod: None, shadow_cast: true }
+    });
+    let mut pending = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let (model, environment) = (Model::default(), LightEnvironment::new(Default::default(), Vec::new(), 1.0));
+    let level = StaticLevel { pkg, file, model: &model, environment: &environment, sky_zone: None };
+    let (parts, missing, _) = static_models(game, &mut pending, &MaterialCache::default(), &level, [(((id, mesh), Vec::new()), placings.into())].into());
+    assert_eq!((missing, parts.followers.len()), (0, cases.len()));
+    for ((instance, special_lit, baked), follower) in cases.into_iter().zip(&parts.followers) {
+        assert_eq!(follower.only_from.as_deref(), Some([0, 3].as_slice()));
+        let pick = follower.lit.as_ref().map(|lit| {
+            let Shading::Vertices { pick, .. } = &lit.shading else { panic!("not lit by vertex") };
+            *pick
+        });
+        assert_eq!(pick, (instance != Some(fitting)).then_some(LightPick { special_lit, baked }), "{instance:?}");
+    }
 }
 
 #[test]
@@ -184,7 +259,7 @@ fn placed_cutouts_cast_where_the_drawn_tint_passes_the_threshold() {
         assert_eq!((drawn.alpha_mode, drawn.base_color.alpha()), (mode, f32::from(alpha) / 255.0), "{case}");
 
         let mut parts = StaticParts::default();
-        parts.cast_masked_section(&section, &view, &Transform::IDENTITY);
+        parts.cast_masked_section(placed().actor, &section, &view, &Transform::IDENTITY);
         let cutoffs: Vec<_> = parts.lamp_masked.iter().map(|caster| caster.cut.cutoff).collect();
         assert_eq!(cutoffs.len(), usize::from(threshold.is_some()), "{case}: {cutoffs:?}");
         assert!(cutoffs.iter().zip(threshold).all(|(cutoff, expected)| (cutoff - expected).abs() < 1e-6), "{case}: {cutoffs:?}");
@@ -277,7 +352,7 @@ fn a_placed_cutout_casts_through_its_separate_masks_picture_and_coordinates() {
     let mut section = static_mesh_to_meshes(&mesh).remove(0);
     let view = static_section(&mut section, &mesh, Some(found));
     let mut parts = StaticParts::default();
-    parts.cast_masked_section(&section, &view, &Transform::IDENTITY);
+    parts.cast_masked_section(placed().actor, &section, &view, &Transform::IDENTITY);
     let [caster] = parts.lamp_masked.as_slice() else { panic!("{} masked casters", parts.lamp_masked.len()) };
     let cut = &caster.cut;
     let (_, picture) = assets.images.iter().find(|(image, _)| *image == cut.image).unwrap();
@@ -303,7 +378,7 @@ fn placed_cutouts_behind_two_switches_each_follow_their_own_masked_choice() {
 
     let mut parts = StaticParts::default();
     for (x, view) in [(0.0, &left), (100.0, &right), (200.0, &left)] {
-        parts.cast_masked_section(&section, view, &Transform::from_xyz(x, 0.0, 0.0));
+        parts.cast_masked_section(placed().actor, &section, view, &Transform::from_xyz(x, 0.0, 0.0));
     }
     let origins: Vec<Vec<_>> = parts.lamp_masked.iter().map(|caster| caster.triangles.iter().map(|triangle| triangle[0][0]).collect()).collect();
     assert_eq!(origins, [vec![0.0, 200.0], vec![100.0]]);
@@ -430,11 +505,11 @@ fn place(parts: &mut StaticParts, streams: usize, found: &MaterialImages, transf
     let mesh = mesh_with(streams);
     let mut section = static_mesh_to_meshes(&mesh).remove(0);
     let view = static_section(&mut section, &mesh, Some(found.clone()));
-    parts.batch((&section, &view, &view.material_key()), transform, colors, None);
+    parts.batch(ObjectId::from_index(1), (&section, &view, &view.material_key()), transform, colors, None);
 }
 
 fn merged(parts: StaticParts) -> Vec<([bool; 2], bool, Mesh)> {
-    let mut batches: Vec<_> = parts.batches.into_iter().map(|(key, (_, batch, _))| (key.uv_sets, key.has_colors, batch.into_mesh())).collect();
+    let mut batches: Vec<_> = parts.batches.into_iter().map(|(key, batch)| (key.uv_sets, key.has_colors, batch.mesh.into_mesh())).collect();
     batches.sort_by_key(|&(uv_sets, colored, _)| (uv_sets, colored));
     batches
 }

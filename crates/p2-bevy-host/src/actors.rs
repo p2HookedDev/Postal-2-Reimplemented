@@ -5,7 +5,7 @@ use p2_math::{Rotator, Vector};
 use p2_render_cpu::{MeshLight, MeshPlacement, hsv_color};
 use rustc_hash::FxHashMap;
 
-use p2_render::lighting::actor_light::{ActorLighting, DEFAULT_MAX_LIGHTS};
+use p2_render::lighting::actor_light::{ActorLighting, DEFAULT_MAX_LIGHTS, LightPick};
 use p2_render::effects::particle_frame::LiquidRole;
 use p2_render::world::level::{CombinedSkin, SkinMaterial, TintedSkin};
 use p2_render::world::scene::ZoneFog;
@@ -145,6 +145,7 @@ pub(crate) fn skin_material(vm: &Vm<impl LoaderRef>, skin: p2_unreal::DrawSkin) 
 }
 
 pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
+    use std::hash::BuildHasher;
     let skins = vm.store.objects_of(actor, classes::Actor::Skins).map(|skin| skin.map(|skin| vm.live_skin(skin)));
     let draw_type = match vm.drawn_type(actor) {
         Some(EDrawType::StaticMesh | EDrawType::Sprite) if hidden_static(vm, actor) => 0,
@@ -154,7 +155,13 @@ pub fn actor_look(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> u64 {
     let unlit = vm.store.read_or(vm.lighting_actor(actor), classes::Actor::bUnlit, false);
     let meshes = [vm.store.read_or(actor, classes::Actor::Mesh, None), vm.store.read_or(actor, classes::Actor::StaticMesh, None)].map(|mesh| mesh.map(p2_unreal::DrawSkin::Material));
     let lods = vm.static_mesh_lods(actor).into_iter().map(|(distance, mesh)| Some((distance.to_bits(), mesh)));
-    look_key(meshes.into_iter().chain(skins), draw_type, unlit) ^ look_key(lods, draw_type, unlit)
+    let surface = (draw_type == EDrawType::StaticMesh as u8).then(|| {
+        let fixed = vm.store.read_or(actor, classes::Actor::bStatic, false);
+        let unshadowed = fixed && !vm.store.read_or(actor, classes::Actor::bShadowCast, false);
+        let lighting = (!unlit).then(|| mesh_light_sources(vm, actor, fixed));
+        (unshadowed, lighting, vm.forced_view_zones(actor))
+    });
+    rustc_hash::FxBuildHasher.hash_one((look_key(meshes.into_iter().chain(skins), draw_type, unlit), look_key(lods, draw_type, unlit), surface))
 }
 
 pub fn actor_scale(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vector {
@@ -248,7 +255,6 @@ pub fn bone_attachment(vm: &Vm<impl LoaderRef>, actor: ObjectId, names: &mut FxH
 }
 
 #[derive(Clone)]
-#[expect(clippy::struct_excessive_bools, reason = "independent retail flags of one placed mesh")]
 pub struct MeshActor {
     pub static_mesh: String,
     pub location: Vector,
@@ -257,13 +263,12 @@ pub struct MeshActor {
     pub pre_pivot: Vector,
     pub instance: Option<String>,
     pub lighting: ActorLighting,
-    pub forced_zone_tag: Option<NameId>,
+    pub only_from: Option<Vec<u8>>,
     pub skins: Vec<Option<SkinMaterial>>,
     pub object: ObjectId,
     pub movable: bool,
     pub accepts_projectors: bool,
-    pub special_lit: bool,
-    pub baked: bool,
+    pub pick: LightPick,
     pub lod: Option<(Arc<[(f32, usize)]>, Vec<String>)>,
     pub shadow_cast: bool,
 }
@@ -287,25 +292,32 @@ fn static_mesh_lod(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<(Arc<[(f3
     (!meshes.is_empty()).then(|| (entries, meshes.iter().map(|&mesh| vm.store.object(mesh).path.clone()).collect()))
 }
 
+fn mesh_light_sources(vm: &Vm<impl LoaderRef>, actor: ObjectId, fixed: bool) -> (LightPick, Option<ObjectId>) {
+    let changed = vm.store.read_or(actor, classes::Actor::bLightChanged, false);
+    let special_lit = vm.store.read_or(actor, classes::Actor::bSpecialLit, false);
+    let instance = if changed { None } else { vm.store.read_or(actor, classes::Actor::StaticMeshInstance, None) };
+    (LightPick { special_lit, baked: fixed && !changed }, instance)
+}
+
 pub fn mesh_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<MeshActor> {
     let static_mesh = drawn_path(vm, actor, EDrawType::StaticMesh, classes::Actor::StaticMesh).filter(|_| !hidden_static(vm, actor))?;
     let (location, rotation, scale, pre_pivot) = actor_placement(vm, actor);
-    let light_changed = vm.store.read_or(actor, classes::Actor::bLightChanged, false);
+    let fixed = vm.store.read_or(actor, classes::Actor::bStatic, false);
+    let (pick, instance) = mesh_light_sources(vm, actor, fixed);
     Some(MeshActor {
         static_mesh,
         location,
         rotation,
         scale,
         pre_pivot,
-        instance: object_path(vm, actor, classes::Actor::StaticMeshInstance).filter(|_| !light_changed),
+        instance: instance.map(|object| vm.store.object(object).path.clone()),
         lighting: actor_lighting(vm, actor),
-        forced_zone_tag: Some(vm.store.read_or(actor, classes::Actor::ForcedVisibilityZoneTag, NameId::NONE)).filter(|&tag| tag != NameId::NONE),
+        only_from: vm.forced_view_zones(actor),
         skins: skin_materials(vm, actor),
         object: actor,
-        movable: !vm.store.read_or(actor, classes::Actor::bStatic, false),
+        movable: !fixed,
         accepts_projectors: vm.store.read_or(actor, classes::Actor::bAcceptsProjectors, false),
-        special_lit: vm.store.read_or(actor, classes::Actor::bSpecialLit, false),
-        baked: vm.store.read_or(actor, classes::Actor::bStatic, false) && !light_changed,
+        pick,
         lod: static_mesh_lod(vm, actor),
         shadow_cast: vm.store.read_or(actor, classes::Actor::bShadowCast, false),
     })

@@ -46,9 +46,13 @@ impl LevelLineReads {
         let blocking = vm.particle_line_blocking(actor);
         let cached = vm.static_line_cached(actor);
         let owner = actor.0;
-        let hide_cached = vm.static_shape_replaced(actor) || (cached && blocking != LineBlocking::Stops);
+        let stops = blocking == LineBlocking::Stops;
+        let edited = cached && stops && vm.static_world().cylinder_owned_by(owner).is_some_and(|cylinder| {
+            (cylinder.radius, cylinder.height) != vm.store.collision_size(actor) || cylinder.location != vm.store.location(actor)
+        });
+        let hide_cached = vm.static_shape_replaced(actor) || (cached && !stops) || edited;
         let mut changed = if hide_cached { self.off.insert(owner) } else { self.off.remove(&owner) };
-        let shape = (!cached && blocking == LineBlocking::Stops).then(|| vm.line_shape(actor)).flatten();
+        let shape = (stops && (!cached || edited)).then(|| vm.line_shape(actor)).flatten();
         changed |= keep_shape(&mut self.shapes, owner, shape);
         let blocker = (blocking == LineBlocking::ByClass).then(|| vm.line_shape(actor)).flatten();
         changed | keep_shape(&mut self.blockers, owner, blocker)

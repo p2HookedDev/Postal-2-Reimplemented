@@ -354,6 +354,7 @@ pub struct WorldPassPlugin;
 
 impl Plugin for WorldPassPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<super::placements::RemovedVertices>();
         app.init_resource::<WorldDraws>().init_resource::<WorldAssets>().init_resource::<WorldSeenZones>().init_resource::<WorldZoneVolumes>();
         if app.get_sub_app(RenderApp).is_none() {
             return;
@@ -361,6 +362,7 @@ impl Plugin for WorldPassPlugin {
         add_shaders(app, [CULL_FILE]);
         app.add_plugins((
             ExtractResourcePlugin::<WorldDraws>::default(),
+            ExtractResourcePlugin::<super::placements::RemovedVertices>::default(),
             ExtractResourcePlugin::<WorldSeenZones>::default(),
             ExtractResourcePlugin::<WorldZoneVolumes>::default(),
             ExtractComponentPlugin::<WorldCamera>::default(),
@@ -378,6 +380,7 @@ impl Plugin for WorldPassPlugin {
             .add_render_command::<Opaque3dPrepass, DrawWorldDepthOnly>()
             .add_render_command::<AlphaMask3dPrepass, DrawWorldPrepass>()
             .add_systems(ExtractSchedule, extract_modified_meshes)
+            .add_systems(Render, super::placements::remove_vertices.in_set(RenderSystems::PrepareMeshes))
             .add_systems(Render, queue_world.in_set(RenderSystems::QueueMeshes))
             .add_systems(Render, report_world_pending.in_set(RenderSystems::Cleanup))
             .add_systems(Render, prepare_world_views.in_set(RenderSystems::PrepareResources))

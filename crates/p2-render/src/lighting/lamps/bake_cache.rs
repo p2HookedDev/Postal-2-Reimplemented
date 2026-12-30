@@ -100,7 +100,7 @@ pub(super) fn sky_key(collision: &StaticCollision, surfaces: &[ShadowSurface], p
     }
     let model = &collision.model;
     model.surfaces.iter().for_each(|surface| surface.poly_flags.hash(&mut hash));
-    let (world, _) = world_triangles(collision, Vec3::ZERO, None);
+    let (world, _) = world_triangles(collision, Vec3::ZERO, None, &Default::default());
     for values in [model.points.as_flattened(), model.vectors.as_flattened(), world.as_flattened().as_flattened()] {
         hash_floats(&mut hash, values);
     }

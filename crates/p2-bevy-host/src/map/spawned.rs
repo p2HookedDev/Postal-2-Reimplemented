@@ -4,7 +4,9 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use p2_render::effects::animated_images::AnimatedImages;
 use p2_render::effects::decal_tag;
+use p2_render::lighting::actor_light::LightPick;
 use p2_render::world::components::StaticMeshLod;
+use p2_render::world::view::NoSunCast;
 use p2_render::world::level::{SwitchImage, switched_images};
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::change_detection::DetectChangesMut;
@@ -16,6 +18,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 type Builds<K, T> = IndexMap<K, T, FxBuildHasher>;
 
 const STATIC_MESH_CLASS: &str = "StaticMesh";
+const STATIC_INSTANCE_CLASS: &str = "StaticMeshInstance";
 const MODEL_TAKE_IN_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 #[expect(clippy::large_enum_variant, reason = "one per mesh in the spawn cache, never moved in bulk")]
@@ -50,12 +53,16 @@ pub(super) fn take_skin_colors(skins: &mut [Option<SkinMaterial>]) -> Vec<[u8; 4
 struct PaintedModel {
     model: ModelKey,
     unlit: bool,
+    unshadowed: bool,
+    sources: Option<(LightPick, Option<String>)>,
+    only_from: Option<Vec<u8>>,
     lod: Option<(Arc<[(f32, usize)]>, Vec<String>)>,
 }
 
 #[derive(Resource, Default)]
 pub struct SpawnedActors {
     painted: FxHashMap<ObjectId, PaintedModel>,
+    replacement_colors: FxHashMap<ObjectId, Vec<[u8; 4]>>,
     pub(super) spawn_models: HashMap<ModelKey, Option<SpawnModel>>,
     pub(super) spawn_builds: Builds<ModelKey, ModelBuild>,
     pub(super) texture_builds: Builds<String, TextureBuild>,
@@ -77,8 +84,22 @@ impl SpawnedActors {
             return self.painted.remove(&actor).map(|_| colors);
         }
         let current = match (&event.mesh, &event.skeletal) {
-            (Some(mesh), _) => PaintedModel { model: static_model_key(&mesh.static_mesh, &mesh.skins), unlit: mesh.lighting.unlit, lod: mesh.lod.clone() },
-            (None, Some(mesh)) => PaintedModel { model: ModelKey::Skeletal { path: mesh.mesh.clone(), skins: mesh.skins.clone() }, unlit: mesh.lighting.unlit, lod: None },
+            (Some(mesh), _) => PaintedModel {
+                model: static_model_key(&mesh.static_mesh, &mesh.skins),
+                unlit: mesh.lighting.unlit,
+                unshadowed: mesh.unshadowed(),
+                only_from: mesh.only_from.clone(),
+                sources: (!mesh.lighting.unlit).then(|| (mesh.pick, mesh.instance.clone())),
+                lod: mesh.lod.clone(),
+            },
+            (None, Some(mesh)) => PaintedModel {
+                model: ModelKey::Skeletal { path: mesh.mesh.clone(), skins: mesh.skins.clone() },
+                unlit: mesh.lighting.unlit,
+                unshadowed: false,
+                sources: None,
+                only_from: None,
+                lod: None,
+            },
             (None, None) => return None,
         };
         if event.restyled && self.painted.get(&actor) == Some(&current) {
@@ -103,15 +124,55 @@ impl SpawnedActors {
         });
         let mut restyled = latest_actor_looks(spawned);
         for event in &mut *spawned {
-            if let Some(colors) = self.update_colors(event) {
-                materials.set_skin_colors(event.actor, None, colors);
+            let actor = event.actor;
+            let colors = self.update_colors(event);
+            if event.restyled {
+                if event.mesh.as_ref().is_some_and(|mesh| !mesh.movable) && event.sprite.is_none() && event.corona.is_none() {
+                    self.replacement_colors.insert(actor, colors.unwrap_or_default());
+                    continue;
+                }
+                if self.replacement_colors.remove(&actor).is_some() && colors.is_none() {
+                    materials.set_skin_colors(actor, None, Vec::new());
+                }
+            }
+            if let Some(colors) = colors {
+                if let Some(pending) = self.replacement_colors.get_mut(&actor) {
+                    *pending = colors;
+                } else {
+                    materials.set_skin_colors(actor, None, colors);
+                }
                 if !event.restyled {
-                    restyled.remove(&event.actor);
+                    restyled.remove(&actor);
                 }
             }
         }
+        self.replacement_colors.retain(|&actor, _| {
+            if !world.is_gone(actor) {
+                return true;
+            }
+            restyled.insert(actor);
+            materials.set_skin_colors(actor, None, Vec::new());
+            false
+        });
         spawned.retain(|event| event.mesh.is_some() || event.skeletal.is_some() || event.sprite.is_some() || event.corona.is_some() || event.emitter.is_some());
         restyled
+    }
+
+    fn ready_replacements(&mut self, waiting: &[SpawnedActor], materials: &mut ActorMaterials) -> FxHashSet<ObjectId> {
+        let mut ready: FxHashSet<_> = self.replacement_colors.keys().copied().collect();
+        if !ready.is_empty() {
+            for model in waiting {
+                if ready.contains(&model.actor) && !self.spawn_models.contains_key(&model.key) {
+                    ready.remove(&model.actor);
+                }
+            }
+            for &actor in &ready {
+                if let Some(colors) = self.replacement_colors.remove(&actor) {
+                    materials.set_skin_colors(actor, None, colors);
+                }
+            }
+        }
+        ready
     }
 
     fn retire_models(&mut self, restyled: &FxHashSet<ObjectId>) {
@@ -320,6 +381,21 @@ impl ModelBuild {
 }
 
 impl MeshActor {
+    fn saved_light(&self, loader: &Loader, map: &str) -> Option<Arc<p2_assets::StaticMeshInstance>> {
+        let (package, index) = loader.loaded_export_by_path_of_class(self.instance.as_deref()?, STATIC_INSTANCE_CLASS)?;
+        // Light numbers in an instance belong to the map that saved it.
+        if package != loader.loaded_id(map_name(map))? {
+            return None;
+        }
+        let loaded = loader.package(package);
+        let export = loaded.package.exports.get(index)?;
+        p2_assets::read_static_mesh_instance(&loaded.package, &loaded.data, export).ok().map(Arc::new)
+    }
+
+    fn unshadowed(&self) -> bool {
+        !self.movable && !self.shadow_cast
+    }
+
     fn follow(&self) -> FollowActor {
         FollowActor { actor: self.object, scale: self.scale, pre_pivot: self.pre_pivot, skeletal: None }
     }
@@ -342,29 +418,34 @@ pub(super) fn static_actor_sections(meshes: &mut Assets<Mesh>, mesh: &Arc<Static
     (copies, lit)
 }
 
-fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) {
+fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, map: Option<&str>, t: &mut SpawnTargets) {
     let Some(Some(model)) = t.spawned.spawn_models.get(&spawned.key) else { return };
     let SpawnedActor { actor, draw, lod, .. } = spawned;
-    let (mut sections, follow, lit) = match (model, draw) {
+    let unshadowed = matches!(&draw, SpawnedDraw::Static(mesh) if mesh.unshadowed());
+    let (mut sections, follow, lit, only_from) = match (model, draw) {
         (SpawnModel::Static { mesh, sections }, SpawnedDraw::Static(a)) => {
             let (mut sections, lit) = static_actor_sections(&mut t.assets.meshes, mesh, sections, a.follow(), a.lighting.unlit);
             for section in sections.iter_mut().filter(|_| lit.is_some()) {
                 section.no_scene_lights = true;
             }
-            (sections, a.follow(), lit)
+            let lit = lit.map(|lit| {
+                let instance = map.zip(t.play.world()).and_then(|(map, world)| a.saved_light(world.loader(), map));
+                lit.with_mesh_lighting(a.pick, instance)
+            });
+            (sections, a.follow(), lit, a.only_from)
         }
         (SpawnModel::Skeletal { mesh, sections, animated }, SpawnedDraw::Skeletal(a)) => {
             let mut item = animated.clone();
             item.actor = Some(actor);
             t.animated.0.push(item);
             let lit = ActorLit::mesh_points(actor, &mesh.positions, (mesh.scale, mesh.origin, mesh.rot_origin), a.scale, &a.lighting);
-            (sections.clone(), FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)) }, lit)
+            (sections.clone(), FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some((mesh.scale, mesh.origin, mesh.rot_origin)) }, lit, None)
         }
         (SpawnModel::Vertex(model), SpawnedDraw::Skeletal(a)) => {
             let (sections, handles) = model.instance(|mesh| t.assets.meshes.add(mesh));
             t.vertex_meshes.0.push(VertexMeshItem::new(actor, Arc::clone(model), handles));
             let lit = ActorLit::mesh_points(actor, &model.mesh.positions, model.mesh_frame(), a.scale, &a.lighting);
-            (sections, FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some(model.mesh_frame()) }, lit)
+            (sections, FollowActor { actor, scale: a.scale, pre_pivot: a.pre_pivot, skeletal: Some(model.mesh_frame()) }, lit, None)
         }
         _ => return,
     };
@@ -376,13 +457,14 @@ fn spawn_actor_model(spawned: SpawnedActor, origin: Vec3, t: &mut SpawnTargets) 
         None => (Transform::default(), Visibility::Inherited),
     };
     let parent = spawn_actor_root(t.commands, actor, origin);
+    p2_render::world::view::restrict_actor_view(t.commands, parent, only_from);
     let look = (&mut t.assets.actor_materials, ActorLook::Spawned);
-    match lod {
-        Some(lod) => {
-            let shown = if lod.drawn_at(None) { shown } else { Visibility::Hidden };
-            spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, (lod, shown));
-        }
-        None => spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, shown),
+    let shown = if lod.as_ref().is_some_and(|lod| !lod.drawn_at(None)) { Visibility::Hidden } else { shown };
+    match (lod, unshadowed) {
+        (Some(lod), true) => spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, (lod, shown, NoSunCast)),
+        (Some(lod), false) => spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, (lod, shown)),
+        (None, true) => spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, (shown, NoSunCast)),
+        (None, false) => spawn_actor_sections(t.commands, parent, sections, placed, (actor, follow), look, lit, shown),
     }
 }
 
@@ -403,30 +485,41 @@ fn latest_actor_looks(spawned: &mut [crate::play::Spawned]) -> FxHashSet<ObjectI
     restyled
 }
 
+impl SpawnTargets<'_, '_, '_> {
+    fn remove_models(&mut self, actors: FxHashSet<ObjectId>) {
+        if actors.is_empty() {
+            return;
+        }
+        let roots: bevy::ecs::entity::EntityHashSet = self.actor_models.iter().filter(|(_, model, _)| actors.contains(&model.0)).map(|(entity, _, _)| entity).collect();
+        for &entity in &roots {
+            self.commands.entity(entity).despawn();
+        }
+        for (entity, follows, parent) in self.followers {
+            let under_root = parent.is_some_and(|p| roots.contains(&p.parent()));
+            if !under_root && followed_actor(follows).is_some_and(|actor| actors.contains(&actor)) {
+                self.commands.entity(entity).despawn();
+            }
+        }
+        self.animated.0.retain(|item| item.actor.is_none_or(|actor| !actors.contains(&actor)));
+        self.vertex_meshes.0.retain(|item| !actors.contains(&item.actor));
+        self.commands.queue(move |world: &mut bevy::ecs::world::World| p2_render::world::placements::retire_fixed(world, actors));
+    }
+}
+
 impl Session {
     pub(super) fn update_spawned(&mut self, t: &mut SpawnTargets) {
         let Some(world) = t.play.world_mut() else { return };
         let budget = if world.presented() { MODEL_TAKE_IN_BUDGET } else { std::time::Duration::from_millis(16) };
         let mut spawned = world.take_spawned();
-        let restyled = t.spawned.prepare_looks(world, &mut spawned, &mut t.assets.actor_materials);
+        let mut restyled = t.spawned.prepare_looks(world, &mut spawned, &mut t.assets.actor_materials);
+        let origin = world.origin();
         if !restyled.is_empty() {
-            let roots: bevy::ecs::entity::EntityHashSet = t.actor_models.iter().filter(|(_, model, _)| restyled.contains(&model.0)).map(|(entity, _, _)| entity).collect();
-            for &entity in &roots {
-                t.commands.entity(entity).despawn();
-            }
-            for (entity, follows, parent) in t.followers {
-                let under_root = parent.is_some_and(|p| roots.contains(&p.parent()));
-                if !under_root && followed_actor(follows).is_some_and(|actor| restyled.contains(&actor)) {
-                    t.commands.entity(entity).despawn();
-                }
-            }
             t.spawned.retire_models(&restyled);
-            t.animated.0.retain(|item| item.actor.is_none_or(|actor| !restyled.contains(&actor)));
-            t.vertex_meshes.0.retain(|item| !restyled.contains(&item.actor));
             t.particles.waiting_sprites.retain(|sprite| !restyled.contains(&sprite.object));
             t.particles.waiting_coronas.retain(|corona| !restyled.contains(&corona.object));
+            restyled.retain(|actor| !t.spawned.replacement_colors.contains_key(actor));
+            t.remove_models(restyled);
         }
-        let origin = world.origin();
         if !spawned.is_empty() {
             let emitters = spawned.iter_mut().filter_map(|s| s.emitter.take().map(|emitter| (s.actor, emitter))).collect();
             let started = std::time::Instant::now();
@@ -500,13 +593,19 @@ impl Session {
         let started = std::time::Instant::now();
         let mut waiting = std::mem::take(&mut t.spawned.spawn_waiting);
         waiting.extend(found);
+        let ready = t.spawned.ready_replacements(&waiting, &mut t.assets.actor_materials);
+        t.remove_models(ready);
         for spawned in waiting {
             if t.play.world().is_some_and(|world| world.is_gone(spawned.actor)) {
                 continue;
             }
             match t.spawned.spawn_models.get(&spawned.key) {
+                Some(_) if t.spawned.replacement_colors.contains_key(&spawned.actor) => {
+                    t.spawned.spawn_waiting.push(spawned);
+                    continue;
+                }
                 Some(Some(_)) => {
-                    spawn_actor_model(spawned, origin, t);
+                    spawn_actor_model(spawned, origin, self.map.as_deref(), t);
                     continue;
                 }
                 Some(None) => continue,

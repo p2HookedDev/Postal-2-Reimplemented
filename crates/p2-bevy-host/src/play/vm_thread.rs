@@ -177,8 +177,17 @@ pub(super) struct Simulation {
     pub(super) render_marks: RenderMarks,
 }
 
+struct FixedAppearance {
+    look: u64,
+    scale: Vector,
+    pre_pivot: Vector,
+    links: Vec<ObjectId>,
+}
+
 #[derive(Default)]
 pub(super) struct ActorReads {
+    fixed: FxHashMap<ObjectId, Option<FixedAppearance>>,
+    fixed_changes: Vec<ObjectId>,
     sent: FxHashMap<ObjectId, Sent>,
     quiet: Quiet,
     mirrored: FxHashMap<ObjectId, p2_unreal::native::NativeWords>,
@@ -279,7 +288,7 @@ impl Simulation {
             recent_read: Vec::new(),
             settings_sent: false,
             quit: false,
-            actors: ActorReads::default(),
+            actors: ActorReads::new(&vm),
             poses: PoseReads::default(),
             hud: HudReads::default(),
             lights: LightReads::new(&vm),
@@ -293,6 +302,8 @@ impl Simulation {
             vm,
         };
         sim.vm.store.log_writes();
+        // A map actor may already have been written at the stamp used during loading.
+        sim.vm.store.next_stamp();
         sim
     }
 }

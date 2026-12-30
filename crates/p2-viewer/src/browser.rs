@@ -411,6 +411,7 @@ fn show_model(t: &mut SceneTargets, sections: Vec<SectionView>, placement: Trans
     t.commands.insert_resource(crate::controls::OrbitRadius(((max - min).length() / 2.0).max(1.0)));
     t.scenes.write(p2_render::world::scene::SceneChange::Show(Box::new(Scene {
         models: vec![ModelView { sections, instances: vec![placement], zone: None, casts: true }],
+        placements: Default::default(),
         center: (min + max) / 2.0,
         sky: None,
         start: None,

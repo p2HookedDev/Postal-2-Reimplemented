@@ -1505,7 +1505,7 @@ fn bsp_faces_cast_solid_shadows_where_the_resolved_material_is_opaque() {
     assert_eq!((&caster.cut.image, AlphaMode::Mask(caster.cut.cutoff)), (&fence_image, CUTOUT));
 
     let collision = static_collision((model, parts.bsp_opaque), Vec::new(), Vec::new(), Vec::new(), Vec::new(), parts.masked_casters, Vec::new());
-    let (triangles, sunlit) = world_triangles(&collision, Vec3::ZERO, Some(sky_zone));
+    let (triangles, sunlit) = world_triangles(&collision, Vec3::ZERO, Some(sky_zone), &Default::default());
     let mut solid: Vec<_> = triangles.iter().map(|triangle| face_at(triangle[0][0])).collect();
     assert_eq!(solid[sunlit..], ["opaque", "switch in the sky"]);
     let mut expected: Vec<_> = faces.iter().filter(|(.., solid)| *solid).map(|(name, ..)| *name).collect();

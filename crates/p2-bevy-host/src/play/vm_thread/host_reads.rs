@@ -2,6 +2,34 @@ use std::collections::hash_map::Entry;
 use super::*;
 use p2_unreal::classes;
 
+fn appearance_links(vm: &Vm<Arc<Loader>>, actor: ObjectId) -> impl Iterator<Item = ObjectId> + '_ {
+    let skins = vm.store.objects_of(actor, classes::Actor::Skins).flatten().flat_map(move |skin| vm.skin_chain(skin));
+    let tag = vm.store.read_or(actor, classes::Actor::ForcedVisibilityZoneTag, p2_unreal::NameId::NONE);
+    let zones = (tag != p2_unreal::NameId::NONE).then(|| vm.zone_actors().filter_map(|zone| zone.or(vm.level())));
+    skins.chain(zones.into_iter().flatten())
+}
+
+impl ActorReads {
+    pub(super) fn new(vm: &Vm<Arc<Loader>>) -> Self {
+        let mut reads = Self::default();
+        for actor in vm.actors() {
+            if vm.store.is_deleted(actor) || !vm.store.read_or(actor, classes::Actor::bStatic, false) || vm.drawn_type(actor) != Some(p2_assets::EDrawType::StaticMesh) {
+                continue;
+            }
+            let mut links = Vec::new();
+            reads.quiet.keep_others(actor, &mut links, appearance_links(vm, actor));
+            let initial = FixedAppearance {
+                look: actor_look(vm, actor),
+                scale: crate::actors::actor_scale(vm, actor),
+                pre_pivot: vm.store.vector(actor, classes::Actor::PrePivot),
+                links,
+            };
+            reads.fixed.insert(actor, Some(initial));
+        }
+        reads
+    }
+}
+
 impl Simulation {
     pub(in crate::play) fn begin_reads(&mut self, photo: photo::PhotoMode) {
         let since = self.actors.mark;
@@ -26,7 +54,7 @@ impl Simulation {
     }
 
     // HUD scripts can write objects between batches. Within a batch pass_actor only reads the VM.
-    pub(super) fn prepare_actor_batch(&mut self) {
+    pub(super) fn prepare_actor_batch(&mut self, frame: &mut VmFrame) {
         let actors = &mut self.actors;
         actors.quiet.notice(&self.vm.store, actors.mark);
         let key = (actors.view_key, actors.cull_volume);
@@ -34,6 +62,25 @@ impl Simulation {
             actors.quiet.key = key;
             actors.quiet.actors.clear();
         }
+        let mut changed = std::mem::take(&mut actors.fixed_changes);
+        changed.clear();
+        for &object in &actors.quiet.written {
+            if self.vm.store.object(object).drawn() != actors.mark {
+                continue;
+            }
+            if actors.fixed.contains_key(&object) {
+                changed.push(object);
+            }
+            if let Some(users) = actors.quiet.dependents.get(&object) {
+                changed.extend(users.iter().filter(|actor| actors.fixed.contains_key(*actor)).copied());
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        for &actor in &changed {
+            self.pass_actor(actor, frame);
+        }
+        self.actors.fixed_changes = changed;
     }
 
     pub(super) fn pass_actor(&mut self, actor: ObjectId, frame: &mut VmFrame) {
@@ -95,11 +142,30 @@ impl Simulation {
         let (read_at, steady) = (mark, now.attachment.is_none() && !owner_only);
         let vm = &self.vm;
         let others = || {
-            let skins = vm.store.objects_of(actor, classes::Actor::Skins).flatten().flat_map(move |skin| vm.skin_chain(skin));
-            vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain(skins).chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten())
+            let links = appearance_links(vm, actor);
+            vm.store.objects_of(actor, classes::Emitter::Emitters).flatten().chain(links).chain((!steady).then(|| vm.view_chain(actor)).into_iter().flatten())
         };
         if quiet(steady, &now.emitters_disabled) {
             actors.quiet.actors.insert(actor);
+        }
+        let mut promoted = false;
+        let mut first_links = Vec::new();
+        if let Some(fixed) = actors.fixed.get_mut(&actor) && let Some(initial) = fixed {
+            first_links = std::mem::take(&mut initial.links);
+            if now.gone || initial.look != now.look || initial.scale != crate::actors::actor_scale(vm, actor) || initial.pre_pivot != store.vector(actor, classes::Actor::PrePivot) {
+                *fixed = None;
+                promoted = true;
+            }
+        }
+        if promoted || sent.as_ref().is_some_and(|sent| sent.frame.look != now.look) {
+            let (mesh, skeletal, sprite) = vm.store.reading_drawn(|| (mesh_actor(vm, actor), skeletal_actor(vm, actor), crate::actors::sprite_actor(vm, actor)));
+            let corona = crate::actors::corona_actor(vm, actor);
+            if corona.is_some() {
+                self.lights.corona_quads.insert(actor);
+            } else {
+                self.lights.corona_quads.remove(&actor);
+            }
+            frame.kept.spawned.push(Spawned { actor, mesh, skeletal, emitter: None, sprite, corona, restyled: true });
         }
         match sent {
             Some(sent) => {
@@ -108,24 +174,12 @@ impl Simulation {
                 if sent.frame == now {
                     return;
                 }
-                if sent.frame.look != now.look {
-                    let vm = &self.vm;
-                    let (mesh, skeletal, sprite) = vm.store.reading_drawn(|| (mesh_actor(vm, actor), skeletal_actor(vm, actor), crate::actors::sprite_actor(vm, actor)));
-                    let corona = crate::actors::corona_actor(vm, actor);
-                    if corona.is_some() {
-                        self.lights.corona_quads.insert(actor);
-                    } else {
-                        self.lights.corona_quads.remove(&actor);
-                    }
-                    frame.kept.spawned.push(Spawned { actor, mesh, skeletal, emitter: None, sprite, corona, restyled: true });
-                }
                 sent.frame.clone_from(&now);
                 frame.actor_changes.push((actor, now));
             }
             None => {
-                let mut others_now = Vec::new();
-                actors.quiet.keep_others(actor, &mut others_now, others());
-                actors.sent.insert(actor, Sent { frame: now.clone(), read_at, steady, view: view_key, cull_volume, beyond, others: others_now });
+                actors.quiet.keep_others(actor, &mut first_links, others());
+                actors.sent.insert(actor, Sent { frame: now.clone(), read_at, steady, view: view_key, cull_volume, beyond, others: first_links });
                 frame.actor_changes.push((actor, now));
             }
         }

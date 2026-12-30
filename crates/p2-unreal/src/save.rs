@@ -308,7 +308,7 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn restore(&mut self, map: p2_package::PackageId, save: &SaveGame) -> Result<(), Error> {
-        let map_actors = self.load_level(map)?;
+        let map_actors = self.load_level_objects(map)?;
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         crate::natives::update_time(self, level);
         self.travelling = Default::default();
@@ -394,13 +394,15 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         let restored: FxHashSet<ObjectId> = ids.iter().flatten().copied().collect();
-        for actor in map_actors {
+        for actor in map_actors.into_iter().flatten() {
             if !restored.contains(&actor) {
                 self.store.set(actor, classes::Actor::bDeleteMe, Value::Bool(true));
                 self.store.actor_ids.remove(&actor);
                 self.store.dynamic_ids.removed(actor);
             }
         }
+        // Freeze collision only after the saved mesh references, sizes and actor list are in place.
+        self.build_world(map);
         self.restore_level_time(level);
         self.store.dynamic_ids.forget_linked_statics();
         self.level_url.options.clone_from(&save.options);

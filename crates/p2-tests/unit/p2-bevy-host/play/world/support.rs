@@ -31,6 +31,21 @@ impl PlayWorld {
         world
     }
 
+    pub(crate) fn hide_placement(&mut self, actor: ObjectId) {
+        let mut frame = VmFrame::default();
+        frame.kept.spawned.push(Spawned { actor, mesh: None, skeletal: None, emitter: None, sprite: None, corona: None, restyled: true });
+        self.ready = Some(frame);
+        assert!(self.present(0));
+    }
+
+    pub(crate) fn report_look(&mut self, actor: ObjectId, mesh: Option<MeshActor>) {
+        self.frame.kept.spawned.push(Spawned { actor, mesh, skeletal: None, emitter: None, sprite: None, corona: None, restyled: true });
+    }
+
+    pub(crate) fn destroy(&mut self, actor: ObjectId) {
+        self.actors.insert(actor, ActorSnapshot { gone: true, ..ActorSnapshot::kept_at([0.0; 3], None) });
+    }
+
     pub(crate) fn select_material(&mut self, switch: &str, choice: &str) {
         self.frame.scene.material_switches.push((switch.to_owned(), Some(choice.to_owned())));
     }

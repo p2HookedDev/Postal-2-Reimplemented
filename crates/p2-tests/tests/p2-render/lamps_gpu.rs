@@ -11,6 +11,7 @@ use bevy::camera::{Camera, Camera3d, ClearColorConfig, RenderTarget};
 use bevy::color::Color;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::diagnostic::DiagnosticsStore;
+use bevy::ecs::entity::Entity;
 use bevy::ecs::observer::On;
 use bevy::ecs::query::With;
 use bevy::ecs::world::World;
@@ -36,6 +37,7 @@ use p2_render::lighting::lamps::grid::{ShadowSurface, Sides};
 use p2_render::lighting::lamps::{Lamp, LampsPlugin};
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
 use p2_render::world::mesh_light::{DynamicLit, MeshLightPlugin, MeshLitMaterial};
+use p2_render::world::placements::retire_fixed;
 use p2_render::world::world_pass::{WorldCamera, WorldPassPlugin};
 use p2_render::modern::view_ambient;
 use p2_handoff::ObjectId;
@@ -179,6 +181,22 @@ fn render_with_ao(room: &Room, ao: Option<u8>) -> Drawn {
     use p2_host::frame_stats::{Stat, current};
     let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = (current(Stat::AoViews), current(Stat::AoDispatches));
+    let frame = settle(&mut stage(room, ao), room);
+    if let Some(level) = ao {
+        let views = current(Stat::AoViews) - before.0;
+        assert!(views > 0, "the AO pass did not run");
+        assert_eq!(current(Stat::AoDispatches) - before.1, views * if level == 0 { 2 } else { 3 });
+    }
+    Drawn { frame }
+}
+
+struct Stage {
+    app: App,
+    frames: Arc<Mutex<Vec<Vec<u8>>>>,
+    floor: Ground,
+}
+
+fn stage(room: &Room, ao: Option<u8>) -> Stage {
     let mut app = App::new();
     common::headless_renderer(&mut app);
     app.add_plugins((MeshLightPlugin, LightmappedPlugin, LampsPlugin, WorldPassPlugin, RenderDiagnosticsPlugin));
@@ -235,7 +253,7 @@ fn render_with_ao(room: &Room, ao: Option<u8>) -> Drawn {
     ));
     let base = StandardMaterial { base_color_texture: Some(texture), ..StandardMaterial::default() };
     let ground = world.resource_mut::<Assets<MeshLitMaterial>>().add(MeshLitMaterial { base: base.clone(), extension });
-    let floor_drawn = spawn_floor(world, room, base.clone(), mesh, &ground);
+    let floor = spawn_floor(world, room, base.clone(), mesh, &ground);
     if room.sheet {
         let extension = DynamicLit::default();
         let base = StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.5), alpha_mode: AlphaMode::Blend, ..base };
@@ -266,7 +284,10 @@ fn render_with_ao(room: &Room, ao: Option<u8>) -> Drawn {
     let no_sun = DirectionalLight { color: Color::BLACK, illuminance: 1.0, shadow_maps_enabled: false, affects_lightmapped_mesh_diffuse: false, ..DirectionalLight::default() };
     let cascades = CascadeShadowConfigBuilder { overlap_proportion: 0.1, ..CascadeShadowConfigBuilder::default() }.build();
     world.spawn((no_sun, cascades, Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y), RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER])));
+    Stage { app, frames, floor }
+}
 
+fn settle(Stage { app, frames, floor }: &mut Stage, room: &Room) -> Vec<u8> {
     let start = Instant::now();
     let mut settled = None;
     for frame in 0.. {
@@ -278,22 +299,17 @@ fn render_with_ao(room: &Room, ao: Option<u8>) -> Drawn {
             [last[at], last[at + 1], last[at + 2], last[at + 3]]
         });
         let drawn = centre.is_some_and(|[r, _, b, _]| r == b) && frames.lock().expect("lock").len() > 3;
-        let is_ready = ready(&mut app, room, &floor_drawn);
+        let is_ready = ready(app, room, floor);
         let timed = room.lamp_shadows == "0" || app.world().resource::<DiagnosticsStore>().iter().any(|diagnostic| diagnostic.path().as_str() == "render/lamp_shadows/elapsed_gpu");
-        assert!(start.elapsed() < Duration::from_secs(60), "the scene never settled: centre {centre:?}, ready {is_ready}, lamp shadows timed {timed}, compiling {}", common::compiling(&app));
+        assert!(start.elapsed() < Duration::from_secs(60), "the scene never settled: centre {centre:?}, ready {is_ready}, lamp shadows timed {timed}, compiling {}", common::compiling(app));
         if settled.is_none() && drawn && is_ready && timed {
             settled = Some(frame);
         }
-        if settled.is_some_and(|settled| frame > settled + 40) && !common::compiling(&app) && start.elapsed() > Duration::from_millis(700) {
+        if settled.is_some_and(|settled| frame > settled + 40) && !common::compiling(app) && start.elapsed() > Duration::from_millis(700) {
             break;
         }
     }
-    if let Some(level) = ao {
-        let views = current(Stat::AoViews) - before.0;
-        assert!(views > 0, "the AO pass did not run");
-        assert_eq!(current(Stat::AoDispatches) - before.1, views * if level == 0 { 2 } else { 3 });
-    }
-    Drawn { frame: frames.lock().expect("lock").pop().expect("no frame read back") }
+    frames.lock().expect("lock").pop().expect("no frame read back")
 }
 
 fn red(frame: &[u8], x: u32, y: u32) -> u32 {
@@ -354,6 +370,40 @@ fn a_lamp_lights_the_floor_and_its_atlas_shadows_the_blocked_side() {
     let (under, open, blocked) = (red(&frame, SIZE / 2, SIZE / 2), red(&frame, 48, SIZE / 2), red(&frame, 15, SIZE / 2));
     assert!(under > 40, "the floor under the lamp is not lit: {under}");
     assert!(blocked + 30 < open, "no atlas shadow behind the blocker: blocked {blocked}, open {open}, under {under}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_retired_fixed_prop_gives_the_floor_its_lamp_light_back() {
+    const PROP: ObjectId = ObjectId::from_index(1);
+    let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let room = Room { casters: Vec::new(), ..blocked_floor("3") };
+    let mut stage = stage(&room, None);
+    let world = stage.app.world_mut();
+    let corners = [[0.0, 0.0, -800.0], [0.0, 0.0, 800.0], [-800.0, 0.0, 0.0]];
+    let location = unreal([-10.0, 0.0, 50.0]).into();
+    let parts = common::placed_panels(world, "retired-plate-lamp", corners, &[(PROP, location, 1.0)]);
+    world.insert_resource(parts.placements);
+    let mut level = world.resource_mut::<LevelCollision>();
+    let collision = level.0.as_mut().and_then(Arc::get_mut).expect("a level nothing shares yet");
+    (collision.lamp_casters, collision.fixtures) = (parts.lamp_casters, parts.fixtures);
+
+    let look = |stage: &mut Stage| {
+        stage.frames.lock().unwrap().clear();
+        let frame = settle(stage, &room);
+        let world = stage.app.world_mut();
+        let lamps: Vec<_> = world.query_filtered::<Entity, With<Lamp>>().iter(world).collect();
+        ([15, 48].map(|x| red(&frame, x, SIZE / 2)), lamps)
+    };
+    let ([blocked, open], lamps) = look(&mut stage);
+    assert_eq!(lamps.len(), 1);
+    assert!(blocked + 30 < open, "the standing prop casts no lamp shadow: blocked {blocked}, open {open}");
+
+    retire_fixed(stage.app.world_mut(), [PROP]);
+    let ([freed, beside], kept) = look(&mut stage);
+    assert!(beside.abs_diff(open) <= 2, "the open side changed from {open} to {beside}");
+    assert!(freed.abs_diff(beside) <= 3, "the retired prop still blocks its lamp: {freed} against {beside} on the open side");
+    assert_eq!(kept, lamps, "the lamps were spawned again");
 }
 
 #[test]

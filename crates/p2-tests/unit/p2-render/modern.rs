@@ -185,6 +185,7 @@ fn every_solid_world_mesh_casts_and_movers_stand_apart() {
     let prop = world.spawn((Mesh3d::default(), follow)).id();
     let settled = world.spawn((Mesh3d::default(), follow, StillProp(true))).id();
     let backdrop = world.spawn((Mesh3d::default(), NoSunCast)).id();
+    let unshadowed = world.spawn((Mesh3d::default(), follow, NoSunCast)).id();
     let weapon = world.spawn((Mesh3d::default(), follow, RenderLayers::layer(FIRST_OVERLAY_LAYER))).id();
     let hud = world.spawn((Mesh3d::default(), follow, CanvasDrawn(0))).id();
     let system = world.register_system(sun_casters);
@@ -194,6 +195,13 @@ fn every_solid_world_mesh_casts_and_movers_stand_apart() {
     assert!(on(&world, prop, CASTER_LAYER) && on(&world, prop, MOVER_LAYER) && !on(&world, prop, STATIC_CASTER_LAYER));
     assert!(on(&world, settled, STATIC_CASTER_LAYER) && !on(&world, settled, MOVER_LAYER));
     assert!(!on(&world, backdrop, CASTER_LAYER) && !on(&world, weapon, CASTER_LAYER) && !on(&world, hud, CASTER_LAYER));
+    for still in [false, true] {
+        world.entity_mut(unshadowed).insert(StillProp(still));
+        world.run_system(system).unwrap();
+        for layer in [CASTER_LAYER, STATIC_CASTER_LAYER, MOVER_LAYER, RESTING_PROP_LAYER] {
+            assert!(!on(&world, unshadowed, layer));
+        }
+    }
     world.insert_resource(settings("False"));
     world.run_system(system).unwrap();
     assert!(!on(&world, prop, CASTER_LAYER) && !on(&world, floor, CASTER_LAYER));

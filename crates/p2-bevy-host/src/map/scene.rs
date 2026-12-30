@@ -391,7 +391,7 @@ impl PreparedScene {
         phase(ScenePhase::Terrain);
         let environment = Arc::new(lights.with_terrain(terrain_sectors));
         missing += static_missing;
-        let StaticParts { models: static_drawn, sky_models: static_sky, mut followers, collisions, floors, solid_meshes, lamp_casters, lamp_masked, fixtures, lit_actors, .. } = parts;
+        let StaticParts { models: static_drawn, mut placements, sky_models: static_sky, mut followers, collisions, floors, solid_meshes, lamp_casters, lamp_masked, fixtures, lit_actors, .. } = parts;
         let statics = LevelStatics::new(Arc::clone(played.0.static_world()), floors);
         followers.extend(pawn_parts.followers);
         let (animated_meshes, vertex_meshes) = (pawn_parts.animated, pawn_parts.vertex_meshes);
@@ -414,7 +414,7 @@ impl PreparedScene {
         models.extend(static_drawn);
         sky_models.extend(terrain_sky);
         sky_models.extend(static_sky);
-        lamp_masked_all.extend(lamp_masked);
+        placements.append_masks(&mut lamp_masked_all, lamp_masked);
         phase(ScenePhase::BspAndHud);
         let fluids = fluids::with_images(fluids, game, t, &materials);
         let switches = switched_images(game, &materials);
@@ -435,6 +435,7 @@ impl PreparedScene {
         let center = (min + max) / 2.0;
         let mut scene = Scene {
             models,
+            placements,
             center,
             sky,
             start: start.map(|(location, rotation)| (Vec3::from(to_bevy(location)), rotation.yaw)),

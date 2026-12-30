@@ -103,6 +103,12 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn load_level(&mut self, map: p2_package::PackageId) -> Result<Vec<ObjectId>, Error> {
+        let actors = self.load_level_objects(map)?;
+        let order = self.build_world(map);
+        Ok(level_actor_order(actors, &order))
+    }
+
+    pub(crate) fn load_level_objects(&mut self, map: p2_package::PackageId) -> Result<Vec<Option<ObjectId>>, Error> {
         self.pending_load = None;
         let mut actors = vec![None; self.loader.package(map).package.exports.len()];
         for (export, slot) in actors.iter_mut().enumerate() {
@@ -121,9 +127,8 @@ impl<L: LoaderRef> Vm<L> {
                 self.construct_scene_manager(object);
             }
         }
-        let order = self.build_world(map);
         self.level_url.map = self.loader.package(map).name.clone();
-        Ok(level_actor_order(actors, &order))
+        Ok(actors)
     }
 
     pub fn begin_play(

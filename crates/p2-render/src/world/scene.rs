@@ -50,6 +50,7 @@ pub struct MovingModel<F> {
     pub follow: F,
     pub lit: Option<ActorLit>,
     pub lod: Option<StaticMeshLod>,
+    pub only_from: Option<Vec<u8>>,
     pub fixed: bool,
 }
 
@@ -63,6 +64,7 @@ pub struct ZoneFog {
 
 pub struct Scene {
     pub models: Vec<ModelView>,
+    pub placements: crate::world::placements::FixedPlacements,
     pub center: Vec3,
     pub sky: Option<Sky>,
     pub start: Option<(Vec3, i32)>,
@@ -155,6 +157,7 @@ pub struct SectionView {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SectionSource {
     LevelBsp,
+    Fixed(ObjectId),
     Other,
 }
 

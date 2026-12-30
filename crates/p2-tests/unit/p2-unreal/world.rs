@@ -67,3 +67,37 @@ fn zone_actors_list_each_zones_own_actor_by_number() {
     vm.world.statics = Arc::new(StaticWorld::new(Some(model), vec![None, Some(7)], Some(1)));
     assert_eq!(vm.zone_actors().collect::<Vec<_>>(), [None, Some(ObjectId(7)), None]);
 }
+
+#[test]
+fn the_camera_zone_uses_its_own_tag_or_the_level_tag_even_in_zone_zero() {
+    use crate::{Value, classes::Actor};
+    use p2_test_package::{PackageBuilder, PropertyType};
+
+    let mut package = PackageBuilder::new("Rooms");
+    let actor = package.class("Actor", None);
+    for field in [Actor::Tag, Actor::ForcedVisibilityZoneTag] {
+        package.property(actor, field.declared().name, PropertyType::Name, 0);
+    }
+    let dir = package.write_to_temp("forced-view-zones").unwrap();
+    let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load_scripts().unwrap();
+    let mut vm = Vm::new(Arc::new(loader));
+    let class = vm.find_class("Rooms", "Actor").unwrap();
+    let [panel, level, room] = std::array::from_fn(|_| vm.new_object(class, None));
+    vm.set_level(level);
+    let zone = p2_assets::Zone { actor: 0, connectivity: [0; 4], last_render_time: 0.0 };
+    let model = Model { zones: vec![zone; 4], ..Model::default() };
+    vm.world.statics = Arc::new(StaticWorld::new(Some(model), vec![None, Some(room.0), None, Some(room.0)], Some(level.0)));
+    let [outside, inside, unused] = ["Street", "Hall", "Unused"].map(|tag| vm.intern(tag));
+    assert!(vm.store.set(level, Actor::Tag, Value::Name(outside)));
+    assert!(vm.store.set(room, Actor::Tag, Value::Name(inside)));
+    assert_eq!(vm.forced_view_zones(panel), None);
+    for (tag, expected) in [(outside, vec![0, 2]), (inside, vec![1, 3]), (unused, Vec::new())] {
+        assert!(vm.store.set(panel, Actor::ForcedVisibilityZoneTag, Value::Name(tag)));
+        assert_eq!(vm.forced_view_zones(panel), Some(expected));
+    }
+    assert!(vm.store.set(room, Actor::Tag, Value::Name(unused)));
+    assert_eq!(vm.forced_view_zones(panel), Some(vec![1, 3]));
+    assert!(vm.store.set(panel, Actor::ForcedVisibilityZoneTag, Value::Name(NameId::NONE)));
+    assert_eq!(vm.forced_view_zones(panel), None);
+}

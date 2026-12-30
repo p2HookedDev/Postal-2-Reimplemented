@@ -142,4 +142,5 @@ fn restore_resumes_an_inherited_sleep_and_dispatches_to_the_child_state() {
     assert_eq!(restored.script.states.of(id).unwrap().code, None);
 }
 
+mod collision;
 mod waits;

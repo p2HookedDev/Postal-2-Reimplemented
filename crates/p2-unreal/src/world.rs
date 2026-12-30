@@ -78,6 +78,15 @@ impl<L: LoaderRef> Vm<L> {
         (0..=u8::MAX).take(zones).map(move |zone| self.world.statics.zone_owner(zone).map(ObjectId))
     }
 
+    pub fn forced_view_zones(&self, actor: ObjectId) -> Option<Vec<u8>> {
+        let tag = self.store.read_or(actor, classes::Actor::ForcedVisibilityZoneTag, NameId::NONE);
+        if tag == NameId::NONE {
+            return None;
+        }
+        let matches = |owner: Option<ObjectId>| owner.or(self.level()).is_some_and(|zone| self.store.read_or(zone, classes::Actor::Tag, NameId::NONE) == tag);
+        Some((0..=u8::MAX).zip(self.zone_actors()).filter_map(|(number, owner)| matches(owner).then_some(number)).collect())
+    }
+
     pub(crate) fn region_at(&self, point: Vector) -> (Option<ObjectId>, i32, u8) {
         let Some(model) = self.world.statics.model.as_ref() else { return (self.level(), -1, 0) };
         let zone = p2_collision::point_zone(model, point);

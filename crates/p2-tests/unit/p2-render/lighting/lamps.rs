@@ -107,6 +107,90 @@ fn suns_dynamic_and_special_lights_are_not_lamps() {
     assert!(!is_lamp(&MeshLight { brightness: 0.0, ..MeshLight::default() }));
 }
 
+#[test]
+fn a_finished_lamp_bake_is_used_before_the_next_edit_and_dropped_with_its_map_or_mode() {
+    use bevy::ecs::{system::SystemState, world::World};
+    use p2_host::settings::MODERN_SHADOW_QUALITY;
+
+    AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+    let level = || StaticCollision {
+        model: Model { root_outside: true, ..Model::default() },
+        terrains: Vec::new(),
+        meshes: Vec::new(),
+        mesh_set: p2_collision::MeshSet::default(),
+        solid_meshes: Vec::new(),
+        solid_set: p2_collision::MeshSet::default(),
+        lamp_casters: Vec::new(),
+        bsp_opaque: Default::default(),
+        lamp_masked: Vec::new(),
+        fixtures: Vec::new(),
+    };
+    let collision = Arc::new(level());
+    let environment = Arc::new(LightEnvironment::new([(1, MeshLight::default())].into_iter().collect(), vec![[0.0; 3]], 1.0));
+    let shown = || ShownScene { lighting: Some(environment.clone()), ..ShownScene::default() };
+    let mut world = World::new();
+    world.insert_resource(Settings::read(|query| match query {
+        MODERN_GRAPHICS => "True".to_owned(),
+        MODERN_SHADOW_QUALITY => "0".to_owned(),
+        _ => String::new(),
+    }));
+    world.insert_resource(shown());
+    world.insert_resource(LevelCollision(Some(collision.clone())));
+    world.init_resource::<FixedPlacements>();
+    world.init_resource::<LampAtlas>();
+    world.init_resource::<LampSky>();
+    world.init_resource::<LampClock>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<ShaderBuffer>>();
+
+    let mut state = SystemState::<(
+        Res<Settings>, Option<Res<ShownScene>>, Option<Res<LevelCollision>>, Option<Res<FixedPlacements>>, ResMut<LampAtlas>, ResMut<LampSky>, Local<LampJob>,
+        ResMut<Assets<Image>>, ResMut<Assets<ShaderBuffer>>, Commands, ResMut<LampClock>, Query<Entity, With<Lamp>>, Option<Res<CompilingPipelines>>,
+    )>::new(&mut world);
+    let mut follow = |world: &mut World, prepare: &dyn Fn(&mut LampJob)| {
+        let (settings, shown, level, placements, atlas, sky, mut job, images, buffers, commands, clock, lamps, compiling) = state.get_mut(world).unwrap();
+        prepare(&mut job);
+        follow_lamps(settings, shown, level, placements, atlas, sky, job, images, buffers, commands, clock, lamps, compiling);
+        state.apply(world);
+        let job = state.get_mut(world).unwrap().6;
+        (job.removed, job.task.is_some())
+    };
+    let edit = |world: &mut World| {
+        let mut placements = world.resource_mut::<FixedPlacements>();
+        Arc::make_mut(&mut placements.removed).count += 1;
+        placements.removed.clone()
+    };
+    let finish = |job: &mut LampJob, removed: &Arc<RemovedCasters>| {
+        job.key = Some((Arc::as_ptr(&environment).addr(), Arc::as_ptr(&collision).addr(), 0));
+        job.schedule(environment.clone(), collision.clone(), &shown(), 0, removed.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !job.task.as_ref().unwrap().is_finished() {
+            assert!(std::time::Instant::now() < deadline, "lamp bake did not finish");
+            std::thread::yield_now();
+        }
+    };
+    let lamps = |world: &mut World| world.query_filtered::<(), With<Lamp>>().iter(world).count();
+
+    for bake in ["first", "later"] {
+        let baked = edit(&mut world);
+        edit(&mut world);
+        let latest = edit(&mut world);
+        assert_eq!(follow(&mut world, &|job| finish(job, &baked)), (baked.count, false), "{bake} bake");
+        assert_eq!(lamps(&mut world), 1, "{bake} bake");
+        assert_eq!(follow(&mut world, &|_| {}).0, latest.count, "{bake} bake");
+    }
+
+    let baked = edit(&mut world);
+    let latest = edit(&mut world);
+    world.insert_resource(LevelCollision(Some(Arc::new(level()))));
+    assert_eq!(follow(&mut world, &|job| finish(job, &baked)).0, latest.count);
+
+    world.insert_resource(Settings::read(|_| String::new()));
+    let (_, waiting) = follow(&mut world, &|job| finish(job, &baked));
+    assert!(!waiting);
+    assert_eq!(lamps(&mut world), 0);
+}
+
 fn add_lamp(sprite: &mut LitSprite) {
     let light = MeshLight { location: [200.0, 0.0, 0.0].into(), radius: 15.0, ..MeshLight::default() };
     let world = sprite.app.world_mut();

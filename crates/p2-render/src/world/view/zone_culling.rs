@@ -40,6 +40,17 @@ fn billboard_extents(transform: &Transform, aabb: &Aabb) -> [Vec3; 2] {
     [transform.translation - reach, transform.translation + reach]
 }
 
+pub fn restrict_actor_view(commands: &mut Commands, root: Entity, only_from: Option<Vec<u8>>) {
+    let Some(zones) = only_from else { return };
+    commands.entity(root).queue_silenced(move |mut entity: bevy::ecs::world::EntityWorldMut| {
+        let model = entity.world().get_resource::<LevelCollision>().and_then(LevelCollision::model);
+        if model.is_some_and(|model| !model.leaves.is_empty()) {
+            // The first bounds arrive after the mesh. Keep a restricted root hidden until then.
+            entity.insert((Visibility::Hidden, ZoneCulled { zones: Vec::new(), min: [0.0; 3], max: [0.0; 3], only_from: Some(zones) }));
+        }
+    });
+}
+
 pub(super) fn follower_zones(
     mut commands: Commands,
     collision: Res<LevelCollision>,
@@ -59,16 +70,16 @@ pub(super) fn follower_zones(
             bounds.map(to_bevy)
         });
         let Some((min, max)) = points_box(corners) else { continue };
-        if culled.as_ref().is_some_and(|zone| zone.min == min && zone.max == max) {
+        if culled.as_ref().is_some_and(|zone| !zone.zones.is_empty() && zone.min == min && zone.max == max) {
             continue;
         }
         let zones = p2_collision::box_zones(model, min.into(), max.into());
         match culled {
-            Some(mut culled) if culled.zones == zones && culled.only_from.is_none() => {
+            Some(mut culled) if culled.zones == zones => {
                 let held = culled.bypass_change_detection();
                 (held.min, held.max) = (min, max);
             }
-            Some(mut culled) => *culled = ZoneCulled { zones, min, max, only_from: None },
+            Some(mut culled) => (culled.zones, culled.min, culled.max) = (zones, min, max),
             None => {
                 commands.entity(root).insert(ZoneCulled { zones, min, max, only_from: None });
             }
@@ -564,7 +575,7 @@ fn in_reach(eye: [f32; 3], zone: &ZoneCulled, within: f32) -> bool {
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= within * within
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub struct NoSunCast;
 
 #[cfg(test)]

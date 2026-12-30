@@ -43,7 +43,7 @@ impl Simulation {
         let mut recent = std::mem::take(&mut self.recent_read);
         recent.clear();
         recent.extend(self.recent.iter().flatten().copied().filter(|actor| !followed.contains(actor)));
-        self.prepare_actor_batch();
+        self.prepare_actor_batch(&mut frame);
         let before = self.diagnostics.reads;
         let scan = Instant::now();
         for &actor in followed.iter().chain(&recent) {
