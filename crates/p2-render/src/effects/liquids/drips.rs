@@ -85,21 +85,26 @@ pub(super) fn drip<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)> + Sync>(air: &mut A
     let AirLiquids { drops, drips, .. } = &mut *air;
     drips.clock += seconds;
     let (mut live, mut lit) = (FxHashSet::default(), Vec::new());
-    for actor in drawn.actors.iter().filter(|actor| actor.drawn) {
+    for actor in &drawn.actors {
         let Some(liquid) = actor.liquid.filter(|liquid| liquid.kind == FluidType::Blood) else { continue };
         let id = actor.parent.to_bits();
         let thrown = match (liquid.role, liquid.pour) {
-            (LiquidRole::Drip, Some(pour)) => drips.thread(drops, id, &pour, &tick),
-            (LiquidRole::Trail, _) => drips.ceiling(drops, id, actor, &tick),
+            (LiquidRole::Drip, Some(pour)) if actor.drawn => {
+                live.insert((id, None));
+                drips.thread(drops, id, &pour, &tick)
+            }
+            (LiquidRole::Trail, _) => {
+                live.extend(actor.emitters.iter().enumerate().map(|(index, emitter)| (id, Some(emitter.source.unwrap_or(index)))));
+                actor.drawn && drips.ceiling(drops, id, actor, &tick)
+            }
             _ => continue,
         };
-        live.insert(id);
         if thrown {
             lit.push(id);
         }
     }
-    drips.threads.retain(|id, _| live.contains(id));
-    drips.ceilings.retain(|(id, _), _| live.contains(id));
+    drips.threads.retain(|&id, _| live.contains(&(id, None)));
+    drips.ceilings.retain(|&(id, source), _| live.contains(&(id, Some(source))));
     drips.land(drops, seconds, cap);
     for id in lit {
         air.light_drops_of(id);
@@ -146,9 +151,10 @@ impl Drips {
     fn ceiling<H: Fn(Vec3, Vec3) -> Option<(Vec3, Vec3)>>(&mut self, drops: &mut Drops, id: u64, actor: &DrawnActor, tick: &Tick<H>) -> bool {
         let mut thrown = false;
         for (index, emitter) in actor.emitters.iter().enumerate() {
-            let last = self.ceilings.get(&(id, index)).copied();
+            let key = (id, emitter.source.unwrap_or(index));
+            let last = self.ceilings.get(&key).copied();
             for sprite in emitter.sprites.iter().filter(|sprite| last.is_none_or(|last| sprite.serial > last) && newborn(sprite)) {
-                let seen = self.ceilings.entry((id, index)).or_insert(sprite.serial);
+                let seen = self.ceilings.entry(key).or_insert(sprite.serial);
                 *seen = (*seen).max(sprite.serial);
                 let at = Vec3::from(to_bevy(sprite.location)) + tick.origin;
                 let fall = (tick.hit)(at, at - Vec3::Y * CEILING_REACH).map(|(land, normal)| Fall { at: land, normal, seconds: (2.0 * (at.y - land.y) / CEILING_GRAVITY).max(0.0).sqrt() });

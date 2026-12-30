@@ -198,9 +198,10 @@ rows! {
             NoiseDeterminesEndPoint, UseBranching,
         ],
         load: [BranchProbability, BranchEmitter, BranchSpawnAmountRange, LinkupLifetime],
+        vm: [HitActors],
         internal: [
             HFPoints, LFPoints, SheetsUsed, VerticesPerParticle, IndicesPerParticle, PrimitivesPerParticle,
-            BeamValueSum, HitActors,
+            BeamValueSum,
         ],
     }
     BitmapMaterial {

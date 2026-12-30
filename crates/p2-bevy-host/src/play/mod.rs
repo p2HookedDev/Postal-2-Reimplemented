@@ -603,7 +603,6 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         sounding: Vec::new(),
         emitter_reports: std::mem::take(&mut world.emitter_reports),
         vm_profile: times.vm_profile,
-        beam_tags: Arc::clone(&world.beam_tags),
         movie_status: std::mem::take(&mut world.movie_status),
         sight,
     }

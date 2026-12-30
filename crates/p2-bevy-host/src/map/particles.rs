@@ -1,7 +1,7 @@
 use bevy::camera::primitives::MeshAabb;
 use p2_assets::EDrawType;
 use p2_math::Vector;
-use p2_particles::{BeamEnd, CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, Endings, MeshParticle, Owner, RangeVector};
+use p2_particles::{CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, Endings, MeshParticle, Owner, RangeVector};
 use p2_unreal::classes::Fluid;
 use p2_unreal::{ESoundOcclusion, FluidType, PlayedSound};
 
@@ -9,7 +9,7 @@ use super::*;
 use super::fluids::camera_view;
 use super::spawned::{ModelBuild, ModelKey, SpawnModel, actor_image, static_model_key};
 use crate::emitter_changes::{EmitterSlots, apply_command};
-use crate::play::ParticleSight;
+use crate::play::{BeamTargets, ParticleSight};
 use p2_render::effects::particle_frame::{Blast, DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook, EmitterShape, Liquid, LiquidRole, MeshEmitterLook, OCCLUSION_MARGIN, Pour};
 use p2_render::world::components::OverlayLook;
 use p2_collision::{LineOverlay, LineSource, StaticWorld};
@@ -59,6 +59,7 @@ pub(super) struct ParticleActor {
     simulation: Emitter,
     pub(super) parent: Entity,
     draws: Vec<EmitterDraw>,
+    next_source: usize,
     objects: Vec<ObjectId>,
     slots: EmitterSlots,
     cached_live: Option<usize>,
@@ -115,6 +116,7 @@ struct ParticleFrames {
 
 #[derive(Default)]
 struct EmitterDraw {
+    source: usize,
     disabled: bool,
     mesh_reach: Option<f32>,
     pending_model: Option<ModelKey>,
@@ -176,8 +178,8 @@ pub(super) fn add_particles(emitters: Vec<(ObjectId, EmitterActor)>, origin: Vec
     for (actor, emitter) in emitters {
         let (objects, name, explosion) = (emitter.objects, emitter.name, emitter.blast);
         let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
-        let (props, draws): (Vec<_>, Vec<_>) = emitter.emitters.into_iter().map(|(p, path)| {
-            let draw = EmitterDraw { disabled: p.disabled, path, ..Default::default() };
+        let (props, draws): (Vec<_>, Vec<_>) = emitter.emitters.into_iter().enumerate().map(|(source, (p, path))| {
+            let draw = EmitterDraw { source, disabled: p.disabled, path, ..Default::default() };
             (p, draw)
         }).unzip();
         t.particles.look_updates.extend((0..draws.len()).map(|index| (actor, index)));
@@ -197,7 +199,7 @@ pub(super) fn add_particles(emitters: Vec<(ObjectId, EmitterActor)>, origin: Vec
         t.times.add("spawned: emitters: log", started);
         let started = std::time::Instant::now();
         let seed = t.particles.actors.len() as u32 + 1;
-        t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, slots: emitter.slots, cached_live: None, bounds: None, zone_box: None, overlay: None, canvas_view: None, repeats: Vec::new(), name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
+        t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, next_source: draws.len(), draws, objects, slots: emitter.slots, cached_live: None, bounds: None, zone_box: None, overlay: None, canvas_view: None, repeats: Vec::new(), name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
         t.times.add("spawned: emitters: simulation", started);
         let started = std::time::Instant::now();
         if let Some(world) = t.play.world_mut() {
@@ -317,12 +319,18 @@ impl Particles {
         Some((self.actors.get_mut(actor)?, index))
     }
 
-    fn apply_commands(&mut self, world: &mut PlayWorld) {
-        let endings = if world.fresh_tick() { Endings::Decide } else { Endings::Hold };
+    fn apply_commands(&mut self, endings: Endings, commands: Vec<ParticleCommand<p2_particles::EmitterProperties>>, beam_ends: &[BeamTargets]) {
         for p in &mut self.actors {
             p.simulation.set_endings(endings);
         }
-        for mut command in world.take_particle_commands() {
+        for beam in beam_ends {
+            let Some(&slot) = self.actor_slots.get(&beam.actor) else { continue };
+            let p = &mut self.actors[slot];
+            for (index, _) in p.objects.iter().enumerate().filter(|&(_, &id)| id == beam.child) {
+                p.simulation.set_beam_hit_actors(index, &beam.locations);
+            }
+        }
+        for mut command in commands {
             let target = match command {
                 ParticleCommand::Reset(e, _)
                 | ParticleCommand::Spawn { emitter: e, .. }
@@ -334,10 +342,16 @@ impl Particles {
             };
             if let Some((particles, index)) = target {
                 particles.cached_live = None;
-                if let ParticleCommand::Reset(_, props) = &mut command {
+                let reset = if let ParticleCommand::Reset(id, props) = &mut command {
                     particles.slots.remap(props);
-                }
+                    beam_ends.iter().find(|beam| beam.child == *id && beam.actor == particles.actor)
+                } else {
+                    None
+                };
                 apply_command(&mut particles.simulation, index, command);
+                if let Some(beam) = reset {
+                    particles.simulation.set_beam_hit_actors(index, &beam.locations);
+                }
             }
         }
     }
@@ -439,14 +453,14 @@ fn update_particles(t: &mut ParticleParams) {
     t.particles.publish_changes(&mut t.drawn);
     let Some(world) = t.play.world_mut() else { return };
     let step = world.take_frame_time();
-    t.particles.apply_commands(world);
+    let endings = if world.fresh_tick() { Endings::Decide } else { Endings::Hold };
+    t.particles.apply_commands(endings, world.take_particle_commands(), world.beam_ends());
     let Some(camera) = t.view.cameras.iter().next() else { return };
     let view = camera_view(camera, world.origin());
     let collision = t.view.statics.as_deref().map(|statics| Arc::clone(statics.world()));
     let lines = world.level_lines();
     let leaves = collision.as_deref().and_then(|world| world.model.as_ref()).filter(|model| !model.leaves.is_empty());
     let mut removed = Vec::new();
-    let beam_ends = world.beam_ends();
     let in_frustum = frustum_test(&t.view.cameras, &t.view.projections, world.origin());
     let origin = world.origin();
     let particles = &mut *t.particles;
@@ -489,9 +503,6 @@ fn update_particles(t: &mut ParticleParams) {
         let live_before_tick = mark_particle_visibility(p, hidden, in_frustum_now);
         if turn.step.is_some() && p.simulation.emitters().iter().any(|e| e.props().use_actor_forces) {
             p.simulation.set_actor_forces(world.actor_forces(p.actor));
-        }
-        for ((_, index), locations) in beam_ends.iter().filter(|((actor, _), _)| *actor == p.actor) {
-            p.simulation.set_beam_hit_actors(*index, locations);
         }
         p.turn = Turn { live_before_tick, ..turn };
         true
@@ -542,12 +553,6 @@ fn update_particles(t: &mut ParticleParams) {
     }
     if !removed.is_empty() {
         particles.index_particle_emitters(0);
-    }
-    let beams = || particles.actors.iter().flat_map(|p| p.simulation.emitters().iter().enumerate().filter(|(_, e)| e.props().beam.end_by == BeamEnd::Actor).map(move |(index, e)| ((p.actor, index), &e.props().beam.end_points)));
-    let mut held = world.beam_tags.iter();
-    let same = beams().all(|(at, points)| held.next().is_some_and(|(key, tags)| *key == at && tags.iter().eq(points.iter().map(|point| &point.actor_tag)))) && held.next().is_none();
-    if !same {
-        world.beam_tags = beams().map(|(at, points)| (at, points.iter().map(|point| point.actor_tag.clone()).collect())).collect();
     }
     for actor in removed {
         world.unwatch(actor);

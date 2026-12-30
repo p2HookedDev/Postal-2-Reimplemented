@@ -117,7 +117,21 @@ impl<L: LoaderRef> Vm<L> {
             .map(|actor| (self.store.location(actor), self.velocity(actor), self.store.read_or(actor, classes::Actor::ForceRadius, 0.0), self.store.read_or(actor, classes::Actor::ForceScale, 0.0)))
     }
 
-    pub(crate) fn emitter_tick(&mut self, actor: ObjectId) -> Result<(), Error> {
+    /// Tags are looked up only when the counts differ, so a cached entry outlives an edit of its tag.
+    pub fn update_beam_hit_list(&mut self, emitter: ObjectId) {
+        if !beam_hit_list_outdated(&self.store, emitter) {
+            return;
+        }
+        let Some(Value::Array(ends)) = self.store.get(emitter, classes::BeamEmitter::BeamEndPoints) else { return };
+        let tag_of = |end: &Value| {
+            let Value::Struct(members) = end else { return None };
+            members.iter().find_map(|member| if let Value::Name(tag) = member { Some(*tag) } else { None })
+        };
+        let hits = ends.iter().map(|end| Value::Object(tag_of(end).and_then(|tag| self.actor_tagged(self.store.name(tag))))).collect();
+        self.store.set_unstamped(emitter, classes::BeamEmitter::HitActors, Value::Array(hits));
+    }
+
+    pub(crate) fn emitter_tick(&mut self, actor: ObjectId, delta: f32) -> Result<(), Error> {
         if !self.store.is_a(actor, Kind::Emitter) || self.store.is_deleted(actor) {
             return Ok(());
         }
@@ -126,12 +140,12 @@ impl<L: LoaderRef> Vm<L> {
         emitters.clear();
         emitters.extend(self.store.objects_of(actor, classes::Emitter::Emitters).flatten());
         own_emitters(&mut self.store, actor, &emitters);
-        let applied = self.apply_report(actor, &emitters);
+        let applied = self.apply_report(actor, &emitters, delta);
         self.actor_fx.emitters.spare = emitters;
         applied
     }
 
-    fn apply_report(&mut self, actor: ObjectId, emitters: &[ObjectId]) -> Result<(), Error> {
+    fn apply_report(&mut self, actor: ObjectId, emitters: &[ObjectId], delta: f32) -> Result<(), Error> {
         let host = &mut self.actor_fx.emitters;
         let Some(&at) = host.report_index.get(&actor) else { return Ok(()) };
         let report = &host.reports[at];
@@ -141,6 +155,13 @@ impl<L: LoaderRef> Vm<L> {
         write_back(&mut self.store, &mut host.disabled, report);
         write_active_particles(&mut self.store, &mut host.active_holds, host.ticks, report);
         let (finished, cylinder) = (report.finished, report.cylinder);
+        // Looking tags up before the start delay ends would miss actors spawned during it.
+        let store = &self.store;
+        let updates = |p: &ParticleReport| !p.all_particles_dead && p.initial_delay <= delta && !store.read_or(p.emitter, classes::ParticleEmitter::Disabled, false);
+        let beams: Vec<_> = report.emitters.iter().filter(|p| store.is_a(p.emitter, Kind::BeamEmitter) && updates(p) && beam_hit_list_outdated(store, p.emitter)).map(|p| p.emitter).collect();
+        for beam in beams {
+            self.update_beam_hit_list(beam);
+        }
         let collide = cylinder.is_some();
         if collide != self.store.read_or(actor, classes::Emitter::ActorForcesEnabled, false) {
             let native = group::Placement::SetCollision;
@@ -183,6 +204,21 @@ impl<L: LoaderRef> Vm<L> {
     }
 }
 
+fn beam_hit_list_outdated(store: &ObjectStore, emitter: ObjectId) -> bool {
+    store.array_len(emitter, classes::BeamEmitter::HitActors) != store.array_len(emitter, classes::BeamEmitter::BeamEndPoints)
+}
+
+pub(crate) fn initialize_particle_fields(store: &mut ObjectStore, emitter: ObjectId) {
+    use classes::{ParticleEmitter as P, SpriteEmitter as S, StripEmitter as T};
+    let max = store.read_or(emitter, P::MaxParticles, 0);
+    let extent = store.vector(emitter, P::ExtentMultiplier);
+    let normal = store.vector(emitter, (S::ProjectionNormal, T::ProjectionNormal));
+    store.set_unstamped(emitter, P::MaxActiveParticles, Value::Int(max));
+    store.set_unstamped(emitter, P::RealExtentMultiplier, Value::Vector(extent));
+    store.set_unstamped(emitter, (S::RealProjectionNormal, T::RealProjectionNormal), Value::Vector(normal.safe_normal()));
+    store.set_unstamped(emitter, P::Initialized, Value::Bool(true));
+}
+
 fn own_emitters(store: &mut ObjectStore, actor: ObjectId, emitters: &[ObjectId]) {
     let fogless = store.read_or(actor, classes::Emitter::DisableFogging, false);
     let mut projectors = false;
@@ -194,10 +230,8 @@ fn own_emitters(store: &mut ObjectStore, actor: ObjectId, emitters: &[ObjectId])
         let real_fogless = fogless || store.read_or(emitter, classes::ParticleEmitter::DisableFogging, false);
         store.set_unstamped(emitter, classes::ParticleEmitter::Owner, Value::Object(Some(actor)));
         if !store.read_or(emitter, classes::ParticleEmitter::Initialized, false) {
-            let max = store.read_or(emitter, classes::ParticleEmitter::MaxParticles, 0);
-            store.set_unstamped(emitter, classes::ParticleEmitter::MaxActiveParticles, Value::Int(max));
+            initialize_particle_fields(store, emitter);
         }
-        store.set_unstamped(emitter, classes::ParticleEmitter::Initialized, Value::Bool(true));
         store.set_unstamped(emitter, classes::ParticleEmitter::RealDisableFogging, Value::Bool(real_fogless));
     }
     store.set_unstamped(actor, classes::Emitter::Initialized, Value::Int(1));

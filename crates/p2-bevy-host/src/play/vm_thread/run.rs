@@ -92,7 +92,7 @@ impl Simulation {
         self.vm.set_stat_time(p2_unreal::StatTime::Hud, started.elapsed());
         let started = Instant::now();
         self.read_after_hud(&mut frame, &job.watched, &job.sounding, photo);
-        self.particles.read_beam_ends(&self.vm, &mut frame.particles, &job.beam_tags);
+        self.particles.read_beam_ends(&mut self.vm, &mut frame.particles, &frame.kept.spawned);
         frame.part("vm read after hud", started);
         self.finish_profile(&mut frame);
         frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };

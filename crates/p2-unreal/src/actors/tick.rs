@@ -27,14 +27,14 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_a(actor, Kind::InternetLink) {
                 return self.link_tick(actor);
             }
-            return if self.store.is_a(actor, Kind::SceneManager) { self.scene_tick(actor, delta) } else { self.emitter_tick(actor) };
+            return if self.store.is_a(actor, Kind::SceneManager) { self.scene_tick(actor, delta) } else { self.emitter_tick(actor, delta) };
         }
         if self.still_rests(actor) {
             if self.store.read_or(actor, classes::Actor::LifeSpan, 0.0) != 0.0 {
                 let delta = self.owner_time(actor, delta);
                 self.age(actor, delta)?;
             }
-            return self.emitter_tick(actor);
+            return self.emitter_tick(actor, delta);
         }
         if !self.fps_pawn_tick(actor, delta)? {
             return Ok(());
@@ -122,7 +122,7 @@ impl<L: LoaderRef> Vm<L> {
             if self.store.is_a(actor, Kind::InternetLink) {
                 self.link_tick(actor)?;
             }
-            self.emitter_tick(actor)
+            self.emitter_tick(actor, delta)
         }
     }
 

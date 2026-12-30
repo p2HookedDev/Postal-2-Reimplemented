@@ -116,6 +116,7 @@ impl Default for DrawnActor {
 
 #[derive(Default)]
 pub struct DrawnEmitter {
+    pub source: Option<usize>,
     pub sprites: Vec<SpriteParticle>,
     pub strip: Vec<StripPoint>,
     pub beams: Vec<Beam>,

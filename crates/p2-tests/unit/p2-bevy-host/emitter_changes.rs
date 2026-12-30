@@ -125,6 +125,60 @@ fn an_empty_emitter_can_receive_children_after_it_is_first_seen() {
 }
 
 #[test]
+fn the_host_uses_the_cached_strip_direction_even_after_it_is_cleared() {
+    use p2_math::Vector;
+    use p2_test_package::{PackageBuilder, PropertyType as Ty};
+    use p2_unreal::{Value, classes::StripEmitter as Strip};
+
+    let mut package = PackageBuilder::new("Fixture");
+    let vector = package.struct_type("Vector");
+    for axis in ["X", "Y", "Z"] {
+        package.property(vector, axis, Ty::Float, 0);
+    }
+    let base = package.class("Actor", None);
+    let owner = package.class("Emitter", Some(base));
+    package.array_property(owner, "Emitters", Ty::Object, 0);
+    let particles = package.class("ParticleEmitter", None);
+    package.property(particles, "Initialized", Ty::Bool, 0);
+    let strip = package.class("StripEmitter", Some(particles));
+    for name in ["ProjectionNormal", "RealProjectionNormal"] {
+        package.property(strip, name, Ty::Struct(vector), 0);
+    }
+    let dir = package.write_to_temp("strip-projection-changes").unwrap();
+    let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load("Fixture").unwrap();
+    let mut vm = Vm::new(std::sync::Arc::new(loader));
+    let [actor, child] = ["Emitter", "StripEmitter"].map(|name| {
+        let class = vm.find_class("Fixture", name).unwrap();
+        vm.new_object(class, None)
+    });
+    let raw = Vector::new(0.0, 3.0, 0.0);
+    assert!(vm.store.set(actor, classes::Emitter::Emitters, Value::Array(vec![Value::Object(Some(child))])));
+    assert!(vm.store.set(child, Strip::ProjectionNormal, Value::Vector(raw)));
+    vm.tick_actor(actor, 0.0).unwrap();
+    let mut values = EmitterValues::default();
+    let mut objects = Vec::new();
+    let mut slots = EmitterSlots::default();
+    let mut simulation = Emitter::new(Default::default(), Vec::new(), 1);
+    let mut sample = |vm: &mut Vm<std::sync::Arc<p2_package::Loader>>| {
+        let changes = values.changes(vm, &[actor], vm.store.stamp());
+        vm.store.next_stamp();
+        assert_eq!(changes.len(), 1);
+        for batch in changes {
+            batch.apply(&mut simulation, &mut objects, &mut slots, |_, _, _, _| {});
+        }
+        let props = simulation.emitters()[0].props();
+        (props.projection_normal, props.real_projection_normal)
+    };
+    assert_eq!(sample(&mut vm), (raw, raw.safe_normal()));
+    let edit = Vector::new(2.0, 0.0, 0.0);
+    assert!(vm.store.set(child, Strip::ProjectionNormal, Value::Vector(edit)));
+    assert_eq!(sample(&mut vm), (edit, raw.safe_normal()));
+    vm.call_native("SetProjectionNormal", Some(child), &mut [Value::Vector(Vector::ZERO)]).unwrap();
+    assert_eq!(sample(&mut vm), (Vector::ZERO, Vector::ZERO));
+}
+
+#[test]
 fn a_live_static_mesh_change_reaches_the_host() {
     use p2_particles::EmitterKind::{Mesh, Sprite};
     use p2_test_package::{PackageBuilder, PropertyType};

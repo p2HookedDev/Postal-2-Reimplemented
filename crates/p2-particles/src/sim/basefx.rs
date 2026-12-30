@@ -98,8 +98,11 @@ impl ParticleEmitter {
     pub(super) fn set_properties(&mut self, props: EmitterProperties) {
         self.sprite_bounds = None;
         let disabled = self.props.disabled;
-        let real_projection_normal =
-            if props.real_projection_normal == Vector::ZERO { self.props.real_projection_normal } else { props.real_projection_normal };
+        let real_projection_normal = if !props.initialized && props.real_projection_normal == Vector::ZERO {
+            self.props.real_projection_normal
+        } else {
+            props.real_projection_normal
+        };
         self.props = EmitterProperties { disabled, real_projection_normal, ..props };
     }
 
@@ -111,16 +114,23 @@ impl ParticleEmitter {
             return Some((bounds.min, bounds.max));
         }
         let world = self.to_world(owner);
-        let (strip, beam) = (self.props.kind == EmitterKind::Strip, self.props.kind == EmitterKind::Beam);
+        let strip = self.props.kind == EmitterKind::Strip;
         let mut bounds = None;
         for (slot, p) in self.particles[..self.active_particles].iter().enumerate().filter(|(_, p)| strip || p.active) {
             let reach = reach * p.size[0].abs().max(p.size[1].abs()).max(p.size[2].abs());
-            if beam {
-                for point in self.beam_points.of_slot(slot) {
-                    grow(&mut bounds, world(point.location), reach);
+            match self.props.kind {
+                EmitterKind::Beam => {
+                    for point in self.beam_points.of_slot(slot) {
+                        grow(&mut bounds, world(point.location), reach);
+                    }
                 }
-            } else {
-                grow(&mut bounds, world(p.location), reach);
+                EmitterKind::Spark => {
+                    for point in self.sparks.points(slot, p.time, self.props.acceleration) {
+                        grow(&mut bounds, world(point), 0.0);
+                    }
+                }
+                EmitterKind::Sprite | EmitterKind::SuperSprite => grow_sprite(&mut bounds, world(p.location), world(p.old_location), reach),
+                EmitterKind::Strip | EmitterKind::Mesh => grow(&mut bounds, world(p.location), reach),
             }
         }
         bounds.map(|Bounds { min, max }| (min, max))
@@ -170,6 +180,13 @@ impl Emitter {
 
     pub fn bounds(&self, index: usize, reach: f32) -> Option<(Vector, Vector)> {
         self.emitters.get(index)?.bounds(self.owner, reach)
+    }
+}
+
+pub(super) fn grow_sprite(bounds: &mut Option<Bounds>, at: Vector, previous: Vector, reach: f32) {
+    grow(bounds, at, reach);
+    if at != previous {
+        grow(bounds, previous + (previous - at), reach);
     }
 }
 

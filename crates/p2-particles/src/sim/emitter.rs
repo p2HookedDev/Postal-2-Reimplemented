@@ -4,7 +4,7 @@ use super::{
 };
 use super::spawn::{spawn_branches, spawn_hits};
 use crate::math::{Rotator, Vector};
-use crate::props::{EmitterProperties, EmitterSettings};
+use crate::props::{EmitterKind, EmitterProperties, EmitterSettings};
 use crate::Rng;
 use p2_math::SRand;
 
@@ -102,13 +102,11 @@ impl Emitter {
         let mut bounds = None;
         let count = self.emitters.len();
         for index in 0..count {
-            let (before, rest) = self.emitters.split_at_mut(index);
-            let Some((e, after)) = rest.split_first_mut() else { break };
+            let e = &mut self.emitters[index];
             if e.props.disabled {
                 continue;
             }
             any_enabled = true;
-            let others = Others { before, after };
             if e.initial_delay != 0.0 {
                 e.initial_delay -= dt;
                 if e.initial_delay > 0.0 {
@@ -118,25 +116,27 @@ impl Emitter {
             }
             e.global_offset = self.global_offset;
             let (ticks_per_second, warmup) = (e.props.warmup_ticks_per_second, e.props.relative_warmup_time);
-            self.hits.spawns.clear();
             self.hits.emitter = index;
             if !e.warmed_up && ticks_per_second != 0.0 && warmup != 0.0 {
                 changed = true;
                 let ticks = (e.props.lifetime_range.center() * warmup * ticks_per_second) as i32;
                 let step = 1.0 / ticks_per_second;
                 for _ in 0..ticks {
-                    e.update(step, &owner, &mut self.rng, &others, collide, &mut self.hits);
+                    self.update_child(index, step, collide);
+                    self.deliver_events(index);
                 }
-                e.warmed_up = true;
+                self.emitters[index].warmed_up = true;
             }
+            let e = &mut self.emitters[index];
             if !e.all_particles_dead {
                 e.inactive_time = if e.inactive { e.inactive_time + dt } else { 0.0 };
                 let limit = e.props.seconds_before_inactive;
                 // A killed emitter must finish draining even if it never returns to view.
                 if e.props.kill_pending || limit == 0.0 || e.inactive_time <= limit {
                     changed = true;
-                    e.update(dt, &owner, &mut self.rng, &others, collide, &mut self.hits);
+                    self.update_child(index, dt, collide);
                 }
+                let e = &mut self.emitters[index];
                 e.inactive = true;
                 all_dead = false;
                 if e.props.use_actor_forces {
@@ -146,20 +146,7 @@ impl Emitter {
                         e.handle_actor_force(force, dt);
                     }
                 }
-                let branches = std::mem::take(&mut e.beam_points.branches);
-                let branch_target = e.props.beam.branch_emitter.map(|target| target.min(count - 1));
-                if !self.hits.spawns.is_empty() {
-                    changed = true;
-                    let scale = e.props.use_spawned_velocity_scale.then_some(e.props.spawned_velocity_scale_range);
-                    let target = e.props.spawn_from_other_emitter.unwrap_or(0).min(count - 1);
-                    spawn_hits(&mut self.emitters, target, &self.hits.spawns, scale, &owner, &mut self.rng);
-                }
-                if let Some(target) = branch_target
-                    && !branches.is_empty()
-                {
-                    changed = true;
-                    spawn_branches(&mut self.emitters, target, &branches, &owner, &mut self.rng);
-                }
+                changed |= self.deliver_events(index);
             } else if e.props.auto_reset && !self.settings.auto_reset {
                 if e.time_till_reset - dt <= 0.0 {
                     changed = true;
@@ -199,6 +186,63 @@ impl Emitter {
         changed
     }
 
+    fn update_child(&mut self, index: usize, dt: f32, collide: &mut Collide) {
+        let (before, rest) = self.emitters.split_at_mut(index);
+        let Some((e, after)) = rest.split_first_mut() else { return };
+        e.update(dt, &self.owner, &mut self.rng, &Others { before, after }, collide, &mut self.hits);
+    }
+
+    fn deliver_events(&mut self, index: usize) -> bool {
+        let last = self.emitters.len() - 1;
+        let e = &mut self.emitters[index];
+        if self.hits.spawns.is_empty() && e.beam_points.branches.is_empty() {
+            return false;
+        }
+        let branch_target = e.props.beam.branch_emitter.map(|target| target.min(last));
+        let mut branches = std::mem::take(&mut e.beam_points.branches);
+        let mut delivered = false;
+        if !self.hits.spawns.is_empty() {
+            delivered = true;
+            let scale = e.props.use_spawned_velocity_scale.then_some(e.props.spawned_velocity_scale_range);
+            let target = e.props.spawn_from_other_emitter.unwrap_or(0).min(last);
+            spawn_hits(&mut self.emitters, target, &self.hits.spawns, scale, &self.owner, &mut self.rng);
+            self.hits.spawns.clear();
+        }
+        if let Some(target) = branch_target
+            && !branches.is_empty()
+            && !self.branches_lead_back(index)
+        {
+            delivered = true;
+            spawn_branches(&mut self.emitters, target, &branches, &self.owner, &mut self.rng);
+        }
+        if self.emitters[index].beam_points.branches.is_empty() {
+            branches.clear();
+            self.emitters[index].beam_points.branches = branches;
+        }
+        delivered
+    }
+
+    // A branch cycle can multiply queued spawns without bound, even across deferred traces.
+    fn branches_lead_back(&self, index: usize) -> bool {
+        let last = self.emitters.len() - 1;
+        let mut at = index;
+        for _ in 0..=last {
+            let props = &self.emitters[at].props;
+            let beam = &props.beam;
+            let amount = beam.branch_spawn_amount;
+            let chance = beam.branch_probability;
+            if props.kind != EmitterKind::Beam || !beam.use_branching || amount.min.max(amount.max) < 1.0 || chance.min.max(chance.max) < 0.0 {
+                return false;
+            }
+            let Some(target) = beam.branch_emitter else { return false };
+            at = target.min(last);
+            if at == index {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn reinitialize(&mut self, index: usize, props: EmitterProperties) {
         if let Some(slot) = self.emitters.get_mut(index) {
             *slot = ParticleEmitter { spawned: slot.spawned, ..ParticleEmitter::new(props, &mut self.rng) };
@@ -236,8 +280,9 @@ impl Emitter {
         if max == 0 {
             return;
         }
-        e.props.start_location_offset = offset;
+        let current = std::mem::replace(&mut e.props.start_location_offset, offset);
         e.spawn_particle(e.particle_index, 0.0, first_update, None, SpawnContext { owner: &owner, rng: &mut self.rng, others: &Others { before, after } });
+        e.props.start_location_offset = current;
         e.advance_slot();
         e.all_particles_dead = false;
     }

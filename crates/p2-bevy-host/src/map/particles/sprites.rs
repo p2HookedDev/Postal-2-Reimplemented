@@ -33,6 +33,11 @@ pub(super) fn fill_draw_buffers(p: &ParticleActor, slot: &mut DrawnActor, seen: 
 
 pub(super) fn fill_geometry(p: &ParticleActor, slot: &mut DrawnActor, was_seen: bool, owner: Owner, view: p2_particles::View) {
     slot.emitters.resize_with(p.draws.len(), Default::default);
+    if !slot.seen && p.liquid == Some(LiquidRole::Trail) {
+        for (emitter, draw) in slot.emitters.iter_mut().zip(&p.draws) {
+            emitter.source = Some(draw.source);
+        }
+    }
     if !slot.seen {
         if was_seen {
             for emitter in &mut slot.emitters {
@@ -53,7 +58,8 @@ pub(super) fn fill_geometry(p: &ParticleActor, slot: &mut DrawnActor, was_seen: 
             slot.emitters[index] = DrawnEmitter::default();
             continue;
         };
-        let DrawnEmitter { sprites, strip, beams, sparks, meshes, shape } = &mut slot.emitters[index];
+        let DrawnEmitter { source, sprites, strip, beams, sparks, meshes, shape } = &mut slot.emitters[index];
+        *source = Some(draw.source);
         let props = emitter.props();
         let facing = (props.use_direction_as != DirectionUsage::None).then(|| Vec3::from_array(props.real_projection_normal.into()).normalize_or_zero());
         *shape = EmitterShape { kind: props.kind, facing, beam_scale: [props.beam.u_scale, props.beam.v_scale], sheets: props.beam.sheets() };

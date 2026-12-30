@@ -19,13 +19,14 @@ struct SparkTrack {
 }
 
 impl SparkTrack {
-    fn segment(&self, time: f32, index: usize, acceleration: Vector) -> [Vector; 2] {
+    fn at(&self, time: f32, steps: usize, acceleration: Vector) -> Vector {
         // The path doubles the acceleration term (no half), as retail draws it.
-        let at = |steps: f32| {
-            let t = (time - steps * self.time_between_segments).max(0.0);
-            self.start_location + self.start_velocity * t + acceleration * t * t
-        };
-        [at(index as f32), at((index + 1) as f32)]
+        let t = (time - steps as f32 * self.time_between_segments).max(0.0);
+        self.start_location + self.start_velocity * t + acceleration * t * t
+    }
+
+    fn segment(&self, time: f32, index: usize, acceleration: Vector) -> [Vector; 2] {
+        [self.at(time, index, acceleration), self.at(time, index + 1, acceleration)]
     }
 }
 
@@ -41,6 +42,10 @@ impl Sparks {
             return Self::default();
         }
         Self { segments: props.spark.segments(), tracks: vec![SparkTrack::default(); slots] }
+    }
+
+    pub(super) fn points(&self, slot: usize, time: f32, acceleration: Vector) -> impl Iterator<Item = Vector> + '_ {
+        self.tracks.get(slot).into_iter().flat_map(move |track| (0..=self.segments).map(move |i| track.at(time, i, acceleration)))
     }
 }
 

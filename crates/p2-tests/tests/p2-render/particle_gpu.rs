@@ -188,7 +188,8 @@ fn fire_sprites_on_the_gpu_match_the_engine() {
     }
 }
 
-mod mesh_emitter_fog {
+mod emitter_drawing {
+    use std::ops::RangeInclusive;
     use std::time::{Duration, Instant};
 
     use bevy::app::App;
@@ -198,16 +199,20 @@ mod mesh_emitter_fog {
     use bevy::color::Color;
     use bevy::ecs::prelude::{Entity, With, World};
     use bevy::image::Image;
+    use bevy::math::Vec3;
     use bevy::mesh::Mesh;
     use bevy::pbr::{DistanceFog, FogFalloff, Material, MeshMaterial3d, StandardMaterial};
     use bevy::prelude::Transform;
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     use bevy::render::view::{DebandDither, Msaa, Tonemapping};
     use p2_bevy_assets::from_bevy;
-    use p2_host::settings::{MODERN_GRAPHICS, Settings};
-    use p2_particles::{DrawStyle, EmitterKind, EmitterProperties, MeshParticle};
+    use p2_host::settings::{MODERN_GRAPHICS, MODERN_PARTICLE_LIGHT, Settings};
+    use p2_particles::{
+        BeamEnd, BeamEndPoint, BeamProperties, DrawStyle, Emitter, EmitterKind, EmitterProperties, EmitterSettings, MeshParticle, Range, RangeVector, ShapeExtend, SparkProperties,
+        View,
+    };
     use p2_render::effects::particle_draw::ParticleDrawPlugin;
-    use p2_render::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, MeshEmitterLook};
+    use p2_render::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook, EmitterShape, MeshEmitterLook};
     use p2_render::effects::particle_material::{ParticleMaterial, ParticlePlugin};
     use p2_render::modern::ModernFlags;
     use p2_render::world::blended::{BlendedMaterial, BlendedPlugin};
@@ -265,25 +270,30 @@ mod mesh_emitter_fog {
         [frame[at], frame[at + 1], frame[at + 2]]
     }
 
-    fn settled(app: &mut App) -> [[[u8; 3]; 2]; 3] {
+    fn still_frame(app: &mut App, ready: impl Fn(&[u8]) -> bool) -> Vec<u8> {
         let start = Instant::now();
-        let (mut last, mut same) = (None, 0);
+        let (mut last, mut same) = (Vec::new(), 0);
         while start.elapsed() < Duration::from_secs(60) {
             app.update();
             let frame = common::CapturedFrame::take(app.world_mut());
             if common::compiling(app) {
-                (last, same) = (None, 0);
+                same = 0;
                 continue;
             }
             let Some(frame) = frame else { continue };
-            let now = ROWS.map(|y| COLUMNS.map(|x| pixel_at(&frame, x, y)));
-            same = if last == Some(now) && !now.as_flattened().contains(&CLEAR) { same + 1 } else { 0 };
-            last = Some(now);
-            if same >= 10 {
-                return now;
+            same = if frame == last { same + 1 } else { 0 };
+            last = frame;
+            if same >= 10 && ready(&last) {
+                return last;
             }
         }
-        panic!("the children never all held still, last {last:?}: {}", common::stuck_pipelines(app));
+        assert!(same >= 10, "the picture never held still: {}", common::stuck_pipelines(app));
+        last
+    }
+
+    fn settled(app: &mut App) -> [[[u8; 3]; 2]; 3] {
+        let children = |frame: &[u8]| ROWS.map(|y| COLUMNS.map(|x| pixel_at(frame, x, y)));
+        children(&still_frame(app, |frame| !children(frame).as_flattened().contains(&CLEAR)))
     }
 
     fn drawn_with<M: Material>(world: &mut World) -> usize {
@@ -358,6 +368,144 @@ mod mesh_emitter_fog {
                 }
                 held = Some((fogless, children));
             }
+        }
+    }
+
+    const WHOLE: [f32; 4] = [-9.0, 9.0, -9.0, 9.0];
+    const KINDS: [(EmitterKind, [u8; 3], [f32; 4], RangeInclusive<usize>); 5] = [
+        (EmitterKind::Sprite, [255, 0, 0], [-4.0, -1.0, 0.5, 3.5], 40..=80),
+        (EmitterKind::SuperSprite, [255; 3], [1.0, 4.0, 0.5, 3.5], 40..=80),
+        (EmitterKind::Strip, [255, 255, 0], WHOLE, 300..=1000),
+        (EmitterKind::Beam, [255, 0, 255], [-4.5, -0.5, -3.0, -1.0], 30..=65),
+        (EmitterKind::Spark, [0, 255, 255], [0.0, 5.0, -2.5, -1.5], 12..=34),
+    ];
+    const ARCH: [[f32; 2]; 4] = [[-7.0, -7.0], [-5.0, 5.0], [5.0, 5.0], [7.0, -7.0]];
+
+    fn near(pixel: [u8; 3], color: [u8; 3]) -> bool {
+        pixel.iter().zip(color).all(|(&a, b)| a.abs_diff(b) <= 2)
+    }
+
+    fn covered(frame: &[u8], color: [u8; 3], [left, right, bottom, top]: [f32; 4]) -> usize {
+        let half_height = DEPTH * std::f32::consts::FRAC_PI_8.tan();
+        let along = |texel: usize| ((texel as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0) * half_height;
+        let pixels = frame.as_chunks::<4>().0.iter().enumerate();
+        pixels
+            .filter(|&(i, &[r, g, b, _])| {
+                let (x, y) = (along(i % SIZE as usize), -along(i / SIZE as usize));
+                (left..=right).contains(&x) && (bottom..=top).contains(&y) && near([r, g, b], color)
+            })
+            .count()
+    }
+
+    fn exactly(v: [f32; 3]) -> RangeVector {
+        let [x, y, z] = v.map(|v| Range::new(v, v));
+        RangeVector { x, y, z }
+    }
+
+    fn simulated() -> Emitter {
+        let at = |x: f32, y: f32| from_bevy([x, y, 0.0]);
+        let on_plane = |[x, y]: [f32; 2]| from_bevy([x, y, -DEPTH]);
+        let [sprite, super_sprite, strip, beam, spark] = KINDS.map(|(kind, color, ..)| EmitterProperties {
+            kind,
+            draw_style: DrawStyle::Regular,
+            disable_fogging: true,
+            max_particles: 1,
+            automatic_initial_spawning: false,
+            initial_particles_per_second: 1.0,
+            lifetime_range: Range::new(100.0, 100.0),
+            seconds_before_inactive: 0.0,
+            start_size_range: RangeVector::splat(1.0, 1.0),
+            color_multiplier_range: exactly(color.map(|c| f32::from(c) / 255.0)),
+            ..EmitterProperties::default()
+        });
+        let line = on_plane([2.5, 2.0]).into();
+        let end = BeamEndPoint { actor_tag: String::new(), offset: exactly(at(3.0, 0.0)), weight: 1.0 };
+        let children = vec![
+            EmitterProperties { start_location_offset: at(-2.5, 2.0).into(), ..sprite },
+            EmitterProperties { location_shape_extend: ShapeExtend::Line, line_start: line, line_end: line, ..super_sprite },
+            EmitterProperties { max_particles: 5, start_size_range: RangeVector::splat(0.7, 0.7), ..strip },
+            EmitterProperties {
+                start_location_offset: at(-4.0, -2.0).into(),
+                start_size_range: RangeVector::splat(0.5, 0.5),
+                beam: BeamProperties { end_by: BeamEnd::Offset, end_points: vec![end], ..BeamProperties::default() },
+                ..beam
+            },
+            EmitterProperties {
+                start_location_offset: at(0.5, -2.0).into(),
+                start_velocity_range: exactly(at(1.0, 0.0)),
+                spark: SparkProperties { time_between_segments_range: Range::new(1.0, 1.0), ..SparkProperties::default() },
+                ..spark
+            },
+        ];
+        let mut simulation = Emitter::new(EmitterSettings::default(), children, 1);
+        for place in [[0.0; 2]].into_iter().chain(ARCH) {
+            simulation.tick(1.0, on_plane(place).into(), [0; 3].into());
+        }
+        simulation
+    }
+
+    fn drawn_child(simulation: &Emitter, index: usize) -> DrawnEmitter {
+        let props = simulation.emitters()[index].props();
+        let shape = EmitterShape { kind: props.kind, facing: None, beam_scale: [props.beam.u_scale, props.beam.v_scale], sheets: props.beam.sheets() };
+        let mut drawn = DrawnEmitter { shape, ..DrawnEmitter::default() };
+        if matches!(props.kind, EmitterKind::Sprite | EmitterKind::SuperSprite) {
+            let view = View { location: [0.0; 3].into(), right: from_bevy([1.0, 0.0, 0.0]).into(), up: from_bevy([0.0, 1.0, 0.0]).into() };
+            drawn.sprites.extend(simulation.sprites(index, view));
+        }
+        simulation.strip_into(index, &mut drawn.strip);
+        simulation.beams_into(index, &mut drawn.beams);
+        simulation.sparks_into(index, &mut drawn.sparks);
+        drawn
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn simulated_sprites_strips_beams_and_sparks_draw_in_place_then_clear() {
+        let mut app = scene();
+        let simulation = simulated();
+        let world = app.world_mut();
+        let texture = solid(world, [255; 3]).image;
+        let parent = world.spawn((Transform::default(), Visibility::default())).id();
+        let emitters = (0..KINDS.len()).map(|index| drawn_child(&simulation, index)).collect();
+        world.resource_mut::<DrawnParticles>().actors = vec![DrawnActor { parent, seen: true, drawn: true, eye: Some(Vec3::ZERO), emitters, ..DrawnActor::default() }];
+        let pixels = (SIZE * SIZE) as usize;
+
+        for look in [Look::Classic, Look::Modern] {
+            if look == Look::Modern {
+                app.insert_resource(ModernFlags { bits: 1, ..Default::default() });
+                app.insert_resource(Settings::read(|query| match query {
+                    MODERN_GRAPHICS => "True".to_owned(),
+                    MODERN_PARTICLE_LIGHT => "False".to_owned(),
+                    _ => String::new(),
+                }));
+            }
+            let born = (0..).zip(simulation.emitters()).map(|(order, child)| EmitterLook {
+                parent,
+                order,
+                after_serial: 0,
+                image: texture.clone(),
+                props: child.props().clone(),
+                name: String::new(),
+                fogless: false,
+            });
+            app.world_mut().resource_mut::<DrawnParticles>().born.extend(born);
+            let frame = still_frame(&mut app, |frame| KINDS.iter().all(|(_, color, ..)| covered(frame, *color, WHOLE) > 0));
+            let mut total = covered(&frame, CLEAR, WHOLE);
+            for (kind, color, region, expected) in KINDS {
+                let (inside, all) = (covered(&frame, color, region), covered(&frame, color, WHOLE));
+                assert!(expected.contains(&inside), "{look:?} {kind:?}: {inside} pixels in its place, expected {expected:?}, {all} in the picture");
+                assert_eq!(inside, all, "{look:?} {kind:?} is drawn outside its place");
+                total += all;
+            }
+            assert_eq!(total, pixels, "{look:?}: pixels of no child's colour");
+            let strip_at = |y| near(pixel_at(&frame, 0.0, y), [255, 255, 0]);
+            assert_eq!((strip_at(5.0), strip_at(6.4)), (look == Look::Classic, look == Look::Modern), "{look:?}: the strip's top, straight and curved");
+
+            app.world_mut().resource_mut::<DrawnParticles>().cleared.extend((0..).take(KINDS.len()).map(|order| (parent, order)));
+            let frame = still_frame(&mut app, |frame| covered(frame, CLEAR, WHOLE) == pixels);
+            assert_eq!(covered(&frame, CLEAR, WHOLE), pixels, "{look:?}: something is left of the cleared children");
+            let world = app.world_mut();
+            assert_eq!(world.query::<&TranslucentDraw>().iter(world).count(), 0, "{look:?}: a cleared child keeps its mesh");
         }
     }
 }

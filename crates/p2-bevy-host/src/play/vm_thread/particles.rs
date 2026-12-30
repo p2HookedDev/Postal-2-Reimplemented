@@ -1,25 +1,57 @@
 use super::*;
 use p2_unreal::classes;
 
+#[cfg(test)]
+#[path = "../../../../p2-tests/unit/p2-bevy-host/play/vm_thread/particles.rs"]
+mod tests;
+
 impl ParticleReads {
     pub(super) fn new(vm: &Vm<Arc<Loader>>) -> Self {
         Self {
             emitter_values: crate::emitter_changes::EmitterValues::default(),
-            beam_actors: FxHashMap::default(),
+            actor_beams: FxHashSet::default(),
             fluid_surfaces: vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::FluidSurfaceInfo) && !vm.store.is_deleted(actor)).collect(),
             emitterless: FxHashSet::default(),
         }
     }
 
-    pub(super) fn read_beam_ends(&mut self, vm: &Vm<Arc<Loader>>, frame: &mut ParticleFrame, requests: &[((ObjectId, usize), Vec<String>)]) {
-        for (request, tags) in requests {
-            let found = self.beam_actors.entry(*request).or_default();
-            if found.len() != tags.len() {
-                *found = tags.iter().map(|tag| vm.actor_tagged(tag)).collect();
+    pub(super) fn read_beam_ends(&mut self, vm: &mut Vm<Arc<Loader>>, frame: &mut ParticleFrame, spawned: &[Spawned]) {
+        let mut observe = |actor, child, props: &EmitterProperties| {
+            if props.kind != p2_particles::EmitterKind::Beam {
+                return;
             }
-            let locations = found.iter().map(|&actor| actor.filter(|&actor| !vm.store.is_deleted(actor)).map(|actor| vm.store.vector(actor, classes::Actor::Location))).collect();
-            frame.beam_ends.push((*request, locations));
+            if props.beam.end_by == p2_particles::BeamEnd::Actor {
+                self.actor_beams.insert((actor, child));
+                let delay = props.initial_delay_range;
+                if !props.disabled && delay.min.max(delay.max) <= 0.0 {
+                    vm.update_beam_hit_list(child);
+                }
+            } else {
+                self.actor_beams.remove(&(actor, child));
+            }
+        };
+        for new in spawned {
+            if let Some(group) = &new.emitter {
+                for (&child, (props, _)) in group.objects.iter().zip(&group.emitters) {
+                    observe(new.actor, child, props);
+                }
+            }
         }
+        for batch in &frame.emitter_changes {
+            for child in &batch.children {
+                observe(batch.actor, child.object, &child.props);
+            }
+        }
+        self.actor_beams.retain(|&(actor, child)| {
+            if vm.store.is_deleted(actor) || !vm.store.objects_of(actor, classes::Emitter::Emitters).any(|id| id == Some(child)) {
+                return false;
+            }
+            let locations = vm.store.objects_of(child, classes::BeamEmitter::HitActors)
+                .map(|hit| hit.filter(|&target| !vm.store.is_deleted(target)).map(|target| vm.store.vector(target, classes::Actor::Location)))
+                .collect();
+            frame.beam_ends.push(BeamTargets { actor, child, locations });
+            true
+        });
     }
 
     pub(super) fn update_fluids(&mut self, vm: &Vm<Arc<Loader>>, new: &[ObjectId], frame: &mut ParticleFrame) {

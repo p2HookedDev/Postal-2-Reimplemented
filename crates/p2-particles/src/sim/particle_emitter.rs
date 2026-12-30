@@ -38,7 +38,9 @@ impl ParticleEmitter {
     }
 
     pub(super) fn new(mut props: EmitterProperties, rng: &mut Rng) -> Self {
-        props.real_projection_normal = props.projection_normal.safe_normal();
+        if !props.initialized {
+            props.real_projection_normal = props.projection_normal.safe_normal();
+        }
         let slots = usize::try_from(props.max_particles).unwrap_or(0).min(MAX_PARTICLE_SLOTS);
         let beam_points = BeamPoints::new(&props, slots);
         let sparks = super::spark::Sparks::new(&props, slots);
@@ -139,7 +141,8 @@ impl ParticleEmitter {
             if p.size != p.start_size {
                 return BoundsReuse::Scaling;
             }
-            if !p.stopped && !p.fresh && (self.props.use_collision_planes || p.velocity != Vector::ZERO || self.props.acceleration != Vector::ZERO) {
+            let moved = p.location != p.old_location;
+            if !p.stopped && !p.fresh && (moved || self.props.use_collision_planes || p.velocity != Vector::ZERO || self.props.acceleration != Vector::ZERO) {
                 return BoundsReuse::Moving;
             }
         }
@@ -282,7 +285,7 @@ impl ParticleEmitter {
                 live += 1;
                 let at = to_world(p.location);
                 if sprite {
-                    super::basefx::grow(&mut visual, at, 2.0 * p.size[0].abs().max(p.size[1].abs()).max(p.size[2].abs()));
+                    super::basefx::grow_sprite(&mut visual, at, p.old_location, 2.0 * p.size[0].abs().max(p.size[1].abs()).max(p.size[2].abs()));
                 }
                 bounds = union_box(bounds, Some((at, at)));
             }

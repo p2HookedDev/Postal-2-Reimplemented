@@ -150,7 +150,6 @@ pub(super) struct Job {
     pub(super) sounding: Vec<ObjectId>,
     pub(super) emitter_reports: Vec<p2_unreal::emitter::EmitterReport>,
     pub(super) vm_profile: VmProfile,
-    pub(super) beam_tags: Arc<[((ObjectId, usize), Vec<String>)]>,
     pub(super) movie_status: Vec<MovieStatus>,
     pub(super) sight: Option<FrameSight>,
 }
@@ -218,7 +217,7 @@ pub(super) struct LightReads {
 
 pub(super) struct ParticleReads {
     emitter_values: crate::emitter_changes::EmitterValues,
-    beam_actors: FxHashMap<(ObjectId, usize), Vec<Option<ObjectId>>>,
+    actor_beams: FxHashSet<(ObjectId, ObjectId)>,
     fluid_surfaces: Vec<ObjectId>,
     emitterless: FxHashSet<String>,
 }

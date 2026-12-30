@@ -55,6 +55,12 @@ pub struct VertexChannel {
     pub fraction: f32,
 }
 
+pub struct BeamTargets {
+    pub actor: ObjectId,
+    pub child: ObjectId,
+    pub locations: Vec<Option<Vector>>,
+}
+
 pub struct Spawned {
     pub actor: ObjectId,
     pub mesh: Option<MeshActor>,
@@ -89,7 +95,6 @@ pub struct PlayWorld {
     pub(super) followed: FxHashSet<ObjectId>,
     pub(super) visible: FxHashSet<ObjectId>,
     pub(super) watched: FxHashSet<ObjectId>,
-    pub(crate) beam_tags: Arc<[((ObjectId, usize), Vec<String>)]>,
     pub(crate) emitter_reports: Vec<p2_unreal::emitter::EmitterReport>,
     pub(crate) movie_status: Vec<MovieStatus>,
     pub(super) level_lines: Arc<p2_collision::LineOverlay>,
@@ -162,7 +167,6 @@ impl PlayWorld {
             attached: FxHashSet::default(),
             origin: -center,
             followed: FxHashSet::default(),
-            beam_tags: Arc::new([]),
             emitter_reports: Vec::new(),
             movie_status: Vec::new(),
             level_lines: Arc::default(),

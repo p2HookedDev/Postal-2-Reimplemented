@@ -1,7 +1,7 @@
 use super::{StripOrder, start_location};
 use crate::math::Vector;
 use crate::props::{Range, RangeVector, StartLocationShape, VelocityDirection};
-use crate::{CoordinateSystem, Emitter, EmitterKind, EmitterProperties, EmitterSettings, Owner, Rng, ShapeExtend};
+use crate::{BoundsReuse, CoordinateSystem, Emitter, EmitterKind, EmitterProperties, EmitterSettings, Owner, ParticleEmitter, Rng, ShapeExtend};
 
 #[test]
 fn strip_runs_from_the_nozzle_along_the_arc() {
@@ -101,6 +101,115 @@ fn bounds_surround_the_particles_as_drawn_at_any_owner() {
             assert_eq!(particle.bounds(ticked, reach), emitter.bounds(0, reach));
             assert_eq!(particle.bounds(moved, reach) != emitter.bounds(0, reach), relative, "{coordinate_system:?}");
         }
+    }
+}
+
+fn flying(kind: EmitterKind, speed: f32) -> EmitterProperties {
+    EmitterProperties {
+        kind,
+        max_particles: 1,
+        automatic_initial_spawning: false,
+        initial_particles_per_second: 1000.0,
+        respawn_dead_particles: false,
+        lifetime_range: Range::new(5.0, 5.0),
+        start_velocity_range: RangeVector { x: Range::new(speed, speed), ..RangeVector::default() },
+        start_size_range: RangeVector::splat(10.0, 10.0),
+        seconds_before_inactive: 0.0,
+        ..EmitterProperties::default()
+    }
+}
+
+fn around(at: Vector, reach: f32) -> (Vector, Vector) {
+    let reach = Vector::from([reach; 3]);
+    (at - reach, at + reach)
+}
+
+fn assert_holds_every_display(e: &ParticleEmitter, owner: Owner) {
+    let Some((min, max)) = e.bounds(owner, 2.0) else {
+        assert_eq!(e.live_particles(), 0);
+        return;
+    };
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let rolled = crate::View { right: [0.0, half, half].into(), up: [0.0, -half, half].into(), ..crate::View::default() };
+    for sprite in e.sprites(owner, rolled) {
+        for shown in [-1.0, -0.25, 0.0, 0.5, 1.0] {
+            let at = sprite.previous + (sprite.location - sprite.previous) * shown;
+            for corner in [sprite.up + sprite.right, sprite.up - sprite.right].into_iter().flat_map(|side| [at + side, at - side]) {
+                assert!((0..3).all(|axis| min[axis] <= corner[axis] && corner[axis] <= max[axis]), "{shown}: {corner:?} outside {min:?} {max:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn bounds_hold_fast_sprites_wherever_the_host_draws_them() {
+    let ticked = Owner { location: [100.0, 20.0, 0.0].into(), rotation: [2000, 9000, 0].into(), ..Owner::default() };
+    let moved = Owner { location: [-400.0, 60.0, 8.0].into(), rotation: [4000, 16384, 9000].into(), ..ticked };
+    for kind in [EmitterKind::Sprite, EmitterKind::SuperSprite] {
+        for coordinate_system in [CoordinateSystem::Independent, CoordinateSystem::Absolute, CoordinateSystem::Relative] {
+            let props = EmitterProperties {
+                coordinate_system,
+                max_particles: 3,
+                initial_particles_per_second: 10.0,
+                lifetime_range: Range::new(0.5, 0.5),
+                acceleration: [0.0, 0.0, -950.0].into(),
+                ..flying(kind, 3000.0)
+            };
+            let mut emitter = Emitter::new(EmitterSettings::default(), vec![props], 1);
+            let mut live = Vec::new();
+            for _ in 0..70 {
+                emitter.tick_owner(1.0 / 60.0, ticked);
+                let e = &mut emitter.emitters[0];
+                live.push(e.live_particles());
+                assert_eq!(e.sprite_bounds.is_some(), coordinate_system != CoordinateSystem::Relative && e.live_particles() > 0);
+                let mut walked = e.clone();
+                walked.sprite_bounds = None;
+                for owner in [ticked, moved] {
+                    assert_holds_every_display(e, owner);
+                    assert_eq!(e.bounds(owner, 2.0), walked.bounds(owner, 2.0), "{kind:?} {coordinate_system:?}");
+                }
+                e.set_disabled(true);
+                assert_eq!(e.bounds(ticked, 2.0), None);
+                e.set_disabled(false);
+            }
+            live.dedup();
+            assert_eq!(live, [0, 1, 2, 3, 2, 1, 0], "{kind:?} {coordinate_system:?}");
+            assert_eq!(emitter.bounds(0, 2.0), None);
+        }
+    }
+}
+
+#[test]
+fn a_sprite_that_comes_to_rest_loses_its_last_step_before_its_box_is_reused() {
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![flying(EmitterKind::Sprite, 640.0)], 1);
+    let tick = |emitter: &mut Emitter| emitter.tick(1.0 / 64.0, Vector::ZERO, [0; 3].into());
+    tick(&mut emitter);
+    tick(&mut emitter);
+    let at = emitter.emitters[0].particles[0].location;
+    let (min, max) = emitter.bounds(0, 2.0).unwrap();
+    let expected = (at - Vector::from([40.0, 20.0, 20.0]), at + Vector::from([20.0; 3]));
+    assert!((min - expected.0).size() < 1e-3 && (max - expected.1).size() < 1e-3, "{min:?} {max:?} {expected:?}");
+    assert_eq!(emitter.bounding_box(), Some((at, at)));
+    emitter.emitters[0].particles[0].velocity = Vector::ZERO;
+    for reuse in [BoundsReuse::Moving, BoundsReuse::Reused, BoundsReuse::Reused] {
+        tick(&mut emitter);
+        assert_eq!(emitter.emitters[0].bounds_reuse(), reuse);
+        assert_eq!(emitter.emitters[0].particles[0].location, at);
+        assert_eq!(emitter.bounds(0, 2.0), Some(around(at, 20.0)));
+        assert_eq!(emitter.bounding_box(), Some((at, at)));
+    }
+}
+
+#[test]
+fn strips_and_meshes_are_bounded_at_their_newest_place_alone() {
+    for kind in [EmitterKind::Strip, EmitterKind::Mesh] {
+        let mut emitter = Emitter::new(EmitterSettings::default(), vec![flying(kind, 640.0)], 1);
+        for _ in 0..2 {
+            emitter.tick(1.0 / 64.0, Vector::ZERO, [0; 3].into());
+        }
+        let p = emitter.emitters[0].particles[0];
+        assert_ne!(p.location, p.old_location, "{kind:?}");
+        assert_eq!(emitter.bounds(0, 2.0), Some(around(p.location, 20.0)), "{kind:?}");
     }
 }
 
@@ -243,6 +352,35 @@ fn set_properties_keeps_particles() {
     emitter.set_properties(0, EmitterProperties { start_size_range: RangeVector::splat(50.0, 50.0), max_particles: 50, ..props });
     assert_eq!(emitter.emitters()[0].live_particles(), live);
     assert_eq!(emitter.emitters()[0].props().start_size_range, RangeVector::splat(50.0, 50.0));
+}
+
+fn initialized_projection(raw: [f32; 3], cached: [f32; 3]) -> EmitterProperties {
+    use crate::PropertyValue;
+    let vector = |values: [f32; 3]| Some(PropertyValue::Struct(values.map(PropertyValue::Float).into()));
+    EmitterProperties::from_lookup(|name| match name {
+        "Initialized" => Some(PropertyValue::Bool(true)),
+        "ProjectionNormal" => vector(raw),
+        "RealProjectionNormal" => vector(cached),
+        _ => None,
+    })
+}
+
+#[test]
+fn initialized_projection_survives_a_raw_edit_before_the_first_snapshot() {
+    let cached = [0.0, -1.0, 0.0];
+    let props = initialized_projection([1.0, 0.0, 0.0], cached);
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![props], 1);
+    assert_eq!(emitter.emitters()[0].props().real_projection_normal, Vector::from(cached));
+    emitter.reinitialize(0, initialized_projection([0.0, 0.0, 2.0], [0.0; 3]));
+    assert_eq!(emitter.emitters()[0].props().real_projection_normal, Vector::ZERO);
+}
+
+#[test]
+fn setting_projection_to_zero_clears_the_previous_direction() {
+    let props = initialized_projection([0.0, 3.0, 0.0], [0.0, 1.0, 0.0]);
+    let mut emitter = Emitter::new(EmitterSettings::default(), vec![props], 1);
+    emitter.set_properties(0, initialized_projection([0.0; 3], [0.0; 3]));
+    assert_eq!(emitter.emitters()[0].props().real_projection_normal, Vector::ZERO);
 }
 
 #[test]

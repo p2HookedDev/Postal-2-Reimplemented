@@ -97,6 +97,7 @@ impl EmitterProperties {
         read!(lookup, "UseDirectionAs", p.use_direction_as, by_index(DirectionUsage::BY_INDEX, DirectionUsage::None));
         read!(lookup, "ProjectionNormal", p.projection_normal, v3);
         read!(lookup, "RealProjectionNormal", p.real_projection_normal, v3);
+        read!(lookup, "Initialized", p.initialized, b);
         read!(lookup, "UseCollision", p.use_collision, b);
         read!(lookup, "UseCollisionPlanes", p.use_collision_planes, b);
         read!(lookup, "CollisionPlanes", p.collision_planes, |v: &PropertyValue| Some(v.members().iter().filter_map(PropertyValue::floats::<4>).collect()));

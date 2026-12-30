@@ -41,6 +41,7 @@ const RESIZE: &str = "SetMaxParticles";
 const SPAWN: &str = "SpawnParticle";
 const TRAIL: &str = "SpawnParticleLength";
 const FORCE: &str = "ForceSpawn";
+const PROJECT: &str = "SetProjectionNormal";
 
 fn emitter_vm(folder: &str) -> (TestVm, ObjectId, ObjectId, ObjectId) {
     use p2_test_package::{PackageBuilder, PropertyType as Ty};
@@ -163,13 +164,49 @@ fn particle_spawn_uses_allocated_slots_and_wraps_across_calls() {
 }
 
 #[test]
+fn first_tick_caches_projection_and_extent_until_the_native_updates_them() {
+    use classes::{ParticleEmitter as P, SpriteEmitter as S, StripEmitter as T};
+    let (mut vm, actor, strip, sprite) = emitter_vm("particles-first-projection");
+    let children = [strip, sprite];
+    let raw = (S::ProjectionNormal, T::ProjectionNormal);
+    let cached = (S::RealProjectionNormal, T::RealProjectionNormal);
+    let normal = Vector::new(0.0, -4.0, 0.0);
+    let extent = Vector::new(2.0, 3.0, 4.0);
+    vm.store.set(actor, classes::Emitter::Emitters, Value::Array(children.map(|id| Value::Object(Some(id))).into()));
+    for child in children {
+        vm.store.set_vector(child, raw, normal);
+        vm.store.set_vector(child, P::ExtentMultiplier, extent);
+    }
+    vm.emitter_tick(actor, 0.0).unwrap();
+    for child in children {
+        assert!(vm.store.read_or(child, P::Initialized, false));
+        assert_eq!(vm.store.vector(child, cached), normal.safe_normal());
+        assert_eq!(vm.store.vector(child, P::RealExtentMultiplier), extent);
+        vm.store.set_vector(child, raw, extent);
+        vm.store.set_vector(child, P::ExtentMultiplier, normal);
+    }
+    vm.emitter_tick(actor, 0.0).unwrap();
+    for child in children {
+        assert_eq!(vm.store.vector(child, cached), normal.safe_normal());
+        assert_eq!(vm.store.vector(child, P::RealExtentMultiplier), extent);
+        vm.call_native(PROJECT, Some(child), &mut [Value::Vector(Vector::ZERO)]).unwrap();
+    }
+    vm.emitter_tick(actor, 0.0).unwrap();
+    for child in children {
+        assert_eq!(vm.store.vector(child, raw), Vector::ZERO);
+        assert_eq!(vm.store.vector(child, cached), Vector::ZERO);
+    }
+    assert!(commands(&vm).is_empty());
+}
+
+#[test]
 fn particle_resize_resets_transients_and_keeps_raw_and_normalized_projections() {
     use classes::{ParticleEmitter as P, SpriteEmitter as S, StripEmitter as T};
     let (mut vm, actor, strip, sprite) = emitter_vm("particles-resize");
     let extent = Vector::new(1.0, 2.0, 3.0);
     let raw = Vector::new(0.0, -4.0, 0.0);
     for child in [strip, sprite] {
-        let project = |vm: &mut TestVm, v| vm.call_native("SetProjectionNormal", Some(child), &mut [Value::Vector(v)]).unwrap();
+        let project = |vm: &mut TestVm, v| vm.call_native(PROJECT, Some(child), &mut [Value::Vector(v)]).unwrap();
         let normal = (S::RealProjectionNormal, T::RealProjectionNormal);
         project(&mut vm, raw);
         assert_eq!(vm.store.vector(child, (S::ProjectionNormal, T::ProjectionNormal)), raw);

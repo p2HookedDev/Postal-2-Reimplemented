@@ -101,7 +101,7 @@ pub(in crate::play) struct RenderFrame {
 pub(in crate::play) struct ParticleFrame {
     pub(in crate::play) retired_reports: Vec<p2_unreal::emitter::EmitterReport>,
     pub(in crate::play) forces: Vec<(ObjectId, Arc<[ActorForce]>)>,
-    pub(in crate::play) beam_ends: Vec<((ObjectId, usize), Vec<Option<Vector>>)>,
+    pub(in crate::play) beam_ends: Vec<BeamTargets>,
     pub(in crate::play) fluid_touchers: Vec<(ObjectId, Vec<p2_particles::FluidToucher>)>,
     pub(in crate::play) commands: Vec<ParticleCommand<EmitterProperties>>,
     pub(in crate::play) plings: Vec<p2_unreal::FluidPling>,

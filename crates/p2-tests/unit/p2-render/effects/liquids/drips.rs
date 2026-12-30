@@ -48,9 +48,8 @@ fn a_leak_pours_an_unbroken_thread_that_feeds_the_pool_and_hops_where_it_lands()
     assert!(count(&air, None) <= before, "a stopped leak pours nothing");
 }
 
-#[test]
-fn a_ceiling_trail_lets_each_new_drip_fall_whole_into_the_pool_and_hop() {
-    let sprite = |serial: u32, fallen: f32| SpriteParticle {
+fn sprite(serial: u32, fallen: f32) -> SpriteParticle {
+    SpriteParticle {
         location: Vector::new(0.0, 0.0, 100.0 - fallen),
         previous: Vector::new(0.0, 0.0, 100.0),
         size: [2.0; 2],
@@ -60,7 +59,37 @@ fn a_ceiling_trail_lets_each_new_drip_fall_whole_into_the_pool_and_hop() {
         uv: [0.0, 0.0, 1.0, 1.0],
         blend: None,
         serial,
+    }
+}
+
+#[test]
+fn a_hidden_trail_does_not_drop_the_same_particle_twice() {
+    let emitter = DrawnEmitter { sprites: vec![sprite(7, 0.1)], ..Default::default() };
+    let mut drawn = bleeding(LiquidRole::Trail, None, vec![emitter]);
+    let mut air = AirLiquids::default();
+    for visible in [true, false, true] {
+        drawn.actors[0].drawn = visible;
+        run(&mut air, &drawn, 1);
+    }
+    assert_eq!(count(&air, None), 1);
+}
+
+#[test]
+fn ceiling_drips_follow_their_source_across_reorders_and_start_over_on_replacement() {
+    let emitter = |source, serial| DrawnEmitter { source: Some(source), sprites: vec![sprite(serial, 0.1)], ..Default::default() };
+    let mut air = AirLiquids::default();
+    let mut show = |children| {
+        run(&mut air, &bleeding(LiquidRole::Trail, None, children), 1);
+        (count(&air, None), air.drips.ceilings.len())
     };
+    assert_eq!(show(vec![emitter(0, 51), emitter(1, 2)]), (2, 2));
+    assert_eq!(show(vec![emitter(1, 2), emitter(0, 51)]), (2, 2));
+    assert_eq!(show(vec![emitter(1, 3), emitter(2, 1)]), (4, 2));
+    assert_eq!(show(vec![]), (4, 0));
+}
+
+#[test]
+fn a_ceiling_trail_lets_each_new_drip_fall_whole_into_the_pool_and_hop() {
     let emitter = DrawnEmitter { sprites: vec![sprite(0, 0.0), sprite(1, 0.1), sprite(2, 30.0)], ..DrawnEmitter::default() };
     let drawn = bleeding(LiquidRole::Trail, None, vec![emitter]);
     let mut air = AirLiquids::default();

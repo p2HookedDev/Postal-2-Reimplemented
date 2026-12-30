@@ -24,6 +24,12 @@ fn pool(kind: EmitterKind) -> (Particles, ObjectId, ObjectId) {
 fn live_emitter_slots_move_their_particles_disabled_edges_and_draws_together() {
     let (mut particles, actor, old) = pool(EmitterKind::Sprite);
     let new = ObjectId::from_index(3);
+    particles.actors[0].liquid = Some(LiquidRole::Trail);
+    let sources = |p: &ParticleActor| {
+        let mut slot = DrawnActor::default();
+        fill_draw_buffers(p, &mut slot, p.turn.seen, p2_particles::View::default());
+        slot.emitters.iter().map(|e| e.source.unwrap()).collect::<Vec<_>>()
+    };
     let original = particles.actors[0].simulation.emitters()[0].props().clone();
     let props = EmitterProperties { disabled: true, add_location_from_other_emitter: Some(2), ..original.clone() };
     let layout = |order: Vec<Option<ObjectId>>| {
@@ -46,6 +52,7 @@ fn live_emitter_slots_move_their_particles_disabled_edges_and_draws_together() {
     let p = &mut particles.actors[0];
     assert!(p.removal == Removal::Running && p.bounds.is_none());
     assert_eq!(p.objects, [new, old]);
+    assert_eq!(sources(p), [1, 0]);
     assert!(p.draws[0].disabled && !p.draws[1].disabled);
     assert_eq!(p.simulation.emitters()[0].props().add_location_from_other_emitter, Some(1));
     assert_eq!(p.simulation.emitters()[1].live_particles(), 1);
@@ -61,6 +68,7 @@ fn live_emitter_slots_move_their_particles_disabled_edges_and_draws_together() {
     particles.change_looks(vec![layout(vec![Some(old), Some(new)])], vec![]);
     let p = &mut particles.actors[0];
     assert!(!p.draws[0].disabled && p.draws[1].disabled);
+    assert_eq!(sources(p), [0, 1]);
     sync_disabled(p, &[true, false]);
     assert!(p.simulation.emitters()[0].props().disabled && !p.simulation.emitters()[1].props().disabled);
     assert_eq!(particles.particle_emitter(new).unwrap().1, 1);
@@ -76,6 +84,7 @@ fn live_emitter_slots_move_their_particles_disabled_edges_and_draws_together() {
     particles.change_looks(vec![layout(vec![Some(old)])], vec![]);
     let drawn = show(&mut particles);
     assert_eq!(drawn.born[0].after_serial, 0);
+    assert_eq!(sources(&particles.actors[0]), [2]);
     assert_eq!(particles.actors[0].simulation.emitters()[0].live_particles(), 0);
 }
 

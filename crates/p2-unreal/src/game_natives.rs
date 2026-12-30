@@ -100,14 +100,8 @@ impl<L: LoaderRef> Vm<L> {
         for field in [P::AllParticlesDead, P::WarmedUp] {
             self.store.set(emitter, field, Value::Bool(false));
         }
-        let extent = self.store.vector(emitter, P::ExtentMultiplier);
-        self.store.set_vector(emitter, P::RealExtentMultiplier, extent);
         self.store.set(emitter, P::Owner, Value::Object(None));
-        let max = self.store.read_or(emitter, P::MaxParticles, 0);
-        self.store.set(emitter, P::MaxActiveParticles, Value::Int(max));
-        self.store.set(emitter, P::Initialized, Value::Bool(true));
-        let normal = self.store.vector(emitter, (classes::SpriteEmitter::ProjectionNormal, classes::StripEmitter::ProjectionNormal)).safe_normal();
-        self.store.set_vector(emitter, (classes::SpriteEmitter::RealProjectionNormal, classes::StripEmitter::RealProjectionNormal), normal);
+        crate::emitter::initialize_particle_fields(&mut self.store, emitter);
         self.host.commands.push(HostCommand::Particle(ParticleCommand::Reset(emitter, ())));
     }
 

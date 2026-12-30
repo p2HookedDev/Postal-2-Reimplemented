@@ -115,6 +115,7 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         actor,
         simulation,
         parent,
+        next_source: draws.len(),
         draws,
         objects: Vec::new(),
         slots: EmitterSlots::default(),
@@ -196,6 +197,31 @@ fn sprite_emitter_app() -> bevy::app::App {
 fn step_frame(app: &mut bevy::app::App) {
     app.world_mut().resource_mut::<Play>().world_mut().expect("a world").present_step(1.0 / 120.0);
     app.update();
+}
+
+#[test]
+fn direct_beam_spawns_use_the_current_childs_target_even_after_a_reset() {
+    use p2_particles::{BeamEnd, BeamEndPoint, BeamProperties, EmitterProperties, EmitterSettings};
+    use p2_unreal::ParticleSpawn;
+    let [actor, a, b] = [1, 2, 3].map(ObjectId::from_index);
+    let point = BeamEndPoint { actor_tag: "Lamp".into(), offset: RangeVector::default(), weight: 1.0 };
+    let beam = BeamProperties { end_by: BeamEnd::Actor, end_points: vec![point], ..Default::default() };
+    let props = EmitterProperties { kind: EmitterKind::Beam, beam, automatic_initial_spawning: false, max_particles: 1, ..Default::default() };
+    let simulation = Emitter::new(EmitterSettings::default(), vec![props.clone(), props.clone()], 1);
+    let mut group = particle_actor(actor, Entity::PLACEHOLDER, simulation, vec![EmitterDraw::default(), EmitterDraw::default()]);
+    group.objects = vec![b, a];
+    let mut particles = Particles { actors: vec![group], ..Default::default() };
+    particles.index_particle_emitters(0);
+    let targets = [(a, Vector::new(30.0, 0.0, 5.0)), (b, Vector::new(0.0, 60.0, 10.0))]
+        .map(|(child, at)| BeamTargets { actor, child, locations: vec![Some(at)] });
+    let spawn = |emitter| ParticleCommand::Spawn { emitter, offset: Vector::ZERO, kind: ParticleSpawn::Direct };
+    particles.apply_commands(Endings::Decide, vec![spawn(a), ParticleCommand::Reset(b, props), spawn(b)], &targets);
+    let simulation = &particles.actors[0].simulation;
+    for (index, target) in targets.iter().rev().enumerate() {
+        let beams = simulation.beams(index);
+        assert_eq!(beams.len(), 1);
+        assert_eq!(beams[0].points.last().unwrap().location, target.locations[0].unwrap());
+    }
 }
 
 #[test]

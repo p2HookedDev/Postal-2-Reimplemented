@@ -224,6 +224,14 @@ impl ObjectStore {
         }
     }
 
+    pub(crate) fn array_len(&self, object: ObjectId, property: impl PropertyName) -> usize {
+        let Some(field) = self.field(object, property) else { return 0 };
+        match self.object(object).mem().heap.get(field.heap as usize) {
+            Some(memory::Heap::Array(array)) if matches!((field.shape, field.dim), (memory::Shape::Array(_), 1)) => array.len as usize,
+            _ => 0,
+        }
+    }
+
     pub(crate) fn edit_words(&mut self, object: ObjectId, property: impl PropertyName, edit: impl FnOnce(&mut Vec<u32>)) -> bool {
         let Some(field) = self.field(object, property) else { return false };
         let (memory::Shape::Array(elem), 1) = (field.shape, field.dim) else { return false };

@@ -59,7 +59,7 @@ impl PlayWorld {
         self.frame.render.render_mode
     }
 
-    pub fn beam_ends(&self) -> &[((ObjectId, usize), Vec<Option<Vector>>)] {
+    pub fn beam_ends(&self) -> &[BeamTargets] {
         &self.frame.particles.beam_ends
     }
 

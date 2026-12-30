@@ -565,7 +565,10 @@ impl Material for ParticleMaterial {
             crate::gpu::shaders::sky_view_defs(descriptor);
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.bias = DepthBiasState { constant: PARTICLE_DEPTH_BIAS.0, slope_scale: PARTICLE_DEPTH_BIAS.1, clamp: 0.0 };
+            // The GPU rejects a pipeline that biases the depth of lines or points.
+            if descriptor.primitive.topology.is_triangles() {
+                depth.bias = DepthBiasState { constant: PARTICLE_DEPTH_BIAS.0, slope_scale: PARTICLE_DEPTH_BIAS.1, clamp: 0.0 };
+            }
             if !key.bind_group_data.depth.test {
                 depth.depth_compare = CompareFunction::Always.into();
             }
