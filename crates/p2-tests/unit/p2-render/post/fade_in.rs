@@ -44,6 +44,14 @@ fn a_far_eye_fades_nothing() {
     assert_eq!(stepped_eye_offset(97.0), None);
 }
 
+fn fading_settings() -> Settings {
+    Settings::read(|query| match query {
+        p2_host::settings::MODERN_GRAPHICS => "True".to_owned(),
+        MODERN_FADE_IN => "10".to_owned(),
+        _ => String::new(),
+    })
+}
+
 #[test]
 fn the_draws_are_walked_again_only_when_a_distance_or_a_draw_changes() {
     let actor = p2_handoff::ObjectId::from_index(1);
@@ -51,11 +59,7 @@ fn the_draws_are_walked_again_only_when_a_distance_or_a_draw_changes() {
     facts.cull_distances.insert(actor, 1000.0);
     let mut world = World::new();
     world.insert_resource(facts);
-    world.insert_resource(Settings::read(|query| match query {
-        p2_host::settings::MODERN_GRAPHICS => "True".to_owned(),
-        MODERN_FADE_IN => "10".to_owned(),
-        _ => String::new(),
-    }));
+    world.insert_resource(fading_settings());
     let root = world.spawn(ActorModel(actor)).id();
     let draw = world.spawn((Mesh3d::default(), ChildOf(root))).id();
     let fade = world.register_system(fade_by_cull_distance);
@@ -87,6 +91,7 @@ impl Loading {
     fn new() -> Self {
         let mut main = MainWorld::default();
         main.insert_resource(LoadHold(true));
+        main.insert_resource(fading_settings());
         main.init_resource::<DistantLooks>();
         main.init_resource::<Assets<Mesh>>();
         main.init_resource::<Assets<MeshLitMaterial>>();
@@ -304,6 +309,28 @@ fn distant_looks_follow_late_props_and_leave_nothing_for_the_next_load() {
     loading.frame();
     loading.frame();
     assert_eq!(loading.proxies().len(), 3);
+}
+
+#[test]
+fn switching_to_classic_drops_both_prepared_and_pending_distant_looks() {
+    let mut loading = Loading::new();
+    loading.prop(plain_mesh(), look(AlphaMode::Opaque, Some(Face::Back)));
+    loading.frame();
+    loading.prop(colored_mesh(), look(AlphaMode::Mask(0.5), None));
+    loading.frame();
+    assert_eq!(loading.proxies().len(), 1);
+    assert_eq!(loading.main().resource::<DistantLooks>().0.lock().unwrap().len(), 1);
+
+    loading.main().insert_resource(Settings::default());
+    for _ in 0..2 {
+        loading.frame();
+        assert!(loading.proxies().is_empty());
+        assert!(loading.main().resource::<DistantLooks>().0.lock().unwrap().is_empty());
+    }
+    loading.main().insert_resource(fading_settings());
+    loading.frame();
+    loading.frame();
+    assert_eq!(loading.proxies().len(), 2);
 }
 
 #[test]

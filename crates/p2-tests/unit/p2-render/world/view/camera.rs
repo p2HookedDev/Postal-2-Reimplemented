@@ -223,6 +223,9 @@ fn the_hud_draws_on_the_frame_only_while_it_loads() {
         }
         let camera = world.get::<Camera>(hud).expect("spawned");
         assert_eq!(matches!(camera.clear_color, ClearColorConfig::None), loads);
-        assert_eq!(matches!(camera.output_mode, CameraOutputMode::Write { blend_state: None, .. }), loads);
+        let CameraOutputMode::Write { blend_state, clear_color } = &camera.output_mode else { panic!("the HUD writes the window") };
+        assert_eq!(*blend_state, Some(if loads { REPLACE_KEEP_ALPHA } else { BlendState::PREMULTIPLIED_ALPHA_BLENDING }));
+        assert_eq!(matches!(clear_color, ClearColorConfig::Custom(Color::BLACK)), loads);
+        assert_eq!(matches!(clear_color, ClearColorConfig::None), !loads);
     }
 }

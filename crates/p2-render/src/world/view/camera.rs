@@ -7,6 +7,7 @@ use bevy_egui::{EguiOutput, EguiRenderOutput};
 use bevy::camera::{Camera3dDepthLoadOp, CameraOutputMode, Hdr, RenderTarget};
 use crate::post::resolution::{ScaledScene, WorldResolution};
 use bevy::render::extract_resource::ExtractResourcePlugin;
+use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState};
 use bevy::ecs::message::MessageReader;
 use crate::world::scene::SkyPlace;
 use p2_host::settings::SHIPPED_TEX_MIP_BIAS;
@@ -85,11 +86,21 @@ pub(super) fn hud_may_carry(viewport: Option<&Viewport>, hud_size: Option<UVec2>
     viewport.is_some_and(|v| v.physical_position == UVec2::ZERO && Some(v.physical_size) == hud_size)
 }
 
+/// Solid sky marks the frame with alpha 0, so that alpha must neither blend the colour nor reach the window.
+const REPLACE_KEEP_ALPHA: BlendState = BlendState {
+    color: BlendComponent::REPLACE,
+    alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+};
+
 fn set_hud_output(camera: &mut Mut<Camera>, loads: bool) {
     if matches!(camera.clear_color, ClearColorConfig::None) == loads {
         return;
     }
-    let (clear_color, output_mode) = if loads { (ClearColorConfig::None, CameraOutputMode::default()) } else { hud_alone() };
+    let (clear_color, output_mode) = if loads {
+        (ClearColorConfig::None, CameraOutputMode::Write { blend_state: Some(REPLACE_KEEP_ALPHA), clear_color: ClearColorConfig::Custom(Color::BLACK) })
+    } else {
+        hud_alone()
+    };
     camera.clear_color = clear_color;
     camera.output_mode = output_mode;
 }

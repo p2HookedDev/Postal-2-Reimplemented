@@ -267,30 +267,50 @@ pub(super) fn warm_pickups(
     settings: Option<Res<Settings>>,
     hold: Res<crate::gpu::compiling::LoadHold>,
     mut proxies: bevy::ecs::system::Local<crate::gpu::compiling::LoadProxies>,
+    mut fading: bevy::ecs::system::Local<(bool, crate::gpu::compiling::LoadProxies)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<MeshLitMaterial>>,
     mut standard: ResMut<Assets<StandardMaterial>>,
     mut blended: ResMut<Assets<BlendedMaterial>>,
 ) {
-    use bevy::camera::visibility::VisibilityRange;
+    use crate::gpu::compiling::PROXY_FADE;
     use p2_assets::{Blending, RenderState};
     use crate::world::scene::MaterialImages;
     use crate::lighting::actor_light::ATTRIBUTE_ZONE_TINT;
-    if !proxies.needed(&mut commands, hold.0) {
+    let fades = hold.fades(settings.as_deref());
+    let (faded, fade_proxies) = &mut *fading;
+    if std::mem::replace(faded, fades) != fades {
+        fade_proxies.clear(&mut commands);
+    }
+    let missing = proxies.needed(&mut commands, hold.0);
+    if !fade_proxies.needed(&mut commands, hold.0) {
         return;
     }
-    const FADE: VisibilityRange = VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false };
     let section = SectionView::textured(Handle::default(), None);
     let mut plain = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
     plain.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]]);
     plain.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]]);
     plain.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]]);
-    let opaque = standard.add(StandardMaterial { unlit: true, ..Default::default() });
-    proxies.add(&mut commands, &mut meshes, plain.clone(), opaque.clone());
-    if settings.is_some_and(|settings| settings.modern_level(p2_host::settings::ModernLevel::FadeIn) > 0) {
-        let entity = proxies.add(&mut commands, &mut meshes, plain.clone(), opaque);
-        commands.entity(entity).insert(FADE);
+    let lit = |alpha_mode| {
+        let base = StandardMaterial { alpha_mode, ..section_standard(&section, SceneLights::Ignored) };
+        MeshLitMaterial { base: section.layers.lit(base), extension: DynamicLit::new(&section.layers) }
+    };
+    let glow = plain.clone().with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]]).with_inserted_attribute(ATTRIBUTE_ZONE_TINT, vec![[0.0f32; 4]]);
+    let glowing = fade_proxies.add(&mut commands, &mut meshes, glow, materials.add(lit(AlphaMode::Mask(0.5))));
+    if !missing && !fades {
+        return;
     }
+    let opaque = standard.add(StandardMaterial { unlit: true, ..Default::default() });
+    if fades {
+        let entity = fade_proxies.add(&mut commands, &mut meshes, plain.clone(), opaque.clone());
+        for entity in [glowing, entity] {
+            commands.entity(entity).insert(PROXY_FADE);
+        }
+    }
+    if !missing {
+        return;
+    }
+    proxies.add(&mut commands, &mut meshes, plain.clone(), opaque);
     let hud = RenderState { blending: Some(Blending::Modulate), darken: true, ..Default::default() };
     let world = RenderState { blending: Some(Blending::Additive), two_sided: true, ..Default::default() };
     for (state, layer) in [(hud, Some(crate::world::components::HUD_PROXY_LAYER)), (world, None)] {
@@ -302,15 +322,12 @@ pub(super) fn warm_pickups(
             commands.entity(entity).insert(RenderLayers::layer(layer));
         }
     }
-    for (alpha_mode, colored, glow) in [(AlphaMode::Opaque, false, false), (AlphaMode::Premultiplied, false, false), (AlphaMode::Opaque, true, false), (AlphaMode::Mask(0.5), false, false), (AlphaMode::Mask(0.5), true, true)] {
+    for (alpha_mode, colored) in [(AlphaMode::Opaque, false), (AlphaMode::Premultiplied, false), (AlphaMode::Opaque, true), (AlphaMode::Mask(0.5), false)] {
         let mut mesh = plain.clone();
         if colored {
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]]);
         }
-        if glow {
-            mesh.insert_attribute(ATTRIBUTE_ZONE_TINT, vec![[0.0f32; 4]]);
-        }
-        if alpha_mode == AlphaMode::Premultiplied && !colored {
+        if alpha_mode == AlphaMode::Premultiplied {
             for double_sided in [false, true] {
                 let mut effect = StandardMaterial { alpha_mode, unlit: true, double_sided, ..Default::default() };
                 if double_sided {
@@ -319,12 +336,7 @@ pub(super) fn warm_pickups(
                 proxies.add(&mut commands, &mut meshes, mesh.clone(), standard.add(effect));
             }
         }
-        let base = StandardMaterial { alpha_mode, ..section_standard(&section, SceneLights::Ignored) };
-        let material = materials.add(MeshLitMaterial { base: section.layers.lit(base), extension: DynamicLit::new(&section.layers) });
-        let entity = proxies.add(&mut commands, &mut meshes, mesh, material);
-        if glow {
-            commands.entity(entity).insert(FADE);
-        }
+        proxies.add(&mut commands, &mut meshes, mesh, materials.add(lit(alpha_mode)));
     }
 }
 

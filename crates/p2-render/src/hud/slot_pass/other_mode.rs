@@ -19,13 +19,11 @@ use p2_host::settings::Settings;
 use rustc_hash::FxHashMap;
 
 use super::{DepthOnlyPipelines, OPAQUE_PASS};
-use crate::gpu::compiling::CompilingPipelines;
+use crate::gpu::compiling::{CompilingPipelines, VIEW_OUTPUT_BITS};
 use crate::hud::loading::LoadingBackdrop;
 use crate::hud::menu_background::{MenuBackground, Moment, OptionalHudWork, samples_supported};
 use crate::lighting::actor_light::ActorLitMaterial;
 use crate::modern::{mirror_on, needs_normals};
-
-const LOOK_BITS: MeshPipelineKey = MeshPipelineKey::COLOR_TARGET_FORMAT_RESERVED_BITS.union(MeshPipelineKey::MSAA_RESERVED_BITS);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HudMaterial {
@@ -91,7 +89,7 @@ impl ExtractResource<RenderApp> for ModeLooks {
 
 impl ModeLooks {
     fn switch_from(self, view: MeshPipelineKey) -> Option<Switch> {
-        let drawn = view.intersection(LOOK_BITS);
+        let drawn = view.intersection(VIEW_OUTPUT_BITS);
         let look = if drawn == self.classic.view_bits() {
             self.modern
         } else if drawn == self.modern.view_bits() {
@@ -128,7 +126,7 @@ impl CarriedDraw<'_> {
 
     fn key_after(&self, switch: Switch, material: HudMaterial) -> ErasedMaterialPipelineKey {
         let material_key = switch.look.material_key(material, &self.properties.material_key);
-        self.key(switch.view.difference(LOOK_BITS) | switch.look.view_bits(), material_key)
+        self.key(switch.view.difference(VIEW_OUTPUT_BITS) | switch.look.view_bits(), material_key)
     }
 }
 

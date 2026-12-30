@@ -1,7 +1,9 @@
 use super::{
     Blending, DirectionUsage, DrawStyle, Handle, LIT_LYING, LYING_LIGHT_DEF, PUFF_LIGHT_DEF, ParticleDepth, ParticleKey, ParticleMaterial, ERenderStyle,
-    SOFT_UNITS_PER_LEVEL, SpriteBlend, SpriteLight, light_def, light_siblings, modern_params, sprite_blend, sprite_light, takes_light,
+    FxHashSet, MeshPipelineKey, MeshVertexBufferLayoutRef, ParticleShape, ParticleWarmup, SOFT_UNITS_PER_LEVEL, SpecializedParticle, SpriteBlend, SpriteLight, VIEW_OUTPUT_BITS,
+    light_def, light_siblings, modern_params, plain_sprite_view, sprite_blend, sprite_light, takes_light,
 };
+use bevy::render::render_resource::TextureFormat;
 use p2_particles::EmitterProperties;
 
 const SHADER_SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/shaders/particle.wesl"));
@@ -37,12 +39,165 @@ fn loading_requests_the_instance_grid_and_lit_strip_once_each() {
 }
 
 #[test]
+fn only_the_hold_after_a_mode_switch_brings_the_layout_draws_back_in_play() {
+    use bevy::app::{App, Update};
+    use bevy::asset::Assets;
+    use bevy::mesh::{Mesh, Mesh3d};
+    use crate::gpu::compiling::LoadHold;
+    use crate::hud::menu_background::MenuBackground;
+    let mut app = App::new();
+    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<ParticleMaterial>>()
+        .insert_resource(LoadHold(false)).add_systems(Update, super::prepare_sprite_layout);
+    let mut drawn_in = |background: MenuBackground| {
+        app.insert_resource(background);
+        app.update();
+        app.world_mut().query::<&Mesh3d>().iter(app.world()).count()
+    };
+    let (capture, hold) = (MenuBackground::Capture { world: 1 }, MenuBackground::Hold { world: 1 });
+    for (background, draws) in [(MenuBackground::Live, 0), (MenuBackground::Preparing, 0), (capture, 0), (hold, 2), (hold, 2), (capture, 0), (hold, 2), (MenuBackground::Live, 0)] {
+        assert_eq!(drawn_in(background), draws, "{background:?}");
+    }
+}
+
+#[test]
+fn looks_are_warmed_during_a_load_or_the_hold_after_a_mode_switch() {
+    use bevy::ecs::world::World;
+    use crate::gpu::compiling::CompilingPipelines;
+    use crate::hud::menu_background::MenuBackground;
+    let mut world = World::new();
+    world.insert_resource(CompilingPipelines::default());
+    assert!(super::warming_views(&world).is_some(), "loading");
+    world.resource::<CompilingPipelines>().set_shown(true);
+    assert!(super::warming_views(&world).is_none(), "no menu background");
+    for (background, warms) in [(MenuBackground::Live, false), (MenuBackground::Preparing, false), (MenuBackground::Capture { world: 1 }, false), (MenuBackground::Hold { world: 1 }, true)] {
+        world.insert_resource(background);
+        assert_eq!(super::warming_views(&world).is_some(), warms, "{background:?}");
+    }
+}
+
+#[test]
 fn plain_sprite_views_keep_blending_but_drop_scene_textures() {
     use super::MeshPipelineKey as Key;
     let plain = Key::BLEND_ALPHA;
     let scene = plain | Key::VIEW_TRANSMISSION_TEXTURE | Key::NORMAL_PREPASS | Key::DEPTH_PREPASS | Key::DISTANCE_FOG;
-    assert_eq!(super::plain_sprite_view(scene), plain);
-    assert_eq!(super::plain_sprite_view(plain), plain);
+    assert_eq!(plain_sprite_view(scene), plain);
+    assert_eq!(plain_sprite_view(plain), plain);
+}
+
+fn scene_view(format: TextureFormat, samples: u32) -> MeshPipelineKey {
+    MeshPipelineKey::from_target_format(format) | MeshPipelineKey::from_msaa_samples(samples) | MeshPipelineKey::BLEND_ALPHA | MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::DISTANCE_FOG
+}
+
+fn grid_layout() -> MeshVertexBufferLayoutRef {
+    crate::effects::particle_draw::sprites::sprite_grid(1).get_mesh_vertex_buffer_layout(&mut Default::default())
+}
+
+fn drawn(view: MeshPipelineKey) -> FxHashSet<MeshPipelineKey> {
+    [view.intersection(VIEW_OUTPUT_BITS)].into_iter().collect()
+}
+
+fn sprite(style: DrawStyle, light: SpriteLight) -> ParticleKey {
+    ParticleKey { style, depth: ParticleDepth::TESTED, sky: false, shape: ParticleShape::Sprites, light }
+}
+
+fn warmed(warmup: &mut ParticleWarmup, views: Option<FxHashSet<MeshPipelineKey>>, fresh: Vec<SpecializedParticle>, asked: Vec<ParticleKey>) -> FxHashSet<SpecializedParticle> {
+    if warmup.follow(views, fresh, asked) { warmup.take().into_iter().collect() } else { FxHashSet::default() }
+}
+
+const HDR: TextureFormat = TextureFormat::Rgba16Float;
+const SRGB: TextureFormat = TextureFormat::Rgba8UnormSrgb;
+
+#[test]
+fn a_load_warms_only_the_drawn_look_and_a_switch_under_it_catches_up() {
+    let layout = grid_layout();
+    let (proxy, first, second) = (sprite(DrawStyle::AlphaBlend, SpriteLight::SelfLit), sprite(DrawStyle::Darken, SpriteLight::SelfLit), sprite(DrawStyle::Modulated, SpriteLight::SelfLit));
+    let puff = sprite(DrawStyle::AlphaBlend, SpriteLight::Puff);
+    for (old, new) in [(scene_view(HDR, 1), scene_view(SRGB, 1)), (scene_view(SRGB, 1), scene_view(HDR, 1)), (scene_view(SRGB, 1), scene_view(SRGB, 4))] {
+        let look = |view: MeshPipelineKey, key: ParticleKey| [(view, layout.clone(), key), (plain_sprite_view(view), layout.clone(), key)];
+        let fogged = |view: MeshPipelineKey| (plain_sprite_view(view) | MeshPipelineKey::DISTANCE_FOG, layout.clone(), puff);
+        let mut warmup = ParticleWarmup::default();
+        let made = warmed(&mut warmup, Some(drawn(old)), vec![(old, layout.clone(), proxy)], vec![first]);
+        assert!([look(old, first).as_slice(), &[fogged(old)]].concat().iter().all(|entry| made.contains(entry)));
+        assert!(made.iter().all(|(view, ..)| view.intersection(VIEW_OUTPUT_BITS) == old.intersection(VIEW_OUTPUT_BITS)));
+        assert!(warmed(&mut warmup, None, Vec::new(), Vec::new()).is_empty());
+
+        assert!(warmed(&mut warmup, Some(drawn(new)), Vec::new(), vec![second]).is_empty(), "the old mode's bases were warmed");
+        let made = warmed(&mut warmup, Some(drawn(new)), vec![(new, layout.clone(), proxy)], Vec::new());
+        assert!([look(new, first).as_slice(), &look(new, second), &[fogged(new)]].concat().iter().all(|entry| made.contains(entry)));
+        assert!(made.iter().all(|(view, ..)| view.intersection(VIEW_OUTPUT_BITS) == new.intersection(VIEW_OUTPUT_BITS)));
+        assert!(!warmup.follow(Some(drawn(new)), Vec::new(), Vec::new()), "an unchanged hold has no work");
+
+        assert!(warmed(&mut warmup, Some(drawn(old)), Vec::new(), Vec::new()) == look(old, second).into_iter().collect());
+        assert!(warmed(&mut warmup, Some(drawn(new)), Vec::new(), Vec::new()).is_empty(), "the new mode was warmed twice");
+    }
+}
+
+#[test]
+fn a_cached_scene_and_fogged_grid_still_prepare_the_plain_view_on_the_next_load() {
+    let layout = grid_layout();
+    let scene = scene_view(SRGB, 1);
+    let plain = plain_sprite_view(scene);
+    let proxy = sprite(DrawStyle::AlphaBlend, SpriteLight::SelfLit);
+    let fogged = (plain | MeshPipelineKey::DISTANCE_FOG, layout.clone(), sprite(DrawStyle::AlphaBlend, SpriteLight::Puff));
+    let mut warmup = ParticleWarmup::default();
+    let live = warmed(&mut warmup, None, vec![(scene, layout.clone(), proxy), fogged.clone()], Vec::new());
+    assert!(live.len() == 1 && live.contains(&fogged));
+
+    let shot = sprite(DrawStyle::Darken, SpriteLight::SelfLit);
+    let hold = warmed(&mut warmup, Some(drawn(scene)), Vec::new(), vec![shot]);
+    assert!(hold.contains(&(scene, layout.clone(), shot)));
+    assert!(hold.contains(&(plain | MeshPipelineKey::DISTANCE_FOG, layout.clone(), shot)));
+    assert!(hold.contains(&(plain, layout, shot)));
+}
+
+#[test]
+fn a_load_without_a_ready_material_plans_for_the_views_it_has_later() {
+    let layout = grid_layout();
+    let (modern, classic) = (scene_view(HDR, 1), scene_view(SRGB, 1));
+    let proxy = sprite(DrawStyle::AlphaBlend, SpriteLight::SelfLit);
+    let mut warmup = ParticleWarmup::default();
+    assert!(warmup.follow(Some(drawn(modern)), vec![(modern, layout.clone(), proxy)], Vec::new()));
+    assert!(warmup.follow(Some(drawn(classic)), vec![(classic, layout, proxy)], Vec::new()));
+    let made = warmup.take();
+    assert!(!made.is_empty() && made.iter().all(|(view, ..)| view.target_format() == SRGB));
+
+    assert!(warmup.follow(Some(drawn(modern)), Vec::new(), Vec::new()));
+    assert!(!warmup.follow(None, Vec::new(), Vec::new()), "unfinished load work ran in play");
+    assert!(warmup.take().is_empty());
+    let made = warmed(&mut warmup, Some(drawn(modern)), Vec::new(), Vec::new());
+    assert!(!made.is_empty() && made.iter().all(|(view, ..)| view.target_format() == HDR));
+}
+
+#[test]
+fn a_look_first_drawn_in_play_keeps_its_light_variants_until_a_material_is_ready() {
+    let view = scene_view(SRGB, 1);
+    let entry = (view, grid_layout(), sprite(DrawStyle::AlphaBlend, SpriteLight::Puff));
+    let mut warmup = ParticleWarmup::default();
+    assert!(warmup.follow(None, vec![entry.clone()], vec![sprite(DrawStyle::Darken, SpriteLight::SelfLit)]));
+    assert!(warmup.follow(None, Vec::new(), Vec::new()));
+    assert!(warmup.take() == [entry.clone()]);
+    assert!(!warmup.follow(None, vec![entry], Vec::new()));
+}
+
+#[test]
+fn only_views_that_draw_sprites_choose_the_warmed_look() {
+    use bevy::core_pipeline::core_3d::Transparent3d;
+    use bevy::ecs::world::World;
+    use bevy::pbr::ViewKeyCache;
+    use bevy::render::render_phase::ViewSortedRenderPhases;
+    use bevy::render::view::RetainedViewEntity;
+
+    let mut world = World::new();
+    assert!(super::sprite_views(&world).is_empty());
+    let [scene, flat] = [(); 2].map(|()| RetainedViewEntity::new(world.spawn_empty().id().into(), None, 0));
+    let mut keys = ViewKeyCache::default();
+    keys.insert(scene, scene_view(HDR, 1));
+    keys.insert(flat, scene_view(SRGB, 1));
+    let mut phases = ViewSortedRenderPhases::<Transparent3d>::default();
+    phases.prepare_for_new_frame(scene);
+    world.insert_resource(keys);
+    world.insert_resource(phases);
+    assert_eq!(super::sprite_views(&world), drawn(scene_view(HDR, 1)));
 }
 
 #[test]

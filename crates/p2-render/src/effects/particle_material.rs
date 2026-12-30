@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 use p2_assets::{Blending, Depth, FrameBufferBlending, RenderState};
 use bevy::app::{App, Plugin, PostUpdate};
 use bevy::asset::{Asset, AssetApp, AssetEventSystems, AssetId, Assets, Handle, RenderAssetUsages, uuid_handle};
+use bevy::core_pipeline::core_3d::Transparent3d;
 use bevy::ecs::change_detection::DetectChanges;
 use bevy::ecs::prelude::{Commands, Local, Res, ResMut, Resource};
 use bevy::ecs::schedule::IntoScheduleConfigs;
@@ -13,10 +14,11 @@ use bevy::material::AlphaMode;
 use bevy::material::key::{ErasedMaterialKey, ErasedMaterialPipelineKey, ErasedMeshPipelineKey};
 use bevy::math::Vec4;
 use bevy::mesh::{Mesh, MeshVertexBufferLayoutRef};
-use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey, PreparedMaterial, base_specialize};
+use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey, PreparedMaterial, ViewKeyCache, base_specialize};
 use bevy::reflect::TypePath;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::render_phase::ViewSortedRenderPhases;
 use bevy::render::render_resource::{
     AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, DepthBiasState,
     RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
@@ -31,14 +33,15 @@ use p2_host::settings::{ModernLevel, Settings};
 use crate::MaterialBindingSystems;
 use crate::effects::particle_draw::ParticleDrawSystems;
 use crate::effects::particle_frame::DrawnParticles;
-use crate::gpu::compiling::CompilingPipelines;
+use crate::gpu::compiling::{CompilingPipelines, VIEW_OUTPUT_BITS};
 use crate::gpu::shaders::{add_libraries, add_shaders, stage_defs};
+use crate::hud::menu_background::MenuBackground;
 use crate::lighting::lamps::{AddedMaterials, LampReadsBound, LampReads, follow_lamp_reads};
 use crate::world::scene::SectionView;
 use crate::world::view::{AnimatedMaterials, SectionMaterial, cull_for};
 
 const FILE: &str = "particle.wesl";
-const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
+pub(crate) const PARTICLE_SHADER: Handle<Shader> = crate::gpu::shaders::shader_handle(FILE);
 
 pub(crate) const PARTICLE_SPRITES: Handle<ShaderBuffer> = uuid_handle!("3b8e5f1a-74c2-4d09-b6e1-9a0c2f7d4e53");
 
@@ -69,15 +72,19 @@ impl Plugin for ParticlePlugin {
     }
 }
 
-// Even a map with no live emitter needs an instanced sprite layout for the first shot.
+fn mode_switched(background: Option<&MenuBackground>) -> bool {
+    matches!(background, Some(MenuBackground::Hold { .. }))
+}
+
 fn prepare_sprite_layout(
     hold: Option<Res<crate::gpu::compiling::LoadHold>>,
+    background: Option<Res<MenuBackground>>,
     mut commands: Commands,
     mut proxy: Local<crate::gpu::compiling::LoadProxies>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ParticleMaterial>>,
 ) {
-    if proxy.needed(&mut commands, hold.is_some_and(|hold| hold.0)) {
+    if proxy.needed(&mut commands, hold.is_some_and(|hold| hold.0) || mode_switched(background.as_deref())) {
         let grid = crate::effects::particle_draw::sprites::sprite_grid(1);
         let material = ParticleMaterial::sprite(Handle::default(), SpriteBlend::Alpha);
         proxy.add(&mut commands, &mut meshes, grid, materials.add(material));
@@ -443,57 +450,78 @@ fn plain_sprite_view(key: MeshPipelineKey) -> MeshPipelineKey {
         | MeshPipelineKey::DEFERRED_PREPASS | MeshPipelineKey::DISTANCE_FOG | MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE)
 }
 
-fn warm_particles(
-    world: &mut World,
-    mut seen: Local<FxHashSet<SpecializedParticle>>,
-    mut was_holding: Local<bool>,
-    mut bases: Local<Vec<(MeshPipelineKey, MeshVertexBufferLayoutRef)>>,
-    mut wanted: Local<Vec<ParticleKey>>,
-    mut waiting: Local<Vec<SpecializedParticle>>,
-) {
+fn sprite_views(world: &World) -> FxHashSet<MeshPipelineKey> {
+    let (Some(keys), Some(phases)) = (world.get_resource::<ViewKeyCache>(), world.get_resource::<ViewSortedRenderPhases<Transparent3d>>()) else {
+        return FxHashSet::default();
+    };
+    keys.iter().filter(|(view, _)| phases.contains_key(*view)).map(|(_, key)| key.intersection(VIEW_OUTPUT_BITS)).collect()
+}
+
+// The menu holds until it closes, so a hold must queue nothing more once its looks are warm.
+fn warming_views(world: &World) -> Option<FxHashSet<MeshPipelineKey>> {
+    let loading = !world.get_resource::<CompilingPipelines>().is_some_and(CompilingPipelines::shown);
+    (loading || mode_switched(world.get_resource())).then(|| sprite_views(world))
+}
+
+#[derive(Default)]
+struct ParticleWarmup {
+    seen: FxHashSet<SpecializedParticle>,
+    bases: Vec<(MeshPipelineKey, MeshVertexBufferLayoutRef)>,
+    wanted: Vec<ParticleKey>,
+    waiting: Vec<SpecializedParticle>,
+    views: Option<FxHashSet<MeshPipelineKey>>,
+    stale: bool,
+}
+
+impl ParticleWarmup {
+    fn follow(&mut self, views: Option<FxHashSet<MeshPipelineKey>>, fresh: Vec<SpecializedParticle>, asked: Vec<ParticleKey>) -> bool {
+        let warming = views.is_some();
+        let known = (self.bases.len(), self.wanted.len());
+        for (mesh_key, layout, key) in &fresh {
+            if key.shape != ParticleShape::Sprites || layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+                continue;
+            }
+            for view_key in [*mesh_key, plain_sprite_view(*mesh_key)] {
+                if !self.bases.iter().any(|(base_key, base_layout)| *base_key == view_key && base_layout == layout) {
+                    self.bases.push((view_key, layout.clone()));
+                }
+            }
+        }
+        if warming && self.views.is_none() && self.wanted.is_empty() {
+            for style in [DrawStyle::AlphaBlend, DrawStyle::Brighten, DrawStyle::Translucent] {
+                self.wanted.push(ParticleKey { style, depth: ParticleDepth::TESTED, sky: false, shape: ParticleShape::Sprites, light: sprite_light(style, "", DirectionUsage::None) });
+            }
+        }
+        for key in asked {
+            if !self.wanted.contains(&key) {
+                self.wanted.push(key);
+            }
+        }
+        self.stale |= self.views != views || known != (self.bases.len(), self.wanted.len());
+        self.views = views;
+        self.waiting.extend(fresh.into_iter().filter(|entry| !light_siblings(entry.2).is_empty() && self.seen.insert(entry.clone())));
+        !self.waiting.is_empty() || (warming && self.stale && !self.bases.is_empty())
+    }
+
+    // Looks for another mode stay out of `seen`, so a later switch under a load screen still warms them.
+    fn take(&mut self) -> Vec<SpecializedParticle> {
+        let mut work = std::mem::take(&mut self.waiting);
+        let Some(views) = self.views.as_ref().filter(|_| self.stale) else { return work };
+        self.stale = false;
+        let puff = ParticleKey { style: DrawStyle::AlphaBlend, depth: ParticleDepth::TESTED, sky: false, shape: ParticleShape::Sprites, light: SpriteLight::Puff };
+        for (mesh_key, layout) in self.bases.iter().filter(|(mesh_key, _)| views.contains(&mesh_key.intersection(VIEW_OUTPUT_BITS))) {
+            let fogged = (plain_sprite_view(*mesh_key) | MeshPipelineKey::DISTANCE_FOG, puff);
+            let looks = std::iter::once(fogged).chain(self.wanted.iter().map(|&key| (*mesh_key, key)));
+            work.extend(looks.map(|(mesh_key, key)| (mesh_key, layout.clone(), key)).filter(|entry| self.seen.insert(entry.clone())));
+        }
+        work
+    }
+}
+
+fn warm_particles(world: &mut World, mut warmup: Local<ParticleWarmup>) {
     let fresh = std::mem::take(&mut *SPECIALIZED.lock().unwrap_or_else(PoisonError::into_inner));
-    let holding = !world.get_resource::<CompilingPipelines>().is_some_and(CompilingPipelines::shown);
-    let entering = holding && !*was_holding;
-    *was_holding = holding;
-    let old_bases = if entering { 0 } else { bases.len() };
-    for (mesh_key, layout, key) in &fresh {
-        if key.shape != ParticleShape::Sprites || layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
-            continue;
-        }
-        let plain = plain_sprite_view(*mesh_key);
-        let views = [*mesh_key, plain];
-        for view_key in views.into_iter().take(if holding { 2 } else { 1 }) {
-            if !bases.iter().any(|(base_key, base_layout)| *base_key == view_key && base_layout == layout) {
-                bases.push((view_key, layout.clone()));
-            }
-        }
-    }
-    let old_wanted = wanted.len();
-    if entering && wanted.is_empty() {
-        for style in [DrawStyle::AlphaBlend, DrawStyle::Brighten, DrawStyle::Translucent] {
-            wanted.push(ParticleKey { style, depth: ParticleDepth::TESTED, sky: false, shape: ParticleShape::Sprites, light: sprite_light(style, "", DirectionUsage::None) });
-        }
-    }
-    for key in std::mem::take(&mut *WANTED.lock().unwrap_or_else(PoisonError::into_inner)) {
-        if !wanted.contains(&key) {
-            wanted.push(key);
-        }
-    }
-    let new_bases = bases[old_bases..].iter().flat_map(|base| wanted.iter().map(move |&key| (base, key)));
-    let new_wanted = bases[..old_bases].iter().flat_map(|base| wanted[old_wanted..].iter().map(move |&key| (base, key)));
-    let looks: Vec<SpecializedParticle> = new_bases.chain(new_wanted).filter(|_| holding).map(|((mesh_key, layout), key)| (*mesh_key, layout.clone(), key)).collect();
-    if holding {
-        for (mesh_key, layout) in &bases[old_bases..] {
-            let key = ParticleKey { style: DrawStyle::AlphaBlend, depth: ParticleDepth::TESTED, sky: false, shape: ParticleShape::Sprites, light: SpriteLight::Puff };
-            let entry = (plain_sprite_view(*mesh_key) | MeshPipelineKey::DISTANCE_FOG, layout.clone(), key);
-            if seen.insert(entry.clone()) {
-                waiting.push(entry);
-            }
-        }
-    }
-    let siblings = fresh.into_iter().filter(|(_, _, key)| !light_siblings(*key).is_empty());
-    waiting.extend(siblings.chain(looks).filter(|entry| seen.insert(entry.clone())));
-    if waiting.is_empty() {
+    let asked = std::mem::take(&mut *WANTED.lock().unwrap_or_else(PoisonError::into_inner));
+    if !warmup.follow(warming_views(world), fresh, asked) {
         return;
     }
     let type_id = TypeId::of::<ParticleMaterial>();
@@ -502,13 +530,13 @@ fn warm_particles(
     };
     let erased = |mesh_key: MeshPipelineKey, key: ParticleKey| ErasedMaterialPipelineKey { type_id, mesh_key: ErasedMeshPipelineKey::new(mesh_key), material_key: ErasedMaterialKey::new(key) };
     // A sibling needs the base layout and key, never the compiled pipeline.
-    for (mesh_key, layout, key) in waiting.drain(..) {
+    for (mesh_key, layout, key) in warmup.take() {
         if base_specialize(world, erased(mesh_key, key), &layout, &properties).is_err() {
             continue;
         }
         for &light in light_siblings(key) {
             let sibling = ParticleKey { light, ..key };
-            if seen.insert((mesh_key, layout.clone(), sibling)) {
+            if warmup.seen.insert((mesh_key, layout.clone(), sibling)) {
                 let _ = base_specialize(world, erased(mesh_key, sibling), &layout, &properties);
             }
         }

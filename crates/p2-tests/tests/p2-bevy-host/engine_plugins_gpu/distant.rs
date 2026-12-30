@@ -22,7 +22,7 @@ use p2_render::world::frame_facts::FrameFacts;
 use p2_render::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use p2_render::world::view::{ActorModel, MainView, SceneView};
 
-use super::{SIZE, common, run_until_compiled, started_engine};
+use super::{DITHER, SIZE, common, run_until_compiled, started_engine};
 
 const CULL_DISTANCE: f32 = 1000.0;
 const FAR: f32 = 1200.0;
@@ -32,7 +32,6 @@ const VISIBLE: u8 = 60;
 const BRIGHTER_THAN_BLOOM: u8 = 150;
 const GREEN: usize = 1;
 const VERTEX_COLORS: &str = "VERTEX_COLORS";
-const DITHER: &str = "VISIBILITY_RANGE_DITHER";
 const MAY_DISCARD: &str = "MAY_DISCARD";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

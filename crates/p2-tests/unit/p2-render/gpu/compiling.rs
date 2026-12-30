@@ -9,14 +9,55 @@ use bevy::render::view::RetainedViewEntity;
 mod shader_modules;
 
 #[test]
-fn reveal_totals_exclude_previous_loads_unfinished_jobs_and_requests_in_play() {
+fn the_reveal_report_counts_outstanding_requests_and_times_only_ready_ones() {
+    use bevy::render::render_resource::{FragmentState, MultisampleState};
+    use crate::effects::particle_material::PARTICLE_LAMPS;
+    use crate::gpu::shaders::stage_defs;
+
     let ms = Duration::from_millis;
-    let sample = |scale: u64| PipelineTimings { start_delay: ms(scale), module_wait: ms(2 * scale), module_active: ms(3 * scale), driver: ms(4 * scale) };
-    let pipelines = [Some(sample(100)), Some(sample(1)), None, Some(sample(2)), Some(sample(200))];
-    let progress = PipelineProgress { load_start: 1, known: 4, ..Default::default() };
-    let costs = progress.load_costs(pipelines.iter().map(Option::as_ref));
-    assert_eq!(costs.count, 2);
+    let sample = |scale: u64| Some(PipelineTimings { start_delay: ms(scale), module_wait: ms(2 * scale), module_active: ms(3 * scale), driver: ms(4 * scale) });
+    let render = |shader, format: TextureFormat, count, defs: &[&'static str]| {
+        let mut draw = RenderPipelineDescriptor {
+            fragment: Some(FragmentState { shader, targets: vec![Some(format.into())], ..Default::default() }),
+            multisample: MultisampleState { count, ..Default::default() },
+            ..Default::default()
+        };
+        for &def in defs {
+            stage_defs(&mut draw, def.into());
+        }
+        PipelineDescriptor::RenderPipelineDescriptor(Box::new(draw))
+    };
+    let (hdr, srgb) = (TextureFormat::Rgba16Float, TextureFormat::Rgba8UnormSrgb);
+    let fade = ShaderDef::VisibilityRangeDither.name();
+    let pipelines = [
+        (render(PARTICLE_SHADER, hdr, 1, &[fade]), sample(100)),
+        (render(PARTICLE_SHADER, hdr, 1, &[fade]), sample(1)),
+        (render(PARTICLE_SHADER, hdr, 1, &[]), None),
+        (render(PARTICLE_SHADER, srgb, 4, &[]), sample(2)),
+        (render(PARTICLE_SHADER, srgb, 1, &[]), None),
+        (render(Default::default(), srgb, 1, &[PARTICLE_LAMPS, fade]), None),
+        (render(PARTICLE_SHADER, srgb, 1, &[fade]), sample(200)),
+    ];
+    let progress = PipelineProgress { load_start: 1, known: 6, ..Default::default() };
+    let report = progress.load_report(pipelines.iter().map(|(descriptor, times)| (descriptor, times.as_ref())));
+    let costs = report.ready;
+    assert_eq!((report.requested, costs.count, report.dithered), (5, 2, 2));
     assert_eq!((costs.dispatch, costs.waiting, costs.modules, costs.driver), (ms(3), ms(6), ms(9), ms(12)));
+    assert_eq!(report.particles, [((hdr, 1), 2), ((srgb, 4), 1), ((srgb, 1), 1)].into_iter().collect());
+}
+
+#[test]
+fn the_reveal_report_includes_depth_only_fades_and_ignores_disabled_defines() {
+    let mut draw = RenderPipelineDescriptor::default();
+    let flag = ShaderDef::VisibilityRangeDither;
+    draw.vertex.shader_defs.push(ShaderDefVal::Bool(flag.name().into(), false));
+    let mut report = LoadReport::default();
+    report.request(&PipelineDescriptor::RenderPipelineDescriptor(Box::new(draw.clone())));
+    assert_eq!(report.dithered, 0);
+    draw.vertex.shader_defs[0] = flag.into();
+    report.request(&PipelineDescriptor::RenderPipelineDescriptor(Box::new(draw)));
+    assert_eq!(report.dithered, 1);
+    assert!(report.particles.is_empty());
 }
 
 #[test]

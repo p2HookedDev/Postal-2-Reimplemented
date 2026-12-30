@@ -4,16 +4,22 @@ use std::time::{Duration, Instant};
 
 use bevy::app::{App, Plugin};
 use bevy::app::PostUpdate;
-use bevy::camera::visibility::{NoCpuCulling, VisibilitySystems};
+use bevy::camera::visibility::{NoCpuCulling, VisibilityRange, VisibilitySystems};
 use bevy::ecs::prelude::{Commands, Entity, Has, Or, Query, Res, ResMut, Resource, With};
 use bevy::ecs::schedule::IntoScheduleConfigs;
-use bevy::pbr::PendingMeshMaterialQueues;
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor, PipelineTimings};
+use bevy::pbr::{MeshPipelineKey, PendingMeshMaterialQueues};
+use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor, PipelineTimings, RenderPipelineDescriptor, TextureFormat};
 use bevy::shader::{ShaderCacheError, ShaderDefVal};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderSystems};
 
+use p2_host::settings::{ModernLevel, Settings};
+use rustc_hash::FxHashMap;
+use crate::effects::particle_material::PARTICLE_SHADER;
+use crate::gpu::shaders::ShaderDef;
 use crate::world::components::SceneView;
 use crate::world::view::ChildCamera;
+
+pub(crate) const VIEW_OUTPUT_BITS: MeshPipelineKey = MeshPipelineKey::COLOR_TARGET_FORMAT_RESERVED_BITS.union(MeshPipelineKey::MSAA_RESERVED_BITS);
 
 #[derive(Resource, Clone, Default)]
 pub struct CompilingPipelines {
@@ -71,16 +77,28 @@ impl CompilingPipelines {
 #[derive(Resource, Default, PartialEq)]
 pub struct LoadHold(pub bool);
 
+impl LoadHold {
+    pub fn fades(&self, settings: Option<&Settings>) -> bool {
+        self.0 && settings.is_some_and(|settings| settings.modern_level(ModernLevel::FadeIn) > 0)
+    }
+}
+
+pub const PROXY_FADE: VisibilityRange = VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false };
+
 /// Zero-area draws that exercise the real mesh and material layouts during load.
 #[derive(Default)]
 pub(crate) struct LoadProxies(Vec<Entity>);
 
 impl LoadProxies {
+    pub(crate) fn clear(&mut self, commands: &mut Commands) {
+        for entity in self.0.drain(..) {
+            commands.entity(entity).despawn();
+        }
+    }
+
     pub(crate) fn needed(&mut self, commands: &mut Commands, holding: bool) -> bool {
         if !holding {
-            for entity in self.0.drain(..) {
-                commands.entity(entity).despawn();
-            }
+            self.clear(commands);
         }
         holding && self.0.is_empty()
     }
@@ -175,9 +193,14 @@ fn start_pipelines(mut cache: ResMut<PipelineCache>, shared: Res<CompilingPipeli
 }
 
 impl PipelineProgress {
-    fn load_costs<'a>(&self, attempts: impl Iterator<Item = Option<&'a PipelineTimings>>) -> CompileCosts {
-        let under_cover = attempts.take(self.known).skip(self.load_start);
-        CompileCosts::sum(under_cover.flatten())
+    fn load_report<'a>(&self, pipelines: impl Iterator<Item = (&'a PipelineDescriptor, Option<&'a PipelineTimings>)>) -> LoadReport {
+        let mut report = LoadReport::default();
+        let ready = pipelines.take(self.known).skip(self.load_start).filter_map(|(descriptor, timing)| {
+            report.request(descriptor);
+            timing
+        });
+        report.ready = CompileCosts::sum(ready);
+        report
     }
 
     fn visibility(&mut self, cache: &PipelineCache, shown: bool, at: Instant) {
@@ -190,7 +213,8 @@ impl PipelineProgress {
             self.load_start = self.known;
             return;
         }
-        let costs = self.load_costs(cache.pipelines().map(|pipeline| pipeline.timings()));
+        let LoadReport { requested, dithered, particles, ready: costs } = self.load_report(cache.pipelines().map(|pipeline| (&pipeline.descriptor, pipeline.timings())));
+        bevy::log::info!("pipelines: {requested} new requests during load, {dithered} with distance fade, particles by (format, samples) {particles:?}");
         if costs.count != 0 {
             bevy::log::info!("pipelines: {} new pipelines ready at reveal, {} module slots, summed attempts {costs}", costs.count, cache.shader_module_slots());
         }
@@ -255,6 +279,30 @@ impl PipelineProgress {
 }
 
 #[derive(Default)]
+struct LoadReport {
+    requested: usize,
+    dithered: usize,
+    particles: FxHashMap<(TextureFormat, u32), usize>,
+    ready: CompileCosts,
+}
+
+impl LoadReport {
+    fn request(&mut self, descriptor: &PipelineDescriptor) {
+        self.requested += 1;
+        let PipelineDescriptor::RenderPipelineDescriptor(render) = descriptor else { return };
+        if render_defs(render).any(|def| matches!(def, ShaderDefVal::Bool(name, true) if name == ShaderDef::VisibilityRangeDither.name())) {
+            self.dithered += 1;
+        }
+        if let Some(fragment) = &render.fragment
+            && fragment.shader.id() == PARTICLE_SHADER.id()
+            && let Some(Some(target)) = fragment.targets.first()
+        {
+            *self.particles.entry((target.format, render.multisample.count)).or_default() += 1;
+        }
+    }
+}
+
+#[derive(Default)]
 struct CompileCosts {
     count: usize,
     dispatch: Duration,
@@ -309,12 +357,13 @@ fn pending_pipeline(state: &CachedPipelineState) -> bool {
         | CachedPipelineState::Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable))
 }
 
+fn render_defs(render: &RenderPipelineDescriptor) -> impl Iterator<Item = &ShaderDefVal> {
+    render.vertex.shader_defs.iter().chain(render.fragment.iter().flat_map(|fragment| &fragment.shader_defs))
+}
+
 fn described(descriptor: &PipelineDescriptor) -> (&str, Vec<&ShaderDefVal>) {
     match descriptor {
-        PipelineDescriptor::RenderPipelineDescriptor(render) => {
-            let defs = render.vertex.shader_defs.iter().chain(render.fragment.iter().flat_map(|fragment| &fragment.shader_defs)).collect();
-            (render.label.as_deref().unwrap_or_default(), defs)
-        }
+        PipelineDescriptor::RenderPipelineDescriptor(render) => (render.label.as_deref().unwrap_or_default(), render_defs(render).collect()),
         PipelineDescriptor::ComputePipelineDescriptor(compute) => (compute.label.as_deref().unwrap_or_default(), compute.shader_defs.iter().collect()),
         PipelineDescriptor::MeshPipelineDescriptor(mesh) => (mesh.label.as_deref().unwrap_or_default(), Vec::new()),
     }

@@ -16,7 +16,7 @@ use bevy::render::view::Msaa;
 use bevy::render::{Extract, ExtractSchedule, RenderApp};
 use rustc_hash::FxHashSet;
 
-use crate::gpu::compiling::{LoadHold, LoadProxies};
+use crate::gpu::compiling::{LoadHold, LoadProxies, PROXY_FADE};
 use crate::world::components::ActorModel;
 use p2_host::settings::{ModernLevel, Settings};
 use crate::world::frame_facts::FrameFacts;
@@ -131,7 +131,6 @@ fn normals_for_the_dither(mut commands: Commands, faded: Query<(), With<Faded>>,
 
 const PLAIN_LAYOUT: [MeshVertexAttribute; 3] = [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_UV_0];
 const COLORED_LAYOUT: [MeshVertexAttribute; 4] = [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_COLOR];
-const FAR_FADE: VisibilityRange = VisibilityRange { start_margin: 0.0..0.0, end_margin: 1.0e6..1.0e6 + 1.0, use_aabb: false };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum DistantLayout {
@@ -184,13 +183,14 @@ fn distant_look(layout: DistantLayout, material: &MeshLitMaterial) -> Option<Dis
 
 fn find_distant_looks(
     hold: Extract<Option<Res<LoadHold>>>,
+    settings: Extract<Option<Res<Settings>>>,
     looks: Extract<Res<DistantLooks>>,
     props: Extract<Query<(&Mesh3d, &MeshMaterial3d<MeshLitMaterial>), With<Faded>>>,
     materials: Extract<Option<Res<Assets<MeshLitMaterial>>>>,
     meshes: Option<Res<RenderAssets<RenderMesh>>>,
     mut seen: Local<FxHashSet<DistantLookKey>>,
 ) {
-    if hold.as_ref().is_none_or(|hold| !hold.0) {
+    if hold.as_ref().is_none_or(|hold| !hold.fades(settings.as_deref())) {
         seen.clear();
         return;
     }
@@ -206,14 +206,15 @@ fn find_distant_looks(
 fn prepare_distant_looks(
     mut commands: Commands,
     hold: Option<Res<LoadHold>>,
+    settings: Option<Res<Settings>>,
     mut looks: ResMut<DistantLooks>,
     mut proxies: Local<LoadProxies>,
     meshes: Option<ResMut<Assets<Mesh>>>,
 ) {
-    let holding = hold.is_some_and(|hold| hold.0);
-    proxies.needed(&mut commands, holding);
+    let fading = hold.is_some_and(|hold| hold.fades(settings.as_deref()));
+    proxies.needed(&mut commands, fading);
     let found = std::mem::take(looks.0.get_mut().unwrap_or_else(PoisonError::into_inner));
-    let Some(mut meshes) = meshes.filter(|_| holding) else { return };
+    let Some(mut meshes) = meshes.filter(|_| fading) else { return };
     for (layout, material) in found {
         let mut triangle = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]])
@@ -223,7 +224,7 @@ fn prepare_distant_looks(
             triangle.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]]);
         }
         let proxy = proxies.add(&mut commands, &mut meshes, triangle, material);
-        commands.entity(proxy).insert(FAR_FADE);
+        commands.entity(proxy).insert(PROXY_FADE);
     }
 }
 

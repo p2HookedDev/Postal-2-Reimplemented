@@ -11,6 +11,8 @@ mod heat;
 mod menu;
 #[path = "engine_plugins_gpu/opaque.rs"]
 mod opaque;
+#[path = "engine_plugins_gpu/particle_warm.rs"]
+mod particle_warm;
 #[path = "engine_plugins_gpu/threaded.rs"]
 mod threaded;
 
@@ -36,6 +38,7 @@ use p2_render::modern::ModernGraphicsPlugin;
 
 const SIZE: u32 = 64;
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(120);
+const DITHER: &str = "VISIBILITY_RANGE_DITHER";
 
 fn compiled(cache: &PipelineCache, timed_out: bool) -> Option<(usize, usize)> {
     let (mut render, mut compute) = (0, 0);

@@ -7,12 +7,11 @@ use std::time::{Duration, Instant};
 use bevy::app::{App, Update};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{Camera, Camera3d, ClearColorConfig, RenderTarget};
+use bevy::camera::{Camera, Camera3d, ClearColorConfig};
 use bevy::color::Color;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::ecs::entity::Entity;
-use bevy::ecs::observer::On;
 use bevy::ecs::query::With;
 use bevy::ecs::world::World;
 use bevy::image::Image;
@@ -24,8 +23,7 @@ use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::material::AlphaMode;
 use bevy::prelude::Transform;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
-use bevy::render::gpu_readback::{Readback, ReadbackComplete};
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::{DebandDither, Msaa, Tonemapping};
 use p2_assets::{BspNode, LightMap, Model, Zone};
 use p2_collision::MeshSet;
@@ -46,6 +44,7 @@ use p2_render_cpu::MeshLight;
 use rustc_hash::FxHashMap;
 
 const SIZE: u32 = 64;
+const MIN_SCENE_TIME: Duration = Duration::from_millis(700);
 
 struct Room {
     lamp_shadows: &'static str,
@@ -192,7 +191,6 @@ fn render_with_ao(room: &Room, ao: Option<u8>) -> Drawn {
 
 struct Stage {
     app: App,
-    frames: Arc<Mutex<Vec<Vec<u8>>>>,
     floor: Ground,
 }
 
@@ -220,18 +218,11 @@ fn stage(room: &Room, ao: Option<u8>) -> Stage {
     app.finish();
     app.cleanup();
     let world = app.world_mut();
-    let mut target = Image::new_target_texture(room.view, room.view, TextureFormat::Rgba8UnormSrgb, None);
-    target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-    let target = world.resource_mut::<Assets<Image>>().add(target);
-    let frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let store = frames.clone();
-    world.spawn(Readback::texture(target.clone())).observe(move |event: On<ReadbackComplete>| {
-        store.lock().expect("lock").push(event.data.clone());
-    });
+    let target = common::CapturedFrame::target(world, room.view);
     world.spawn((
         Camera3d::default(),
         Camera { clear_color: ClearColorConfig::Custom(Color::srgb(0.0, 0.0, 1.0)), ..Camera::default() },
-        RenderTarget::Image(target.into()),
+        target,
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
@@ -284,32 +275,35 @@ fn stage(room: &Room, ao: Option<u8>) -> Stage {
     let no_sun = DirectionalLight { color: Color::BLACK, illuminance: 1.0, shadow_maps_enabled: false, affects_lightmapped_mesh_diffuse: false, ..DirectionalLight::default() };
     let cascades = CascadeShadowConfigBuilder { overlap_proportion: 0.1, ..CascadeShadowConfigBuilder::default() }.build();
     world.spawn((no_sun, cascades, Transform::default().looking_to(Vec3::NEG_Z, Vec3::Y), RenderLayers::from_layers(&[SUN_VIEW_LAYER, MOVER_LAYER])));
-    Stage { app, frames, floor }
+    Stage { app, floor }
 }
 
-fn settle(Stage { app, frames, floor }: &mut Stage, room: &Room) -> Vec<u8> {
+fn settle(Stage { app, floor }: &mut Stage, room: &Room) -> Vec<u8> {
     let start = Instant::now();
-    let mut settled = None;
-    for frame in 0.. {
-        app.update();
-        let device = app.sub_app(bevy::render::RenderApp).world().resource::<bevy::render::renderer::RenderDevice>();
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes the frame");
-        let centre = frames.lock().expect("lock").last().map(|last| {
+    let mut readbacks = 0;
+    loop {
+        common::update_and_wait(app);
+        let frame = common::CapturedFrame::take(app.world_mut());
+        let centre = frame.as_ref().map(|pixels| {
             let at = ((room.view / 2 * room.view + room.view / 2) * 4) as usize;
-            [last[at], last[at + 1], last[at + 2], last[at + 3]]
+            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
         });
-        let drawn = centre.is_some_and(|[r, _, b, _]| r == b) && frames.lock().expect("lock").len() > 3;
         let is_ready = ready(app, room, floor);
-        let timed = room.lamp_shadows == "0" || app.world().resource::<DiagnosticsStore>().iter().any(|diagnostic| diagnostic.path().as_str() == "render/lamp_shadows/elapsed_gpu");
-        assert!(start.elapsed() < Duration::from_secs(60), "the scene never settled: centre {centre:?}, ready {is_ready}, lamp shadows timed {timed}, compiling {}", common::compiling(app));
-        if settled.is_none() && drawn && is_ready && timed {
-            settled = Some(frame);
+        let timed = room.lamp_shadows == "0" || app.world().resource::<DiagnosticsStore>().iter().any(|diagnostic| {
+            diagnostic.path().as_str() == "render/lamp_shadows/elapsed_gpu" && diagnostic.measurement().is_some_and(|latest| latest.time >= start)
+        });
+        let compiling = common::compiling(app);
+        assert!(start.elapsed() < Duration::from_secs(60), "the scene never settled: centre {centre:?}, ready {is_ready}, lamp shadows timed {timed}, compiling {compiling}");
+
+        if compiling || !is_ready || !timed || centre.is_none_or(|[r, _, b, _]| r != b) {
+            readbacks = 0;
+            continue;
         }
-        if settled.is_some_and(|settled| frame > settled + 40) && !common::compiling(app) && start.elapsed() > Duration::from_millis(700) {
-            break;
+        if readbacks > 40 && start.elapsed() > MIN_SCENE_TIME && let Some(pixels) = frame {
+            return pixels;
         }
+        readbacks += 1;
     }
-    frames.lock().expect("lock").pop().expect("no frame read back")
 }
 
 fn red(frame: &[u8], x: u32, y: u32) -> u32 {
@@ -389,7 +383,6 @@ fn a_retired_fixed_prop_gives_the_floor_its_lamp_light_back() {
     (collision.lamp_casters, collision.fixtures) = (parts.lamp_casters, parts.fixtures);
 
     let look = |stage: &mut Stage| {
-        stage.frames.lock().unwrap().clear();
         let frame = settle(stage, &room);
         let world = stage.app.world_mut();
         let lamps: Vec<_> = world.query_filtered::<Entity, With<Lamp>>().iter(world).collect();
@@ -533,13 +526,40 @@ fn bsp_floor(lamp_shadows: &'static str) -> Room {
     Room { bsp: true, ..blocked_floor(lamp_shadows) }
 }
 
+fn check_bsp_shadow(frame: &[u8]) {
+    let (blocked, open) = (red(frame, 15, SIZE / 2), red(frame, 48, SIZE / 2));
+    assert!(open > 20, "the open half of the floor is dark: {open}");
+    assert!(blocked + 20 < open, "no shadow behind the blocker: blocked {blocked}, open {open}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_late_floor_shader_needs_a_fresh_readback_after_the_queue_empties() {
+    use bevy::ecs::prelude::ResMut;
+    use bevy::pbr::MaterialExtension;
+    use bevy::shader::{Shader, ShaderRef};
+
+    let _turn = ONE_SCENE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let room = bsp_floor("3");
+    let mut scene = stage(&room, None);
+    let world = scene.app.world_mut();
+    world.query_filtered::<&mut Camera, With<SceneView>>().single_mut(world).expect("one scene camera").clear_color = ClearColorConfig::Custom(Color::BLACK);
+    let ShaderRef::Handle(handle) = BakedLight::fragment_shader() else { panic!("no floor shader handle") };
+    let mut held = world.resource_mut::<Assets<Shader>>().remove(handle.id());
+    assert!(held.is_some());
+    let start = Instant::now();
+    scene.app.add_systems(Update, move |mut shaders: ResMut<Assets<Shader>>| {
+        if start.elapsed() >= MIN_SCENE_TIME && let Some(shader) = held.take() {
+            shaders.insert(handle.id(), shader).expect("put the floor shader back");
+        }
+    });
+    check_bsp_shadow(&settle(&mut scene, &room));
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn a_bsp_floor_takes_its_lamps_shadow_from_the_atlas() {
-    let frame = render(&bsp_floor("3")).frame;
-    let (blocked, open) = (red(&frame, 15, SIZE / 2), red(&frame, 48, SIZE / 2));
-    assert!(open > 20, "the open half of the floor is dark: {open}");
-    assert!(blocked + 20 < open, "no shadow behind the blocker: blocked {blocked}, open {open}");
+    check_bsp_shadow(&render(&bsp_floor("3")).frame);
     let off = render(&bsp_floor("0")).frame;
     let (blocked, open) = (red(&off, 15, SIZE / 2), red(&off, 48, SIZE / 2));
     assert!(open > 20 && open.abs_diff(blocked) <= 3, "with lamp shadows off the floor still shades: blocked {blocked} against {open}");

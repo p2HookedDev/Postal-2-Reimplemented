@@ -22,7 +22,7 @@ use p2_render::world::frame_facts::FrameFacts;
 use p2_render::world::scene::{MaterialImages, SectionView};
 use p2_render::world::view::{ActorLook, ActorMaterials, ActorModel, MainViewSystems, OverlaySlot, SceneView, spawn_actor_sections};
 
-use super::{SIZE, common, run_until_compiled, started_engine};
+use super::{DITHER, SIZE, common, run_until_compiled, started_engine};
 
 const DEPTH: f32 = -400.0;
 const CULL_DISTANCE: f32 = 1000.0;
@@ -102,7 +102,7 @@ impl Look {
         let defines = |name: &'static str| render.vertex.shader_defs.contains(&name.into());
         stride(render) == Some(STRIDE)
             && render.primitive.cull_mode == Some(Face::Back)
-            && defines("VISIBILITY_RANGE_DITHER") == (modern && self == Self::Fading)
+            && defines(DITHER) == (modern && self == Self::Fading)
             && match pass {
                 Pass::Color => opaque_format(render) == Some(scene_format(modern)),
                 Pass::Prepass => defines("PREPASS_PIPELINE"),
@@ -170,6 +170,8 @@ fn check_opaque_pipelines(settings: Settings) {
         if prepared && quiet >= QUIET_FRAMES && empty.is_some() { Ok(()) } else { Err(format!("under the load screen: prepared {prepared}, quiet for {quiet} frames, picture {empty:?}")) }
     });
     assert!(empty.is_some_and(|places| places.iter().flatten().all(|&channel| channel < BRIGHT / 2)), "the empty scene is already bright: {empty:?}");
+    let dithered = pipelines(&app).filter_map(render_descriptor).filter(|render| render.vertex.shader_defs.contains(&DITHER.into())).count();
+    assert_eq!(dithered > 0, modern, "the load screen requested {dithered} distance fade pipelines with Modern set to {modern}");
     let held: Vec<usize> = pipelines(&app).map(CachedPipeline::skipped_phase_items).collect();
 
     app.insert_resource(Loading(false));
