@@ -32,7 +32,7 @@ fn assert_mono_is_centred_and_stereo_unchanged(start: fn(&mut MusicStage, &[u8])
 }
 
 fn start_in_zone(stage: &mut MusicStage, name: ZoneSoundName, sound: Option<String>, song: Option<p2_unreal::SongData>) -> Entity {
-    let entry = ZoneSound { key: (singer(), 0), name, sound, song, volume: 1.0, pitch: 1.0, fade_in: 0.0, fade_out: 0.0 };
+    let entry = ZoneSound { key: (singer(), 0), name, sound, song, entry_volume: 1.0, volume: 1.0, pitch: 1.0, fade_in: 0.0, fade_out: 0.0 };
     stage.played().frame.audio.zone_sounds = Some(vec![entry]);
     stage.world.run_system_once(start_sounds).expect("the sound system runs");
     stage.world.resource::<SoundBook>().zone_sounds[0].entity.expect("the zone entry plays")

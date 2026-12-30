@@ -38,9 +38,17 @@ impl Muffling {
         // A reversal starts at the last settled radius, even halfway through a glide.
         if self.elapsed >= GLIDE_SECONDS {
             self.settled = target;
-            return target.max(LEAST_RADIUS);
         }
-        (self.settled + (target - self.settled) * (self.elapsed / GLIDE_SECONDS)).max(LEAST_RADIUS)
+        self.reference(target)
+    }
+
+    pub(super) fn reference(&self, radius: f32) -> f32 {
+        let target = self.to.unwrap_or(radius);
+        if self.elapsed >= GLIDE_SECONDS {
+            target.max(LEAST_RADIUS)
+        } else {
+            (self.settled + (target - self.settled) * (self.elapsed / GLIDE_SECONDS)).max(LEAST_RADIUS)
+        }
     }
 }
 

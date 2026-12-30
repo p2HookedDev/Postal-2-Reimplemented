@@ -326,7 +326,7 @@ impl<L: LoaderRef> Vm<L> {
         SaveGame { map: self.level_url.map.clone(), options: self.level_url.options.clone(), names, externals, objects }
     }
 
-    pub fn restore(&mut self, map: p2_package::PackageId, save: &SaveGame) -> Result<(), Error> {
+    fn load_saved_packages(&mut self, save: &SaveGame) {
         let classes = save.objects.iter().map(|object| &object.class);
         let assets = save.externals.iter().map(|(path, _)| path);
         let mut requested = FxHashSet::default();
@@ -338,6 +338,11 @@ impl<L: LoaderRef> Vm<L> {
                 self.load_package(package);
             }
         }
+    }
+
+    pub fn restore(&mut self, map: p2_package::PackageId, save: &SaveGame) -> Result<(), Error> {
+        // A script can load classes and collision assets the map never imported.
+        self.load_saved_packages(save);
         let map_actors = self.load_level_objects(map)?;
         let level = self.level.ok_or_else(|| Error::Unsupported("map without a LevelInfo".to_owned()))?;
         crate::natives::update_time(self, level);

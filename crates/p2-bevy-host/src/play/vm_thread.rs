@@ -114,6 +114,7 @@ pub(super) struct ZoneSound {
     pub(super) name: ZoneSoundName,
     pub(super) sound: Option<String>,
     pub(super) song: Option<p2_unreal::SongData>,
+    pub(super) entry_volume: f32,
     pub(super) volume: f32,
     pub(super) pitch: f32,
     pub(super) fade_in: f32,
@@ -259,6 +260,7 @@ pub(super) struct AudioReads {
     volumes: Vec<ObjectId>,
     zone_keys: Option<Vec<((ObjectId, usize), ZoneSoundName, u32)>>,
     reverb_choice: sound::ReverbChoice,
+    pub(super) deferred_song: Option<String>,
     ambient_paths: FxHashMap<ObjectId, Arc<str>>,
     sound_paths: FxHashSet<String>,
 }

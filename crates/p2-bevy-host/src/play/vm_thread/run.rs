@@ -184,12 +184,27 @@ impl Simulation {
                 }
                 HostCommand::Music(command) => {
                     let (actor, song) = match &command {
-                        MusicCommand::Play { actor, song, .. } => (*actor, self.vm.open_song(song)),
+                        MusicCommand::Play { actor, song, radius, .. } => {
+                            if *radius == 0.0 {
+                                self.audio.deferred_song = None;
+                            }
+                            (*actor, self.vm.open_song(song))
+                        }
+                        MusicCommand::Defer { song } => {
+                            self.audio.deferred_song.clone_from(song);
+                            (None, None)
+                        }
+                        MusicCommand::SetVolume { volume } if *volume > 0.0 => {
+                            (None, self.audio.deferred_song.take().and_then(|song| self.vm.open_song(&song)))
+                        }
                         _ => (None, None),
                     };
                     frame.audio.commands.push(AudioCommand::Music(command, actor.map(|actor| self.vm.store.location(actor)), song));
                 }
                 HostCommand::StopSounds(stop) => {
+                    if stop == p2_unreal::SoundStop::All {
+                        self.audio.deferred_song = None;
+                    }
                     frame.audio.commands.retain(|command| !command.stopped_by(stop));
                     frame.audio.sound_stop = frame.audio.sound_stop.max(Some(stop));
                 }

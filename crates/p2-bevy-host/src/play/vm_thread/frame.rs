@@ -64,6 +64,7 @@ impl AudioCommand {
     pub(super) fn stopped_by(&self, stop: p2_unreal::SoundStop) -> bool {
         match self {
             Self::Sound(PlayedSound { in_scene, .. }, _) | Self::Music(MusicCommand::Play { in_scene, .. }, ..) => stop.stops(*in_scene),
+            Self::Music(MusicCommand::Defer { .. }, ..) => stop == p2_unreal::SoundStop::All,
             Self::Music(..) => false,
         }
     }

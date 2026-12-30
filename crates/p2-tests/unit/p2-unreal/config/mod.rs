@@ -776,7 +776,8 @@ fn audio_after_command(vm: &mut Vm<&Loader>, command: &str) -> Vec<HostCommand> 
 fn mute_and_ask_for_a_song(vm: &mut Vm<&Loader>) {
     assert_eq!(audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0")), [HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.0 })]);
     let mut args = [Value::Str(MUTED_SONG.into()), Value::Float(2.5), Value::Float(0.0), Value::Bool(false)];
-    assert_eq!(audio_after(vm, "PlayMusic", &mut args), (Some(Value::Int(0)), vec![]));
+    let deferred = HostCommand::Music(crate::MusicCommand::Defer { song: Some(MUTED_SONG.to_owned()) });
+    assert_eq!(audio_after(vm, "PlayMusic", &mut args), (Some(Value::Int(0)), vec![deferred]));
 }
 
 fn stop_all_music(vm: &mut Vm<&Loader>) {
@@ -784,10 +785,9 @@ fn stop_all_music(vm: &mut Vm<&Loader>) {
     assert_eq!(audio_after(vm, "StopAllMusic", &mut [Value::Float(0.0)]), (None, vec![stopped]));
 }
 
-fn unmuting_starts_the_song(vm: &mut Vm<&Loader>) {
-    let queued = audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0.5"));
-    let [HostCommand::Music(crate::MusicCommand::Play { song, volume, fade_in, allow_pause, .. }), HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.5 })] = queued.as_slice() else { panic!("{queued:?}") };
-    assert_eq!((song.as_str(), *volume, *fade_in, *allow_pause), (MUTED_SONG, 0.5, 0.0, true));
+fn unmuting_sends_only_the_volume(vm: &mut Vm<&Loader>) {
+    let raised = HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.5 });
+    assert_eq!(audio_after_command(vm, &format!("{SET_MUSIC_VOLUME} 0.5")), [raised]);
 }
 
 fn vm_with_devices(loader: &Loader) -> Vm<&Loader> {
@@ -814,12 +814,12 @@ fn live_music_levels_keep_their_order_between_two_script_starts() {
 }
 
 #[test]
-fn a_song_asked_for_while_muted_starts_only_once_when_music_is_turned_up() {
+fn a_song_asked_for_while_muted_is_deferred_and_later_settings_send_only_their_own_command() {
     let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
     let mut vm = vm_with_devices(&loader);
     mute_and_ask_for_a_song(&mut vm);
     stop_all_music(&mut vm);
-    unmuting_starts_the_song(&mut vm);
+    unmuting_sends_only_the_volume(&mut vm);
 
     stop_all_music(&mut vm);
     let music_volume = format!("{SET_MUSIC_VOLUME} 0.4");
@@ -833,16 +833,8 @@ fn a_song_asked_for_while_muted_starts_only_once_when_music_is_turned_up() {
     }
 
     mute_and_ask_for_a_song(&mut vm);
-    unmuting_starts_the_song(&mut vm);
-}
-
-#[test]
-fn a_sound_reboot_forgets_the_song_asked_for_while_muted() {
-    let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
-    let mut vm = vm_with_devices(&loader);
-    mute_and_ask_for_a_song(&mut vm);
     assert_eq!(audio_after_command(&mut vm, SOUND_REBOOT), STOP_EVERY_SOUND);
-    assert_eq!(audio_after_command(&mut vm, &format!("{SET_MUSIC_VOLUME} 0.5")), [HostCommand::Music(crate::MusicCommand::SetVolume { volume: 0.5 })]);
+    unmuting_sends_only_the_volume(&mut vm);
 }
 
 #[test]

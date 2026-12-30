@@ -395,6 +395,7 @@ pub fn zone_fog(vm: &Vm<impl LoaderRef>, zone: ObjectId) -> Option<ZoneFog> {
 #[derive(Clone, Copy, PartialEq)]
 pub struct AmbientActor {
     pub sound: ObjectId,
+    pub candidate_volume: f32,
     pub priority_volume: f32,
     pub location: Vector,
     pub radius: f32,
@@ -417,6 +418,7 @@ pub fn ambient_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Ambient
     };
     Some(AmbientActor {
         sound,
+        candidate_volume: priority_volume * vm.audio().ambient_volume,
         priority_volume,
         location: vm.store.location(actor),
         radius,

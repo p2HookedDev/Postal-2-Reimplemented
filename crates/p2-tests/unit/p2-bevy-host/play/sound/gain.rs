@@ -19,7 +19,7 @@ impl MusicStage {
         self.world.run_system_once(fade_sounds).expect("the fade system runs");
     }
 
-    fn set_music_volume(&mut self, volume: f32) {
+    pub(super) fn set_music_volume(&mut self, volume: f32) {
         self.pass_frame(Some(MusicCommand::SetVolume { volume }), 0.0);
     }
 
@@ -104,7 +104,7 @@ fn a_zone_song_takes_the_new_setting_but_a_zone_loop_and_an_effect_do_not() {
     let mut stage = MusicStage::with_vm_answer(None);
     stage.load_silence(HIT);
     stage.look_from_distance(100.0);
-    let entry = |index, name, sound, song| ZoneSound { key: (singer(), index), name, sound, song, volume: ENTRY_VOLUME, pitch: 1.0, fade_in: ZONE_FADE, fade_out: ZONE_FADE };
+    let entry = |index, name, sound, song| ZoneSound { key: (singer(), index), name, sound, song, entry_volume: ENTRY_VOLUME, volume: ENTRY_VOLUME, pitch: 1.0, fade_in: ZONE_FADE, fade_out: ZONE_FADE };
     stage.played().frame.audio.zone_sounds = Some(vec![
         entry(0, ZoneSoundName::Song("town".to_owned()), None, Some(silent_song())),
         entry(1, ZoneSoundName::Sound(ObjectId::from_index(3)), Some(HIT.to_owned()), None),

@@ -224,28 +224,37 @@ const REGULAR: &str = "PlayMusic";
 const ATTENUATED: &str = "PlayMusicAttenuate";
 const MUTED: &str = "Muted";
 const MUSIC_OFF: &str = "[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\n[ALAudio.ALAudioSubsystem]\nMusicVolume=0\n";
-const SET_MUSIC_VOLUME: &str = "set ini:Engine.Engine.AudioDevice MusicVolume";
 
 #[test]
-fn an_empty_or_audible_song_forgets_the_muted_one_but_attenuated_music_does_not() {
-    const OTHER: &str = "Other";
+fn only_an_ordinary_song_that_does_not_start_changes_the_deferred_one() {
+    const GOOD: &str = "Good";
+    const MISSING: &str = "Missing";
     let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
-    for (native, song, volume, kept) in [(REGULAR, "", 0.5, false), (REGULAR, OTHER, 0.5, false), (ATTENUATED, "", 1.0, true), (ATTENUATED, OTHER, 1.0, true)] {
-        let mut vm = Vm::new(&loader);
-        vm.add_config("System", p2_package::Ini::parse(MUSIC_OFF));
-        let mut play = |native: &str, song: &str, volume: f32| {
-            let handle = vm.call_native(native, None, &mut [Value::Str(song.into()), Value::Float(0.0), Value::Float(volume)]).unwrap();
-            let played = vm.take_commands(|command| matches!(command, HostCommand::Music(_))).count();
-            (handle != Some(Value::Int(0)), played)
-        };
-        assert_eq!(play(REGULAR, MUTED, 0.0), (false, 0));
-        let audible = native == REGULAR && song == OTHER;
-        assert_eq!(play(native, song, volume), (audible, usize::from(audible)), "{native} {song}");
-        vm.call_native("ConsoleCommand", None, &mut [Value::Str(format!("{SET_MUSIC_VOLUME} 0.5").into())]).unwrap();
-        let started: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Music(_))).collect();
-        let Some((HostCommand::Music(MusicCommand::SetVolume { volume: 0.5 }), started)) = started.split_last() else { panic!("{started:?}") };
-        assert_eq!(started.len(), usize::from(kept), "{native} {song}");
-        assert!(started.iter().all(|command| matches!(command, HostCommand::Music(MusicCommand::Play { song, .. }) if song == MUTED)));
+    let mut vm = Vm::new(&loader);
+    vm.add_config("System", p2_package::Ini::parse(MUSIC_OFF));
+    vm.options.songs = Some(Box::new(|_, song| {
+        assert_ne!(song, MUTED, "a muted song stays unopened");
+        (song == GOOD).then(silence)
+    }));
+    let mut ask = |native: &str, song: &str, override_volume: f32| {
+        let mut args = vec![Value::Str(song.into()), Value::Float(0.0)];
+        if native == ATTENUATED {
+            args.extend([1.0, 0.0, 1.0].map(Value::Float));
+        }
+        args.push(Value::Float(override_volume));
+        let handle = vm.call_native(native, None, &mut args).unwrap();
+        let queued: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Music(_))).collect();
+        (handle, queued)
+    };
+    for (song, volume, deferred) in [(MUTED, 0.0, Some(MUTED)), ("", 0.0, None), ("", 0.5, None), (MISSING, 0.5, None)] {
+        let deferred = HostCommand::Music(MusicCommand::Defer { song: deferred.map(str::to_owned) });
+        assert_eq!(ask(REGULAR, song, volume), (Some(Value::Int(0)), vec![deferred]), "{song:?} at {volume}");
+        assert_eq!(ask(ATTENUATED, song, volume), (Some(Value::Int(0)), vec![]), "attenuated {song:?} at {volume}");
+    }
+    for (native, expected_radius) in [(REGULAR, 0.0), (ATTENUATED, AUDIO_DEFAULT_RADIUS)] {
+        let (handle, queued) = ask(native, GOOD, 0.5);
+        let [HostCommand::Music(MusicCommand::Play { handle: started, radius, .. })] = queued.as_slice() else { panic!("{native}: {queued:?}") };
+        assert_eq!((handle, *radius), (Some(Value::Int(*started)), expected_radius), "{native}");
     }
 }
 
@@ -280,31 +289,5 @@ fn a_song_that_does_not_open_starts_nothing_and_takes_no_handle() {
         assert_eq!(ask_for_song(&mut vm, native, GOOD, 0.5), (0, 0), "{native} with sound disabled");
         vm.options.songs = Some(Box::new(|_, _| Some(silence())));
         assert_eq!(ask_for_song(&mut vm, native, GOOD, 0.5), (first + 2, 1), "{native}");
-    }
-}
-
-#[test]
-fn a_muted_song_is_opened_once_when_music_is_turned_up_even_if_it_fails() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
-    for found in [false, true] {
-        let mut vm = Vm::new(&loader);
-        vm.add_config("System", p2_package::Ini::parse(MUSIC_OFF));
-        let opened = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&opened);
-        vm.options.songs = Some(Box::new(move |_, song| {
-            assert_eq!(song, MUTED);
-            count.fetch_add(1, Ordering::Relaxed);
-            found.then(silence)
-        }));
-        for native in [REGULAR, ATTENUATED] {
-            assert_eq!(ask_for_song(&mut vm, native, MUTED, 0.0), (0, 0), "{native}");
-        }
-        assert_eq!(opened.load(Ordering::Relaxed), 0, "a muted song stays unopened");
-        for (volume, started) in [(0.5, usize::from(found)), (0.7, 0)] {
-            vm.call_native("ConsoleCommand", None, &mut [Value::Str(format!("{SET_MUSIC_VOLUME} {volume}").into())]).unwrap();
-            assert_eq!((songs_started(&mut vm), opened.load(Ordering::Relaxed)), (started, 1), "found {found}, volume {volume}");
-        }
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use super::panned::SourceLevels;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -247,19 +248,44 @@ fn hear_zone_reverb(play: Res<Play>, mut reverb: ResMut<ListenerReverb>) {
 fn send_levels(
     play: Res<Play>,
     reverb: Res<ListenerReverb>,
+    mut filtered: Local<bool>,
     sounds: Res<Assets<PannedSound>>,
     cameras: Query<&SceneView>,
-    sinks: Query<(&AudioPlayer<PannedSound>, &AudioSink, Option<&HeardSound>), Without<Background>>,
+    sinks: Query<(&AudioPlayer<PannedSound>, Option<&AudioSink>, Option<&PlaybackSettings>, Option<&HeardSound>, Option<&Muffling>), Without<Background>>,
 ) {
-    let Some(setting) = reverb.heard.filter(|setting| !setting.is_off()) else { return };
+    if play.retaining_scene || (reverb.heard.is_none() && !*filtered) {
+        return;
+    }
+    *filtered = reverb.heard.is_some();
     let camera = cameras.iter().next().map(|camera| camera.position);
     let rolloff = play.world.as_ref().map_or(1.0, |world| world.frame.audio.rolloff);
-    for (player, sink, heard) in &sinks {
+    for (player, sink, start, heard, muffling) in &sinks {
         let Some(sound) = sounds.get(&player.0) else { continue };
-        let reach = heard.filter(|heard| !heard.centred && heard.channels.get() == 1).zip(camera).map(|(heard, camera)| (camera.distance(heard.position), heard.radius));
-        let room = reach.map_or(1.0, |(distance, radius)| distance_gain(distance, radius, setting.room_rolloff) / distance_gain(distance, radius, rolloff));
-        let air = reach.map_or(1.0, |(distance, _)| millibels(setting.air_absorption_hf * distance * UNITS_TO_METRES));
-        sound.pan.set_send(sink.volume().to_linear() * if room.is_finite() { room } else { 1.0 }, air);
+        let Some(setting) = reverb.heard else {
+            sound.pan.set_levels(SourceLevels::DRY);
+            continue;
+        };
+        let gain = sink.map(AudioSink::volume).or_else(|| start.map(|start| start.volume)).unwrap_or(Volume::SILENT).to_linear();
+        let mut levels = SourceLevels { send: if setting.is_off() { 0.0 } else { gain }, ..SourceLevels::DRY };
+        if let Some(heard) = heard.filter(|heard| !heard.centred) {
+            let radius = muffling.map_or(heard.radius, |muffling| muffling.reference(heard.radius));
+            if radius < heard.radius && radius > 0.0 {
+                // 868.589 is 2000 / ln 10, so the loss comes out in millibels.
+                let loss = (868.589 * (radius / heard.radius).max(0.00001).ln()).trunc();
+                levels.dry = millibels(1.25 * loss);
+                levels.high = millibels(0.75 * loss);
+                levels.send *= levels.high;
+            }
+            if heard.channels.get() == 1 && let Some(camera) = camera {
+                let distance = camera.distance(heard.position);
+                let direct = distance_gain(distance, radius, rolloff);
+                if direct > 0.0 {
+                    levels.send *= distance_gain(distance, radius, setting.room_rolloff) / direct;
+                }
+                levels.high *= millibels(setting.air_absorption_hf * distance * UNITS_TO_METRES);
+            }
+        }
+        sound.pan.set_levels(levels);
     }
 }
 
@@ -302,10 +328,6 @@ impl Bus {
 
     pub(super) fn active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn hf_reference(&self) -> f32 {
-        f32::from_bits(self.hf_reference.load(Ordering::Relaxed))
     }
 
     fn set(&self, setting: ReverbSetting) {
@@ -449,7 +471,12 @@ pub(super) struct AirFilter {
 }
 
 impl AirFilter {
-    pub(super) fn run(&mut self, x: f32, gain: f32, hz: f32, rate: u32) -> f32 {
+    pub(super) fn run(&mut self, x: f32, gain: f32, rate: u32) -> f32 {
+        if gain == 1.0 {
+            self.low.state = x;
+            return x;
+        }
+        let hz = f32::from_bits(BUS.hf_reference.load(Ordering::Relaxed));
         if self.hz != hz {
             self.hz = hz;
             self.low.coef = OnePole::coef(hz, rate as f32);

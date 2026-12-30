@@ -12,10 +12,22 @@ use super::reverb::{AirFilter, BUS, SendCursor};
 
 const CENTRE: f32 = 0.5;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SourceLevels {
+    pub(super) dry: f32,
+    pub(super) send: f32,
+    pub(super) high: f32,
+}
+
+impl SourceLevels {
+    pub(super) const DRY: Self = Self { dry: 1.0, send: 0.0, high: 1.0 };
+}
+
 struct Shared {
     right: AtomicU32,
+    dry: AtomicU32,
     send: AtomicU32,
-    air: AtomicU32,
+    high: AtomicU32,
 }
 
 #[derive(Clone)]
@@ -23,7 +35,9 @@ pub(crate) struct Pan(Arc<Shared>);
 
 impl Default for Pan {
     fn default() -> Self {
-        Self(Arc::new(Shared { right: AtomicU32::new(CENTRE.to_bits()), send: AtomicU32::new(0), air: AtomicU32::new(1f32.to_bits()) }))
+        let level = |gain: f32| AtomicU32::new(gain.to_bits());
+        let SourceLevels { dry, send, high } = SourceLevels::DRY;
+        Self(Arc::new(Shared { right: level(CENTRE), dry: level(dry), send: level(send), high: level(high) }))
     }
 }
 
@@ -37,13 +51,15 @@ impl Pan {
         [(1.0 - right).sqrt(), right.sqrt()]
     }
 
-    pub(super) fn set_send(&self, level: f32, air: f32) {
-        self.0.send.store(level.to_bits(), Ordering::Relaxed);
-        self.0.air.store(air.to_bits(), Ordering::Relaxed);
+    pub(super) fn set_levels(&self, levels: SourceLevels) {
+        self.0.dry.store(levels.dry.to_bits(), Ordering::Relaxed);
+        self.0.send.store(levels.send.to_bits(), Ordering::Relaxed);
+        self.0.high.store(levels.high.to_bits(), Ordering::Relaxed);
     }
 
-    fn send(&self) -> [f32; 2] {
-        [&self.0.send, &self.0.air].map(|value| f32::from_bits(value.load(Ordering::Relaxed)))
+    pub(super) fn levels(&self) -> SourceLevels {
+        let read = |value: &AtomicU32| f32::from_bits(value.load(Ordering::Relaxed));
+        SourceLevels { dry: read(&self.0.dry), send: read(&self.0.send), high: read(&self.0.high) }
     }
 }
 
@@ -58,41 +74,49 @@ impl Decodable for PannedSound {
 
     fn decoder(&self) -> Self::Decoder {
         let inner = AudioSource { bytes: Arc::clone(&self.bytes) }.decoder();
-        Panned { mono: inner.channels().get() == 1, inner, pan: self.pan.clone(), right: None, send: SendCursor::default(), air: AirFilter::default(), held: None }
+        Panned::new(inner, self.pan.clone())
     }
 }
 
 pub(crate) struct Panned<S> {
     inner: S,
     pan: Pan,
-    mono: bool,
     right: Option<f32>,
     send: SendCursor,
-    air: AirFilter,
-    held: Option<f32>,
+    air: Box<[AirFilter]>,
+    channel: usize,
+    sum: f32,
+}
+
+impl<S: Source> Panned<S> {
+    fn new(inner: S, pan: Pan) -> Self {
+        let air = (0..inner.channels().get()).map(|_| AirFilter::default()).collect();
+        Self { inner, pan, right: None, send: SendCursor::default(), air, channel: 0, sum: 0.0 }
+    }
 }
 
 impl<S: Source> Iterator for Panned<S> {
     type Item = rodio::Sample;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if !self.mono {
-            let sample = self.inner.next()?;
-            match self.held.take() {
-                None => self.held = Some(sample),
-                Some(left) if BUS.active() => BUS.send(&mut self.send, (left + sample) * 0.5 * self.pan.send()[0]),
-                Some(_) => {}
-            }
-            return Some(sample);
-        }
         if let Some(right) = self.right.take() {
             return Some(right);
         }
-        let mut sample = self.inner.next()?;
-        if BUS.active() {
-            let [level, air] = self.pan.send();
-            sample = self.air.run(sample, air, BUS.hf_reference(), self.inner.sample_rate().get());
-            BUS.send(&mut self.send, sample * level);
+        let input = self.inner.next()?;
+        let levels = self.pan.levels();
+        let sample = self.air[self.channel].run(input, levels.high, self.inner.sample_rate().get());
+        self.sum += sample;
+        self.channel += 1;
+        if self.channel == self.air.len() {
+            if BUS.active() {
+                BUS.send(&mut self.send, self.sum / self.channel as f32 * levels.send);
+            }
+            self.sum = 0.0;
+            self.channel = 0;
+        }
+        let sample = sample * levels.dry;
+        if self.air.len() > 1 {
+            return Some(sample);
         }
         let [left, right] = self.pan.gains();
         self.right = Some(sample * right);
@@ -102,11 +126,11 @@ impl<S: Source> Iterator for Panned<S> {
 
 impl<S: Source> Source for Panned<S> {
     fn current_span_len(&self) -> Option<usize> {
-        self.inner.current_span_len().map(|samples| if self.mono { samples * 2 } else { samples })
+        self.inner.current_span_len().map(|samples| if self.air.len() == 1 { samples * 2 } else { samples })
     }
 
     fn channels(&self) -> rodio::ChannelCount {
-        if self.mono { NonZero::<u16>::MIN.saturating_add(1) } else { self.inner.channels() }
+        if self.air.len() == 1 { NonZero::<u16>::MIN.saturating_add(1) } else { self.inner.channels() }
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
@@ -118,9 +142,12 @@ impl<S: Source> Source for Panned<S> {
     }
 
     fn try_seek(&mut self, position: Duration) -> Result<(), rodio::source::SeekError> {
+        self.inner.try_seek(position)?;
         self.right = None;
-        self.held = None;
-        self.inner.try_seek(position)
+        self.air.fill_with(AirFilter::default);
+        self.sum = 0.0;
+        self.send = SendCursor::default();
+        Ok(())
     }
 }
 

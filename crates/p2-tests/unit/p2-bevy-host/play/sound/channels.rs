@@ -8,6 +8,7 @@ const SECOND_SONG: f32 = 1.0;
 const ZONE_LOOP: f32 = 1.25;
 const EFFECT: f32 = 1.5;
 const FLASHBANG: f32 = 1.0;
+const AMBIENT: f32 = 1.0;
 const OTHER_HANDLE: i32 = 2;
 
 impl MusicStage {
@@ -65,7 +66,7 @@ impl MusicStage {
             ZoneSoundName::Sound(_) => (Some(HIT.to_owned()), None),
             ZoneSoundName::Song(_) => (None, Some(silent_song())),
         };
-        let entry = ZoneSound { key: (singer(), 0), name: name.clone(), sound, song, volume, pitch: ZONE_LOOP, fade_in: 0.0, fade_out: 0.0 };
+        let entry = ZoneSound { key: (singer(), 0), name: name.clone(), sound, song, entry_volume: volume, volume, pitch: ZONE_LOOP, fade_in: 0.0, fade_out: 0.0 };
         self.played().frame.audio.zone_sounds = Some(vec![entry]);
     }
 
@@ -194,6 +195,376 @@ fn the_next_zone_can_restart_an_evicted_loop_but_the_same_entry_stays_stopped() 
         stage.played().frame.audio.zone_sounds.as_mut().expect("next zone")[0].key.0 = ObjectId::from_index(8);
         assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP], "{name:?} restarts in a new zone");
     }
+}
+
+fn block_the_only_voice(stage: &mut MusicStage) {
+    stage.cue_effect(PlayedSound { max_priority: true, ..singer_effect() });
+    assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+}
+
+fn only_voice(stage: &mut MusicStage) -> Entity {
+    stage.world.query_filtered::<Entity, With<Channel>>().single(&stage.world).expect("one voice plays")
+}
+
+fn pitches_after_the_only_voice_ends(stage: &mut MusicStage) -> Vec<f32> {
+    let voice = only_voice(stage);
+    stage.world.despawn(voice);
+    stage.pitches_after_a_frame()
+}
+
+#[test]
+fn a_zone_loop_refused_a_voice_starts_once_when_one_is_free() {
+    for name in zone_loop_names() {
+        let mut stage = MusicStage::with_voice_limit(1);
+        block_the_only_voice(&mut stage);
+        stage.cue_zone_loop(&name, 1.0);
+        for _ in 0..3 {
+            assert_eq!(stage.pitches_after_a_frame(), [EFFECT], "{name:?} waits");
+        }
+        assert_eq!(pitches_after_the_only_voice_ends(&mut stage), [ZONE_LOOP], "{name:?} starts without a new zone list");
+        let started = only_voice(&mut stage);
+        assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+        assert_eq!(only_voice(&mut stage), started, "{name:?} starts again");
+
+        block_the_only_voice(&mut stage);
+        assert!(pitches_after_the_only_voice_ends(&mut stage).is_empty(), "{name:?} comes back after losing its voice");
+    }
+}
+
+#[test]
+fn a_refused_one_shot_cannot_take_a_channel_freed_later_in_the_tick() {
+    for stop_first in [false, true] {
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.cue_song(SONG_HANDLE, None, FIRST_SONG);
+        assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG]);
+        stage.cue_effect(singer_effect());
+        let commands = &mut stage.played().frame.audio.commands;
+        commands.push(AudioCommand::Music(MusicCommand::Stop { handle: SONG_HANDLE, fade_out: 0.0 }, None, None));
+        if stop_first {
+            commands.reverse();
+        }
+        let expected: &[f32] = if stop_first { &[EFFECT] } else { &[] };
+        assert_eq!(stage.pitches_after_a_frame(), expected);
+    }
+}
+
+#[test]
+fn the_first_zone_request_also_counts_voices_started_in_the_same_frame() {
+    for name in zone_loop_names() {
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.cue_effect(PlayedSound { max_priority: true, ..singer_effect() });
+        stage.cue_zone_loop(&name, 1.0);
+        assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+        assert_eq!(pitches_after_the_only_voice_ends(&mut stage), [ZONE_LOOP]);
+    }
+}
+
+#[test]
+fn a_zone_loop_still_waiting_for_a_voice_is_dropped_when_its_zone_is_left() {
+    const NEXT_LOOP: f32 = 0.75;
+    let [song, effect] = zone_loop_names();
+    for (left, entered) in [(&song, None), (&effect, None), (&song, Some(&effect)), (&effect, Some(&song))] {
+        let mut stage = MusicStage::with_voice_limit(1);
+        block_the_only_voice(&mut stage);
+        stage.cue_zone_loop(left, 1.0);
+        assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+        match entered {
+            Some(name) => {
+                stage.cue_zone_loop(name, 1.0);
+                let entry = &mut stage.played().frame.audio.zone_sounds.as_mut().expect("next zone")[0];
+                (entry.key.0, entry.pitch) = (ObjectId::from_index(8), NEXT_LOOP);
+            }
+            None => stage.leave_zones(),
+        }
+        assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+        let expected: &[f32] = if entered.is_some() { &[NEXT_LOOP] } else { &[] };
+        assert_eq!(pitches_after_the_only_voice_ends(&mut stage), expected, "{left:?} left for {entered:?}");
+    }
+}
+
+#[test]
+fn a_zone_loop_entered_as_the_voice_limit_drops_waits_for_a_free_voice() {
+    let [_, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(3);
+    stage.played().frame.audio.sound_volume = 1.0;
+    stage.cue_song(SONG_HANDLE, None, FIRST_SONG);
+    stage.cue_song(OTHER_HANDLE, None, SECOND_SONG);
+    stage.cue_effect(singer_effect());
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, SECOND_SONG, EFFECT]);
+    stage.played().frame.audio.channels = 2;
+    stage.cue_zone_loop(&effect, 1.0);
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, SECOND_SONG]);
+    stage.played().frame.audio.commands.push(AudioCommand::Music(MusicCommand::Stop { handle: OTHER_HANDLE, fade_out: 0.0 }, None, None));
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, ZONE_LOOP]);
+}
+
+#[test]
+fn only_the_ambient_slot_of_a_gone_actor_gives_its_voice_to_an_equal_effect() {
+    for (slot, freed) in [(SLOT_AMBIENT, true), (1, false)] {
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.cue_effect(PlayedSound { slot, ..singer_effect() });
+        if slot == SLOT_AMBIENT {
+            stage.cue_ambient(1.0);
+        }
+        assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+        let orphan = only_voice(&mut stage);
+        stage.played().actors.get_mut(&singer()).expect("the singer is placed").gone = true;
+        stage.cue_effect(PlayedSound { actor: None, ..singer_effect() });
+        assert_eq!(stage.pitches_after_a_frame(), [EFFECT], "slot {slot}");
+        assert_eq!(only_voice(&mut stage) != orphan, freed, "slot {slot}");
+    }
+}
+
+#[test]
+fn a_script_effect_on_the_ambient_slot_replaces_the_playing_ambient_unless_it_may_not_override() {
+    let other_slot = singer_effect().slot;
+    let cases: [(u8, bool, &[f32]); 4] = [
+        (SLOT_AMBIENT, true, &[AMBIENT]),
+        (SLOT_AMBIENT, false, &[EFFECT]),
+        (other_slot, true, &[AMBIENT, EFFECT]),
+        (other_slot, false, &[AMBIENT, EFFECT]),
+    ];
+    for (slot, no_override, heard) in cases {
+        let mut stage = MusicStage::with_voice_limit(8);
+        stage.cue_ambient(1.0);
+        assert_eq!(stage.pitches_after_a_frame(), [AMBIENT]);
+        let original = only_voice(&mut stage);
+        stage.cue_effect(PlayedSound { slot, no_override, ..singer_effect() });
+        for frame in ["first", "second"] {
+            stage.cue_ambient(1.0);
+            assert_eq!(stage.pitches_after_a_frame(), heard, "slot {slot}, no override {no_override}, {frame} frame");
+        }
+        assert_eq!(stage.world.get_entity(original).is_ok(), heard.contains(&AMBIENT), "slot {slot}, no override {no_override}");
+    }
+}
+
+#[test]
+fn an_ambient_waits_for_the_script_effect_that_took_its_slot_in_the_same_frame() {
+    let mut stage = MusicStage::with_voice_limit(8);
+    stage.cue_effect(PlayedSound { slot: SLOT_AMBIENT, ..singer_effect() });
+    for frame in ["first", "second"] {
+        stage.cue_ambient(1.0);
+        assert_eq!(stage.pitches_after_a_frame(), [EFFECT], "{frame} frame");
+    }
+    stage.cue_ambient(1.0);
+    assert_eq!(pitches_after_the_only_voice_ends(&mut stage), [AMBIENT]);
+}
+
+#[test]
+fn a_script_effect_on_the_ambient_slot_ends_in_the_first_frame_its_actor_has_no_ambient() {
+    for frames_with_ambient in [0, 1] {
+        let mut stage = MusicStage::with_voice_limit(8);
+        stage.cue_effect(PlayedSound { slot: SLOT_AMBIENT, ..singer_effect() });
+        for _ in 0..frames_with_ambient {
+            stage.cue_ambient(1.0);
+            assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+        }
+        assert!(stage.pitches_after_a_frame().is_empty(), "{frames_with_ambient} frames with the ambient");
+    }
+    let mut stage = MusicStage::with_voice_limit(8);
+    stage.cue_effect(singer_effect());
+    assert_eq!(stage.pitches_after_a_frame(), [EFFECT], "another slot needs no ambient");
+}
+
+#[test]
+fn an_unopposed_no_override_start_still_allows_the_automatic_loop() {
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.cue_effect(PlayedSound { slot: SLOT_AMBIENT, no_override: true, ..singer_effect() });
+    stage.cue_ambient(1.0);
+    assert_eq!(stage.pitches_after_a_frame(), [AMBIENT]);
+}
+
+#[test]
+fn the_ambient_slot_checks_the_clip_and_updates_gain_even_for_a_script_start() {
+    const OTHER: &str = "Sounds.Hiss";
+    let mut stage = MusicStage::with_voice_limit(2);
+    stage.cue_effect(PlayedSound { slot: SLOT_AMBIENT, ..singer_effect() });
+    stage.cue_ambient(0.25);
+    assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+    let voice = only_voice(&mut stage);
+    assert_eq!(stage.world.get::<HeardSound>(voice).unwrap().volume, 0.25);
+
+    stage.load_silence(OTHER);
+    stage.cue_effect(PlayedSound { slot: SLOT_AMBIENT, sound: OTHER.to_owned(), ..singer_effect() });
+    stage.cue_ambient(1.0);
+    assert!(stage.pitches_after_a_frame().is_empty(), "the slot was occupied at scan time, then the clip mismatch stopped it");
+    stage.cue_ambient(1.0);
+    assert_eq!(stage.pitches_after_a_frame(), [AMBIENT]);
+}
+
+#[test]
+fn a_zone_effect_that_waited_for_a_voice_starts_at_the_current_sound_volume() {
+    const ENTRY: f32 = 0.8;
+    const LOWERED: f32 = 0.25;
+    let [song, effect] = zone_loop_names();
+    for (name, expected) in [(song, ENTRY), (effect, ENTRY * LOWERED)] {
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.played().frame.audio.sound_volume = 1.0;
+        block_the_only_voice(&mut stage);
+        stage.cue_zone_loop(&name, ENTRY);
+        assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+        stage.played().frame.audio.sound_volume = LOWERED;
+        assert_eq!(pitches_after_the_only_voice_ends(&mut stage), [ZONE_LOOP]);
+        let voice = only_voice(&mut stage);
+        let base = stage.world.get::<BaseVolume>(voice).expect("the zone loop has a base volume").0;
+        for volume in [stage.channel_volume(voice), base] {
+            assert!(close(volume, expected), "{name:?} starts at {volume}, not {expected}");
+        }
+    }
+}
+
+#[test]
+fn a_muted_zone_effect_waits_without_taking_a_channel() {
+    let [_, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.cue_effect(singer_effect());
+    stage.cue_zone_loop(&effect, 0.8);
+    let frame = &mut stage.played().frame.audio;
+    frame.sound_volume = 0.0;
+    frame.zone_sounds.as_mut().unwrap()[0].volume = 0.0;
+    assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+    stage.played().frame.audio.sound_volume = 0.25;
+    assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+    let voice = only_voice(&mut stage);
+    assert!(close(stage.channel_volume(voice), 0.2));
+}
+
+#[test]
+fn a_zone_loop_evicted_by_a_later_entry_of_its_own_list_stays_silent() {
+    let [song, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.played().frame.audio.sound_volume = 1.0;
+    stage.cue_zone_loop(&song, 1.0);
+    let mut stronger = stage.played().frame.audio.zone_sounds.take().expect("a zone list").remove(0);
+    (stronger.key.1, stronger.pitch) = (1, SECOND_SONG);
+    stage.cue_zone_loop(&effect, 1.0);
+    stage.played().frame.audio.zone_sounds.as_mut().expect("a zone list").push(stronger);
+    assert_eq!(stage.pitches_after_a_frame(), [SECOND_SONG]);
+    stage.cue_zone_loop(&effect, 1.0);
+    for frame in ["the song's entry is gone", "a voice is free"] {
+        assert!(stage.pitches_after_a_frame().is_empty(), "{frame}");
+    }
+}
+
+#[test]
+fn skipping_a_scene_stops_its_zone_effect_but_keeps_background_music_and_older_loops() {
+    let [song, effect] = zone_loop_names();
+    for (name, started_in_scene, stopped) in [(&effect, true, true), (&song, true, false), (&effect, false, false)] {
+        let mut stage = MusicStage::with_voice_limit(2);
+        stage.played().frame.audio.scene_running = started_in_scene;
+        stage.cue_zone_loop(name, 1.0);
+        assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+        let original = only_voice(&mut stage);
+
+        stage.played().frame.audio.scene_running = true;
+        assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+        let frame = &mut stage.played().frame.audio;
+        frame.scene_running = false;
+        frame.sound_stop = Some(p2_unreal::SoundStop::Scene);
+        let remaining = stage.pitches_after_a_frame();
+        if stopped {
+            assert!(remaining.is_empty());
+            stage.leave_zones();
+            assert!(stage.pitches_after_a_frame().is_empty());
+            stage.cue_zone_loop(name, 1.0);
+            assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP]);
+            assert_ne!(only_voice(&mut stage), original);
+        } else {
+            assert_eq!(remaining, [ZONE_LOOP]);
+            assert_eq!(only_voice(&mut stage), original);
+        }
+    }
+}
+
+#[test]
+fn skipping_a_scene_restarts_only_ambients_that_started_in_it_and_are_still_audible() {
+    for started_in_scene in [true, false] {
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.played().frame.audio.scene_running = started_in_scene;
+        let original = stage.hear_ambient(1.0);
+        stage.played().frame.audio.scene_running = true;
+        assert_eq!(stage.hear_ambient(1.0), original);
+        let frame = &mut stage.played().frame.audio;
+        frame.scene_running = false;
+        frame.sound_stop = Some(p2_unreal::SoundStop::Scene);
+        let current = stage.hear_ambient(1.0);
+        assert_eq!(current != original, started_in_scene);
+        assert_eq!(only_voice(&mut stage), current);
+        assert!(stage.world.get::<SceneSound>(current).is_none());
+    }
+}
+
+#[test]
+fn a_deleted_ambient_actor_frees_its_voice_before_the_next_effect() {
+    let mut stage = MusicStage::with_voice_limit(1);
+    let voice = stage.hear_ambient(1.0);
+    stage.played().actors.get_mut(&singer()).expect("the singer is placed").gone = true;
+    stage.cue_effect(PlayedSound { actor: None, ..singer_effect() });
+    assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+    assert_ne!(only_voice(&mut stage), voice);
+}
+
+#[test]
+fn an_out_of_range_ambient_releases_its_channel_before_quieter_loops_start() {
+    let mut stage = MusicStage::with_voice_limit(1);
+    let voice = stage.hear_ambient(1.0);
+    let quieter = crate::actors::AmbientActor {
+        sound: ObjectId::from_index(7), candidate_volume: 0.25, priority_volume: 0.25, location: SINGER_AT.into(), radius: SONG_RADIUS, volume: 0.25, pitch: FIRST_SONG, attached: false,
+    };
+    stage.played().frame.audio.ambients.push((ObjectId::from_index(9), quieter, HIT.into()));
+    assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG]);
+    assert_ne!(only_voice(&mut stage), voice);
+}
+
+#[test]
+fn ambient_candidates_rank_before_wall_loss_and_the_first_refusal_ends_new_starts() {
+    const PLAYING: f32 = 1.0;
+    const BLOCKED: f32 = 0.75;
+    const CLEAR: f32 = 1.5;
+    let [blocked, clear] = [8, 9].map(ObjectId::from_index);
+    let ambient = |priority_volume, volume, pitch| crate::actors::AmbientActor {
+        sound: ObjectId::from_index(7), candidate_volume: priority_volume, priority_volume, location: SINGER_AT.into(), radius: SONG_RADIUS, volume, pitch, attached: false,
+    };
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.look_from_distance(2800.0);
+    stage.played().frame.audio.muffling = vec![(singer(), None), (blocked, Some(HIDDEN_ZONE_SHARE)), (clear, None)];
+
+    stage.played().frame.audio.ambients.push((singer(), ambient(0.45, 1.0, PLAYING), HIT.into()));
+    assert_eq!(stage.pitches_after_a_frame(), [PLAYING]);
+    let playing = only_voice(&mut stage);
+    stage.assert_priority(playing, 0.44118);
+
+    stage.played().frame.audio.ambients.extend([
+        (clear, ambient(0.5, 1.0, CLEAR), HIT.into()),
+        (blocked, ambient(1.0, 1.0, BLOCKED), HIT.into()),
+        (singer(), ambient(0.45, 0.25, PLAYING), HIT.into()),
+    ]);
+    assert_eq!(stage.pitches_after_a_frame(), [PLAYING], "the refused ambient ends the launches");
+    assert_eq!(only_voice(&mut stage), playing);
+    assert_eq!(stage.world.get::<HeardSound>(playing).map(|heard| heard.volume), Some(0.25), "the playing ambient updates");
+
+    stage.played().frame.audio.ambients.extend([
+        (clear, ambient(0.5, 1.0, CLEAR), HIT.into()),
+        (singer(), ambient(0.45, 0.25, PLAYING), HIT.into()),
+    ]);
+    assert_eq!(stage.pitches_after_a_frame(), [CLEAR], "without the refused ambient the clear one starts");
+    let started = only_voice(&mut stage);
+    stage.assert_priority(started, 0.4902);
+}
+
+#[test]
+fn a_voice_limit_prefers_the_louder_candidate_when_both_final_gains_are_clamped() {
+    let mut stage = MusicStage::with_voice_limit(1);
+    let [quiet, louder] = [singer(), ObjectId::from_index(9)];
+    stage.played().frame.audio.muffling.push((louder, None));
+    let ambient = |pitch, candidate_volume| crate::actors::AmbientActor {
+        sound: ObjectId::from_index(7), candidate_volume, priority_volume: 1.0, location: SINGER_AT.into(), radius: SONG_RADIUS, volume: 1.0, pitch, attached: false,
+    };
+    stage.played().frame.audio.ambients.extend([
+        (quiet, ambient(FIRST_SONG, 1.2), HIT.into()),
+        (louder, ambient(SECOND_SONG, 1.8), HIT.into()),
+    ]);
+    assert_eq!(stage.pitches_after_a_frame(), [SECOND_SONG]);
 }
 
 #[test]
@@ -428,7 +799,7 @@ fn a_muted_ambient_cannot_start_but_one_on_a_dark_light_can() {
         let mut stage = MusicStage::with_voice_limit(8);
         for (priority_volume, started) in [(0.0, 0), (0.5, 1)] {
             let dark = crate::actors::AmbientActor {
-                sound: ObjectId::from_index(7), priority_volume, location: SINGER_AT.into(), radius: SONG_RADIUS, volume: 0.0, pitch: 1.0, attached,
+                sound: ObjectId::from_index(7), candidate_volume: priority_volume, priority_volume, location: SINGER_AT.into(), radius: SONG_RADIUS, volume: 0.0, pitch: 1.0, attached,
             };
             stage.played().frame.audio.ambients.push((singer(), dark, HIT.into()));
             assert_eq!(stage.pitches_after_a_frame().len(), started, "attached {attached}, priority volume {priority_volume}");

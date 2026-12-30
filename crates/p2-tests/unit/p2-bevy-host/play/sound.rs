@@ -166,6 +166,7 @@ impl MusicStage {
         let mut stage = PlayWorld::with_actors([(singer(), ActorSnapshot::kept_at(SINGER_AT, None))]);
         stage.fresh = true;
         stage.frame.audio.rolloff = 1.0;
+        stage.frame.audio.sound_volume = 1.0;
         stage.frame.audio.muffling = vec![(singer(), muffle)];
         stage.frame.audio.zone_multipliers = vec![WRONG_ZONE_SHARE];
         let mut world = bevy::ecs::world::World::new();
@@ -242,12 +243,16 @@ impl MusicStage {
         self.world.resource_mut::<SoundBook>().sounds.insert(path.to_owned(), Some(silence));
     }
 
-    fn hear_ambient(&mut self, volume: f32) -> Entity {
+    fn cue_ambient(&mut self, volume: f32) {
         let ambient = crate::actors::AmbientActor {
-            sound: ObjectId::from_index(7), priority_volume: 1.0, location: SINGER_AT.into(), radius: SONG_RADIUS,
+            sound: ObjectId::from_index(7), candidate_volume: 1.0, priority_volume: 1.0, location: SINGER_AT.into(), radius: SONG_RADIUS,
             volume, pitch: 1.0, attached: false,
         };
         self.played().frame.audio.ambients.push((singer(), ambient, HIT.into()));
+    }
+
+    fn hear_ambient(&mut self, volume: f32) -> Entity {
+        self.cue_ambient(volume);
         self.world.run_system_once(start_sounds).expect("the sound system runs");
         self.world.resource::<SoundBook>().ambients[&singer()].entity
     }
@@ -332,7 +337,7 @@ impl MusicStage {
     }
 
     fn hear_zone_song(&mut self, volume: Option<f32>) {
-        let entry = volume.map(|volume| ZoneSound { key: (singer(), 0), name: ZoneSoundName::Song("town".to_owned()), sound: None, song: Some(silent_song()), volume, pitch: 1.0, fade_in: ZONE_FADE, fade_out: ZONE_FADE });
+        let entry = volume.map(|volume| ZoneSound { key: (singer(), 0), name: ZoneSoundName::Song("town".to_owned()), sound: None, song: Some(silent_song()), entry_volume: volume, volume, pitch: 1.0, fade_in: ZONE_FADE, fade_out: ZONE_FADE });
         self.played().frame.audio.zone_sounds = Some(entry.into_iter().collect());
         self.world.run_system_once(start_sounds).expect("the sound system runs");
     }
@@ -430,7 +435,8 @@ fn a_hidden_song_follows_its_actor_and_glides_from_its_hidden_radius() {
     let parts = stage.world.entity(song);
     assert!(parts.contains::<AudioPlayer<PannedSound>>() && parts.contains::<SceneSound>() && parts.contains::<Pausable>());
     let heard = parts.get::<HeardSound>().expect("the song is positioned");
-    assert_eq!((heard.actor, heard.place, heard.centred, heard.fade), (Some(singer()), SoundPlace::FollowsActor, false, 1.0));
+    assert_eq!((heard.actor, heard.place, heard.centred), (Some(singer()), SoundPlace::FollowsActor, false));
+    assert!(!parts.contains::<Fade>());
     let mut muffling = stage.world.get_mut::<Muffling>(song).expect("the song can be muffled");
     let halfway = muffling.heard_radius(None, SONG_RADIUS, 0.5);
     assert!((halfway - (35.0 + SONG_RADIUS) / 2.0).abs() < 1e-3, "{halfway}");
@@ -442,7 +448,7 @@ fn a_hidden_song_that_fades_in_starts_silent_and_still_muffled() {
     let song = stage.start_at_distance(attenuated_song(StreamFade::FromVolume, SONG_RADIUS, 2.0), 50.0);
     assert_eq!(stage.started_volume(song), 0.0);
     let parts = stage.world.entity(song);
-    assert_eq!(parts.get::<HeardSound>().map(|heard| heard.fade), Some(0.0));
+    assert!(parts.contains::<HeardSound>());
     assert_eq!(parts.get::<Fade>().map(|fade| (fade.from, fade.to, fade.seconds)), Some((0.0, 1.0, 2.0)));
     assert!(parts.contains::<Muffling>());
 }
@@ -471,7 +477,9 @@ fn a_song_heard_in_the_open_gains_its_reach_before_its_radius() {
         assert!(close(first, hidden) && close(first, stage.started_volume(song)), "{first}, not {hidden}");
         stage.played().frame.audio.muffling = vec![(singer(), None)];
         for (seconds, fade, expected) in [(0.25, 1.0, opened), (0.25, 1.0, halfway), (0.5, 1.0, settled), (0.0, 0.5, settled * 0.5)] {
-            stage.world.get_mut::<HeardSound>(song).expect("the song is positioned").fade = fade;
+            if fade < 1.0 {
+                stage.world.entity_mut(song).insert(Fade::new(fade, 1.0, 1.0, FadeEnd::Keep));
+            }
             let mixed = stage.mixed_volume(song, distance, seconds);
             assert!(close(mixed, expected), "distance {distance}, fade {fade}: {mixed}, not {expected}");
         }
@@ -568,7 +576,7 @@ fn voices_without_a_sink_yet_name_their_actors_unless_another_world_started_them
     let [shooter, left_behind] = [2, 3].map(ObjectId::from_index);
     let generation = stage.world.resource::<Play>().generation;
     for (actor, generation) in [(shooter, generation), (left_behind, generation + 1)] {
-        let heard = HeardSound { actor: Some(actor), position: Vec3::ZERO, volume: 1.0, radius: 100.0, fade: 1.0, speed: 1.0, channels: rodio::ChannelCount::MIN, centred: false, stream: StreamFade::No, pan: Pan::default(), place: SoundPlace::FollowsActor };
+        let heard = HeardSound { actor: Some(actor), position: Vec3::ZERO, volume: 1.0, radius: 100.0, speed: 1.0, channels: rodio::ChannelCount::MIN, centred: false, stream: StreamFade::No, pan: Pan::default(), place: SoundPlace::FollowsActor };
         stage.world.spawn((heard, Muffling::new(), Channel { priority: 1.0, volume: 1.0, bonus: 0.0, start: 0, generation, actor: None }));
     }
     let ambient = ObjectId::from_index(4);
@@ -585,7 +593,7 @@ fn zone_songs_and_effects_are_both_pausable() {
     let mut stage = MusicStage::with_vm_answer(None);
     stage.load_silence(HUM);
     let zone = ObjectId::from_index(2);
-    let entry = |index, name, sound, song| ZoneSound { key: (zone, index), name, sound, song, volume: 1.0, pitch: 1.0, fade_in: 0.0, fade_out: 0.0 };
+    let entry = |index, name, sound, song| ZoneSound { key: (zone, index), name, sound, song, entry_volume: 1.0, volume: 1.0, pitch: 1.0, fade_in: 0.0, fade_out: 0.0 };
     stage.played().frame.audio.zone_sounds = Some(vec![
         entry(0, ZoneSoundName::Song("town".to_owned()), None, Some(silent_song())),
         entry(1, ZoneSoundName::Sound(ObjectId::from_index(3)), Some(HUM.to_owned()), None),

@@ -61,7 +61,8 @@ fn music_wrappers_forward_handles_and_keep_a_skipped_pause_before_legacy() {
     for name in [MUSIC, POSITIONAL] {
         let f = vm.find_function(class, &format!("{name}Ext")).unwrap().unwrap();
         assert_eq!(vm.call(&f, Some(maker), class, [Str("".into())]).unwrap(), Some(Int(0)));
-        assert!(vm.host.commands.is_empty());
+        let cleared = (name == MUSIC).then_some(HostCommand::Music(MusicCommand::Defer { song: None }));
+        assert_eq!(std::mem::take(&mut vm.host.commands), Vec::from_iter(cleared));
         let Some(Int(handle)) = vm.call(&f, Some(maker), class, [Str(SONG.into())]).unwrap() else { panic!() };
         assert!(handle > 0);
         let spatial = name == POSITIONAL;

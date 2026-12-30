@@ -192,3 +192,185 @@ fn pans_lean_to_their_side() {
     assert_eq!(balance([1.0, 0.0, 0.0]), [0.0, 1.0]);
     assert_eq!(balance([-0.5, 0.0, 0.0]), [1.0, 0.5]);
 }
+
+const LEVEL: f32 = 0.8;
+const RADIUS: f32 = 200.0;
+const DEVICE_ROLLOFF: f32 = 0.9;
+const WALL: f32 = 0.35;
+const NEAR: f32 = 50.0;
+const FAR: f32 = 400.0;
+const NEUTRAL: [f32; 3] = [1.0, 0.0, 1.0];
+
+fn airless(room_rolloff: f32) -> ReverbSetting {
+    ReverbSetting { air_absorption_hf: 0.0, room_rolloff, ..effect(-500) }
+}
+
+fn mono_at(distance: f32) -> HeardSound {
+    HeardSound {
+        actor: None, position: Vec3::X * distance, volume: LEVEL, radius: RADIUS, speed: 1.0, channels: rodio::ChannelCount::MIN,
+        centred: false, stream: StreamFade::No, pan: Pan::default(), place: SoundPlace::Fixed,
+    }
+}
+
+fn settled(muffle: Option<f32>) -> (Muffling, f32) {
+    let mut muffling = Muffling::new();
+    let reference = muffling.heard_radius(muffle, RADIUS, 0.0);
+    (muffling, reference)
+}
+
+fn behind_wall(wall: f32, room_level: f32) -> [f32; 3] {
+    [wall.powf(1.25), room_level * wall.powf(0.75), wall.powf(0.75)]
+}
+
+#[track_caller]
+fn assert_levels(heard: [f32; 3], expected: [f32; 3], case: &str) {
+    assert!(heard.iter().zip(expected).all(|(heard, expected)| (heard - expected).abs() < 1e-3), "{case}: dry, send and high are {heard:?}, not {expected:?}");
+}
+
+struct Room {
+    world: bevy::ecs::world::World,
+    schedule: bevy::ecs::schedule::Schedule,
+}
+
+impl Room {
+    fn new(setting: ReverbSetting) -> Self {
+        let mut stage = PlayWorld::with_actors([]);
+        stage.frame.audio.rolloff = DEVICE_ROLLOFF;
+        let mut world = bevy::ecs::world::World::new();
+        world.insert_resource(Play { world: Some(stage), ..Default::default() });
+        world.insert_resource(ListenerReverb { heard: Some(setting) });
+        world.init_resource::<Assets<PannedSound>>();
+        world.spawn(SceneView::default());
+        let mut schedule = bevy::ecs::schedule::Schedule::default();
+        schedule.add_systems(send_levels);
+        Self { world, schedule }
+    }
+
+    fn open(&mut self, pan: Pan, gain: f32) -> Entity {
+        let sound = self.world.resource_mut::<Assets<PannedSound>>().add(PannedSound { bytes: Arc::from([]), pan });
+        let (player, _queue) = rodio::Player::new();
+        let mut sink = AudioSink::new(player);
+        sink.set_volume(Volume::Linear(gain));
+        self.world.spawn((AudioPlayer(sound), PlaybackSettings::LOOP.with_volume(Volume::SILENT), sink)).id()
+    }
+
+    fn place(&mut self, heard: HeardSound, (muffling, reference): (Muffling, f32)) -> Entity {
+        let loss = if heard.centred { 1.0 } else { source_gain(heard.channels, heard.position.length(), reference, DEVICE_ROLLOFF) };
+        let voice = self.open(heard.pan.clone(), LEVEL * loss);
+        self.world.entity_mut(voice).insert((heard, muffling));
+        voice
+    }
+
+    fn hear(&mut self, setting: Option<ReverbSetting>) {
+        self.world.resource_mut::<ListenerReverb>().heard = setting;
+    }
+
+    fn gain(&self, voice: Entity) -> f32 {
+        self.world.get::<AudioSink>(voice).expect("the voice has a sink").volume().to_linear()
+    }
+
+    fn levels(&mut self, voice: Entity) -> [f32; 3] {
+        self.schedule.run(&mut self.world);
+        let player = self.world.get::<AudioPlayer<PannedSound>>(voice).expect("the voice has a player");
+        let levels = self.world.resource::<Assets<PannedSound>>().get(&player.0).expect("the voice has its sound").pan.levels();
+        [levels.dry, levels.send, levels.high]
+    }
+}
+
+#[test]
+fn a_wall_quietens_the_source_and_its_room_send_apart_from_distance() {
+    for (muffle, distance, room_rolloff, room_gain) in [
+        (None, NEAR, 0.0, 1.0),
+        (None, FAR, 0.0, 1.0),
+        (None, FAR, 0.5, 200.0 / 300.0),
+        (Some(1.0), NEAR, 0.0, 1.0),
+        (Some(1.0), FAR, 0.0, 1.0),
+        (Some(1.0), NEAR, 0.5, 1.0),
+        (Some(1.0), FAR, 0.5, 70.0 / 235.0),
+    ] {
+        let mut room = Room::new(airless(room_rolloff));
+        let voice = room.place(mono_at(distance), settled(muffle));
+        let mixed = room.gain(voice);
+        let wall = if muffle.is_some() { WALL } else { 1.0 };
+        let case = format!("wall {muffle:?}, distance {distance}, room rolloff {room_rolloff}");
+        assert_levels(room.levels(voice), behind_wall(wall, LEVEL * room_gain), &case);
+        assert_eq!(room.gain(voice), mixed, "{case}: the sink keeps its own mix");
+    }
+}
+
+#[test]
+fn separate_zones_reduce_the_wall_radius_down_to_the_same_minimum_as_distance() {
+    let mut room = Room::new(airless(0.0));
+    for (zone, ratio) in [(0.5, WALL * 0.5), (0.0, 1.0 / RADIUS)] {
+        let voice = room.place(mono_at(NEAR), settled(Some(zone)));
+        assert_levels(room.levels(voice), behind_wall(ratio, LEVEL), "different zones");
+    }
+}
+
+#[test]
+fn the_wall_follows_the_gliding_radius_without_moving_it() {
+    let mut room = Room::new(airless(0.0));
+    let (mut muffling, _) = settled(None);
+    let halfway = muffling.heard_radius(Some(1.0), RADIUS, 0.5);
+    let voice = room.place(mono_at(FAR), (muffling, halfway));
+    for run in ["first run", "second run"] {
+        assert_levels(room.levels(voice), behind_wall(135.0 / RADIUS, LEVEL), run);
+    }
+    let later = room.world.get_mut::<Muffling>(voice).expect("the voice is muffled").heard_radius(Some(1.0), RADIUS, 0.25);
+    assert!((later - 102.5).abs() < 1e-3, "the glide went on to {later}");
+}
+
+#[test]
+fn a_silent_room_keeps_the_wall_and_only_turning_eax_off_removes_it() {
+    let mut room = Room::new(airless(0.0));
+    let voice = room.place(mono_at(FAR), settled(Some(1.0)));
+    let walled = behind_wall(WALL, LEVEL);
+    assert_levels(room.levels(voice), walled, "in a room");
+    room.hear(Some(ReverbSetting::off(DEVICE_ROLLOFF)));
+    assert_levels(room.levels(voice), behind_wall(WALL, 0.0), "in a silent room");
+    room.hear(None);
+    assert_eq!(room.levels(voice), NEUTRAL);
+    room.hear(Some(airless(0.0)));
+    assert_levels(room.levels(voice), walled, "in a room again");
+}
+
+#[test]
+fn a_held_scene_keeps_the_levels_it_had() {
+    let mut room = Room::new(effect(-500));
+    let voice = room.place(mono_at(FAR), settled(Some(1.0)));
+    let before = room.levels(voice);
+    assert_ne!(before, NEUTRAL);
+    let mut play = room.world.resource_mut::<Play>();
+    (play.world, play.retaining_scene) = (None, true);
+    assert_eq!(room.levels(voice), before);
+}
+
+#[test]
+fn a_voice_has_its_levels_before_its_sink_opens() {
+    let mut room = Room::new(airless(0.0));
+    let voice = room.place(mono_at(FAR), settled(Some(1.0)));
+    let start = PlaybackSettings::LOOP.with_volume(Volume::Linear(room.gain(voice)));
+    room.world.entity_mut(voice).remove::<AudioSink>().insert(start);
+    assert_levels(room.levels(voice), behind_wall(WALL, LEVEL), "without a sink");
+}
+
+#[test]
+fn only_placed_voices_take_the_wall_and_only_mono_ones_the_air_and_distance() {
+    let mut room = Room::new(ReverbSetting { room_rolloff: 0.5, ..effect(-500) });
+    let hidden = || settled(Some(1.0));
+    let mono = room.place(mono_at(FAR), hidden());
+    let stereo = room.place(HeardSound { channels: rodio::ChannelCount::MIN.saturating_add(1), ..mono_at(FAR) }, hidden());
+    let centred = room.place(HeardSound { centred: true, ..mono_at(FAR) }, hidden());
+    let unplaced = room.open(Pan::default(), LEVEL);
+    let background = room.open(Pan::default(), LEVEL);
+    room.world.entity_mut(background).insert(Background::Music);
+
+    let [dry, send, high] = behind_wall(WALL, LEVEL * 70.0 / 235.0);
+    let air = 10f32.powf(-5.0 * FAR * 0.0127 / 2000.0);
+    assert_levels(room.levels(mono), [dry, send, high * air], "mono");
+    assert_levels(room.levels(stereo), behind_wall(WALL, LEVEL), "stereo");
+    for (voice, case) in [(centred, "centred"), (unplaced, "unplaced")] {
+        assert_levels(room.levels(voice), [1.0, LEVEL, 1.0], case);
+    }
+    assert_eq!(room.levels(background), NEUTRAL);
+}

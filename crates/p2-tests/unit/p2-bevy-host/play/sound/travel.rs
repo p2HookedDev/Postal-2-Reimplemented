@@ -9,6 +9,8 @@ const NEXT_ORIGIN: Vec3 = Vec3::new(-16.0, 32.0, 64.0);
 const LAST_ORIGIN: Vec3 = Vec3::new(128.0, 0.0, -32.0);
 const ELSEWHERE: [f32; 3] = [900.0, -300.0, 50.0];
 const NEXT_ZONE: ObjectId = ObjectId::from_index(8);
+const DEFERRED_SONG: &str = "Harbor Town";
+const UNMUTED: f32 = 0.5;
 const CARRIED: [fn(u64, Vec3) -> MusicFrom; 2] = [returned, travelled];
 
 fn returned(generation: u64, _: Vec3) -> MusicFrom {
@@ -24,6 +26,15 @@ fn level_at(origin: Vec3) -> PlayWorld {
     level.fresh = true;
     level.frame.audio.rolloff = 1.0;
     level.origin = origin;
+    level
+}
+
+fn muted_level_at(origin: Vec3) -> PlayWorld {
+    let mut level = level_at(origin);
+    level.with_vm(|vm| {
+        vm.add_config("System", p2_package::Ini::parse("[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\n[ALAudio.ALAudioSubsystem]\nMusicVolume=0\n"));
+        vm.options.songs = Some(Box::new(|_, song| (song == DEFERRED_SONG).then(silent_song)));
+    }).expect("the level has its VM");
     level
 }
 
@@ -54,6 +65,31 @@ impl MusicStage {
 
     fn tell_music(&mut self, command: MusicCommand) {
         self.played().frame.audio.commands.push(AudioCommand::Music(command, None, None));
+    }
+
+    fn defer_then_arrive(music_from: fn(u64, Vec3) -> MusicFrom, updates_away: usize) -> Self {
+        let mut stage = Self::with_voice_limit(8);
+        stage.played().origin = LEFT_ORIGIN;
+        stage.tell_music(MusicCommand::Defer { song: Some(DEFERRED_SONG.to_owned()) });
+        assert!(stage.pitches_after_a_frame().is_empty());
+        let (generation, origin) = stage.depart(updates_away);
+        stage.arrive(music_from(generation, origin), muted_level_at(NEXT_ORIGIN));
+        assert!(stage.pitches_after_change().is_empty(), "nothing plays before the music is turned up");
+        stage
+    }
+
+    fn first_job_prepares_a_song_on_unmute(&mut self) -> bool {
+        self.world.init_resource::<FrameTimes>();
+        self.world.init_resource::<MoversSeen>();
+        self.world.init_resource::<ShadowOnly>();
+        self.world.init_resource::<PlayerInput>();
+        self.played().with_vm(|vm| {
+            vm.set_command(&format!("ini:Engine.Engine.AudioDevice MusicVolume {UNMUTED}")).expect("the volume is set");
+            assert!(!vm.take_changed_configs().is_empty(), "the job has no setting left to save");
+        }).expect("the level has its VM");
+        self.world.run_system_once(hand_off).expect("the job is handed off");
+        let [AudioCommand::Music(MusicCommand::SetVolume { volume: UNMUTED }, _, song)] = self.played().frame.audio.commands.as_slice() else { panic!("the job sends only the new volume") };
+        song.is_some()
     }
 
     fn song_voice(&self, handle: i32) -> Entity {
@@ -242,5 +278,36 @@ fn a_zone_song_plays_until_the_next_zone_list_takes_it_over_or_drops_it() {
                 assert!(stage.world.resource::<SoundBook>().zone_sounds.is_empty());
             }
         }
+    }
+}
+
+#[test]
+fn a_song_deferred_before_a_level_change_starts_once_music_is_turned_up_after_it() {
+    for music_from in CARRIED {
+        for updates_away in UPDATES_AWAY {
+            let mut stage = MusicStage::defer_then_arrive(music_from, updates_away);
+            let case = format!("{:?}, {updates_away} updates away", stage.played().music_from);
+            assert!(stage.first_job_prepares_a_song_on_unmute(), "{case}");
+            assert_eq!(stage.pitches_after_a_frame(), [1.0], "{case}");
+            let voices = stage.sounding();
+            let song = *voices.iter().next().expect("the song has a channel");
+            assert_eq!((voices.len(), stage.started_volume(song)), (1, UNMUTED), "{case}");
+            let parts = stage.world.entity(song);
+            assert!(matches!(parts.get::<Background>(), Some(Background::Music)), "{case}");
+            assert!(parts.contains::<Pausable>() && !parts.contains::<Fade>(), "{case}");
+            stage.tell_music(MusicCommand::StopAll { fade_out: 0.0 });
+            assert!(stage.pitches_after_a_frame().is_empty(), "{case}");
+            assert!(stage.sounding().is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_fresh_level_discards_the_song_deferred_in_the_last_one() {
+    for updates_away in UPDATES_AWAY {
+        let mut stage = MusicStage::defer_then_arrive(|_, _| MusicFrom::Fresh, updates_away);
+        assert!(stage.world.resource::<SoundBook>().pending_song.is_none(), "{updates_away} updates away");
+        assert!(!stage.first_job_prepares_a_song_on_unmute(), "{updates_away} updates away");
+        assert!(stage.pitches_after_a_frame().is_empty(), "{updates_away} updates away");
     }
 }

@@ -11,6 +11,7 @@ impl AudioReads {
             volumes: vm.actors().filter(|&actor| vm.store.is_a(actor, Kind::Volume) && !vm.store.is_deleted(actor)).collect(),
             zone_keys: None,
             reverb_choice: sound::ReverbChoice::default(),
+            deferred_song: None,
             ambient_paths: FxHashMap::default(),
             sound_paths: FxHashSet::default(),
         }
@@ -25,6 +26,10 @@ impl AudioReads {
         sources.extend(self.volumes.iter().copied().filter(|&volume| matches!(vm.store.get(volume, classes::Volume::ZoneSounds), Some(p2_unreal::Value::Array(ref entries)) if !entries.is_empty()) && vm.encompasses(volume, target)));
         let mut heard = Vec::new();
         for source in sources {
+            // Even a muted ambient sound takes the place of the zone sounds.
+            if vm.store.read_or(source, classes::Actor::AmbientSound, None).is_some() {
+                continue;
+            }
             let Some(p2_unreal::Value::Array(entries)) = vm.store.get(source, (classes::ZoneInfo::ZoneSounds, classes::Volume::ZoneSounds)) else { continue };
             let sound_pitch = match vm.store.get(source, classes::Actor::SoundPitch) {
                 Some(p2_unreal::Value::Byte(pitch)) => pitch_factor(f32::from(pitch) / 64.0),
@@ -61,18 +66,18 @@ impl AudioReads {
                     (Some(sound), _) => ZoneSoundName::Sound(sound),
                     (None, name) => ZoneSoundName::Song(name.map(|name| name.to_lowercase()).unwrap_or_default()),
                 };
-                heard.push((ZoneSound { key: (source, index), name, sound: None, song, volume: volume.clamp(0.0, 1.0), pitch, fade_in: float(3), fade_out: float(4) }, sound, entry_volume.to_bits()));
+                heard.push((ZoneSound { key: (source, index), name, sound: None, song, entry_volume, volume: volume.clamp(0.0, 1.0), pitch, fade_in: float(3), fade_out: float(4) }, sound));
             }
         }
         if let Some(keys) = &self.zone_keys
-            && heard.iter().map(|(entry, _, raw)| (entry.key, &entry.name, *raw)).eq(keys.iter().map(|(key, name, raw)| (*key, name, *raw)))
+            && heard.iter().map(|(entry, _)| (entry.key, &entry.name, entry.entry_volume.to_bits())).eq(keys.iter().map(|(key, name, raw)| (*key, name, *raw)))
         {
             return None;
         }
         let keys = self.zone_keys.get_or_insert_default();
         keys.clear();
-        keys.extend(heard.iter().map(|(entry, _, raw)| (entry.key, entry.name.clone(), *raw)));
-        Some(heard.into_iter().map(|(zone_sound, sound, _)| ZoneSound { sound: sound.map(|sound| vm.store.object(sound).path.clone()), ..zone_sound }).collect())
+        keys.extend(heard.iter().map(|(entry, _)| (entry.key, entry.name.clone(), entry.entry_volume.to_bits())));
+        Some(heard.into_iter().map(|(zone_sound, sound)| ZoneSound { sound: sound.map(|sound| vm.store.object(sound).path.clone()), ..zone_sound }).collect())
     }
 
     fn send_sound_files(&mut self, vm: &mut Vm<Arc<Loader>>, frame: &mut VmFrame, ambient_paths: &[Arc<str>]) {
@@ -173,7 +178,8 @@ impl Simulation {
         });
         self.audio.nearby.extend(vm.actors().filter_map(|actor| {
             let ambient = crate::actors::ambient_actor(vm, actor).filter(|ambient| within(ambient, 1.0))?;
-            Some((actor, AmbientActor { attached: target.is_some_and(|target| vm.is_owned_by(actor, target)), ..ambient }))
+            let attached = target.is_some_and(|target| vm.is_owned_by(actor, target));
+            (attached || !vm.store.is_a(actor, Kind::ZoneInfo)).then_some((actor, AmbientActor { attached, ..ambient }))
         }));
         self.read_muffling(frame, sounding);
         let (vm, ambient_paths) = (&self.vm, &mut self.audio.ambient_paths);

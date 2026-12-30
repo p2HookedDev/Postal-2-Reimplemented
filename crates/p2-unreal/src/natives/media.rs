@@ -154,13 +154,12 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<O
     let volume = if attenuate { optional_float(args, 2, actor_float(vm, this, classes::Actor::TransientSoundVolume)) * music_volume } else { music_volume };
     let volume = volume.clamp(0.0, 1.0);
     let song = text_arg(args, 0);
-    if !attenuate {
-        vm.host.pending_song = (volume == 0.0 && !song.is_empty()).then(|| song.clone());
-    }
-    if volume == 0.0 || song.is_empty() {
-        return Value::Int(0);
-    }
-    if vm.options.songs.is_some() && vm.open_song(&song).is_none() {
+    let muted = volume == 0.0;
+    if muted || song.is_empty() || (vm.options.songs.is_some() && vm.open_song(&song).is_none()) {
+        if !attenuate {
+            let song = Some(song).filter(|song| muted && !song.is_empty());
+            vm.host.commands.push(HostCommand::Music(MusicCommand::Defer { song }));
+        }
         return Value::Int(0);
     }
     vm.host.music_handle += 1;
@@ -180,14 +179,6 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<O
     };
     vm.host.commands.push(HostCommand::Music(play));
     Value::Int(vm.host.music_handle)
-}
-
-impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn play_pending_song(&mut self) {
-        if self.audio().music_volume > 0.0 && let Some(song) = self.host.pending_song.take() {
-            play_music(self, group::Sound::PlayMusic, None, &[Value::Str(song.into())]);
-        }
-    }
 }
 
 fn actor_float<L: LoaderRef>(vm: &Vm<L>, this: Option<ObjectId>, property: crate::native::Field<f32>) -> f32 {

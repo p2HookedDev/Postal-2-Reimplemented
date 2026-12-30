@@ -374,7 +374,6 @@ impl<L: LoaderRef> Vm<L> {
             rolloff: Some(volume("Rolloff")).filter(|rolloff| *rolloff > 0.0).unwrap_or(1.0),
         };
         self.host.configs.audio = audio;
-        self.play_pending_song();
         let flashes = self.config_value(ConfigFile::System, &self.command_class_path(VIEWPORT_MANAGER), SCREEN_FLASHES);
         self.host.configs.no_screen_flashes = !flashes.is_some_and(|value| ini_truthy(value.trim()));
     }

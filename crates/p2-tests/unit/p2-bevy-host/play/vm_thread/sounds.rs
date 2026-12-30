@@ -8,6 +8,7 @@ use p2_render_cpu::LightType;
 use p2_script::flags::{CPF_OUT_PARM, CPF_PARM, CPF_RETURN_PARM, FUNC_EVENT};
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType, Script, compact, token::Token};
 use p2_unreal::{ESoundOcclusion, PlayerView, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const EXTRA_SONGS: &str = r"..\ExtraMusic\*.ogg";
 
@@ -193,21 +194,21 @@ fn rooms_level(model: i32) -> Vec<u8> {
     out
 }
 
-fn put_thud(package: &mut PackageBuilder) {
+fn put_thud(package: &mut PackageBuilder, file_type: &str, bytes: &[u8]) {
     let class = package.class("Sound", None);
     let thud = package.object(class, "Thud");
-    let file_type = package.name("WAV") as i32;
+    let file_type = package.name(file_type) as i32;
     let sound = |end_in_file: usize| {
         let mut out = Vec::new();
         compact(&mut out, file_type);
         put_ints(&mut out, &[end_in_file as i32]);
-        compact(&mut out, SILENT_WAV.len() as i32);
-        out.extend(SILENT_WAV);
+        compact(&mut out, bytes.len() as i32);
+        out.extend(bytes);
         out
     };
     package.native_data(thud, sound(0));
-    let start = package.bytes().windows(SILENT_WAV.len()).position(|bytes| bytes == SILENT_WAV).unwrap();
-    package.native_data(thud, sound(start + SILENT_WAV.len()));
+    let start = package.bytes().windows(bytes.len()).position(|part| part == bytes).unwrap();
+    package.native_data(thud, sound(start + bytes.len()));
 }
 
 fn put_login(package: &mut PackageBuilder, game: i32) {
@@ -295,7 +296,7 @@ impl Rooms {
         let particles = package.class(classes::ParticleEmitter::Sounds.class().name, None);
         package.property(particles, classes::ParticleEmitter::CollisionSound.declared().name, PropertyType::Byte, 0);
         package.array_property(particles, classes::ParticleEmitter::Sounds.declared().name, PropertyType::Struct(particle_sound), 0);
-        put_thud(&mut package);
+        put_thud(&mut package, "WAV", SILENT_WAV);
         let dir = package.write_to_temp(tag).unwrap();
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
         let map = loader.load(ROOMS).unwrap();
@@ -378,11 +379,16 @@ impl Rooms {
             let class = vm.find_class(ROOMS, Actor::Location.class().name).unwrap();
             let actor = vm.new_object(class, None);
             assert!(vm.store.set(actor, Actor::Location, Value::Vector(listener + Vector::new(distance, 0.0, 0.0))));
-            assert!(vm.store.set(actor, Actor::AmbientSound, Value::Object(Some(self.hum))));
-            assert!(vm.store.set(actor, Actor::SoundRadius, Value::Float(SOUND_RADIUS)));
+            self.set_ambient(actor, Some(self.hum));
             self.store_zone(actor, FAR_ZONE);
             actor
         })
+    }
+
+    fn set_ambient(&mut self, source: ObjectId, sound: Option<ObjectId>) {
+        let store = &mut self.sim.vm.store;
+        assert!(store.set(source, classes::Actor::AmbientSound, Value::Object(sound)));
+        assert!(store.set(source, classes::Actor::SoundRadius, Value::Float(SOUND_RADIUS)));
     }
 
     fn store_zone(&mut self, actor: ObjectId, zone: u8) {
@@ -464,6 +470,7 @@ impl Rooms {
             let [(heard, ambient, _)] = frame.ambients.as_slice() else { panic!("{} ambients heard", frame.ambients.len()) };
             assert_eq!(*heard, actor);
             assert!((ambient.volume - expected).abs() < 1e-6, "brightness {brightness} gave {}", ambient.volume);
+            assert!((ambient.candidate_volume - 0.2).abs() < 1e-6);
             assert!((ambient.priority_volume - 0.1).abs() < 1e-6, "brightness {brightness} changed channel priority");
         }
     }
@@ -545,6 +552,30 @@ fn an_ambient_that_is_not_a_light_ignores_its_brightness() {
 #[test]
 fn an_ambient_on_a_light_scales_with_its_brightness_every_tick() {
     Rooms::new("ambient-lit").assert_volumes(LightType::Steady, &[(64.0, 6.4 / 255.0), (128.0, 12.8 / 255.0), (0.0, 0.0), (510.0, 0.2), (5100.0, 1.0)]);
+}
+
+#[test]
+fn the_script_and_the_loaded_clip_use_the_same_sound_period() {
+    let mut wav = SILENT_WAV.to_vec();
+    wav[28..32].fill(0);
+    let mut tagged = b"test".to_vec();
+    tagged.extend_from_slice(&0.75f32.to_le_bytes());
+    for (format, bytes, seconds) in [("WAV", wav, 4.0 / 22050.0), ("PS2", tagged, 0.75)] {
+        let mut package = PackageBuilder::new(ROOMS);
+        package.class("Actor", None);
+        put_thud(&mut package, format, &bytes);
+        let dir = p2_test_package::TestDir::new("sound-period");
+        std::fs::write(dir.join(format!("{ROOMS}.u")), package.bytes()).unwrap();
+        let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
+        loader.load(ROOMS).unwrap();
+        let mut vm = Vm::new(Arc::new(loader));
+        let class = vm.find_class(ROOMS, "Actor").unwrap();
+        let actor = vm.new_object(class, None);
+        let sound = vm.stub(THUD, "Sound");
+        let duration = vm.call_native("GetSoundDuration", Some(actor), &mut [Value::Object(Some(sound))]).unwrap();
+        assert_eq!(duration, Some(Value::Float(seconds)), "{format}");
+        assert_eq!(vm.sound_file(THUD).unwrap().duration(), Some(seconds));
+    }
 }
 
 #[test]
@@ -644,34 +675,31 @@ fn zone_songs_override_music_gain_and_only_effects_take_the_zone_pitch() {
     let heard = rooms.read(OPEN_LANE, &[]).zone_sounds.expect("the zone's entries are new");
     let played: Vec<_> = heard.iter().map(|entry| (entry.song.is_some(), entry.volume, entry.pitch)).collect();
     assert_eq!(played, [(true, 0.3, 1.0), (true, 1.0, 1.0), (true, MUSIC_VOLUME, 1.0), (true, MUSIC_VOLUME, 1.0), (false, 0.25, 1.5)]);
+    assert_eq!(heard.iter().map(|entry| entry.entry_volume).collect::<Vec<_>>(), [0.3, 3.0, 0.0, -1.0, 0.5]);
     assert!(heard.iter().all(|entry| (entry.fade_in, entry.fade_out) == (FADE_IN, FADE_OUT)));
-}
-
-fn only(song: &str) -> Option<Vec<String>> {
-    Some(vec![song.to_owned()])
 }
 
 #[test]
 fn a_camera_crossing_a_portal_alone_keeps_the_zone_song_of_the_view_target() {
     let mut rooms = Rooms::with_two_zone_songs("zone-song-camera");
-    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec![STREET_SONG.to_owned()]));
     assert_eq!(rooms.changed_songs(FAR_SIDE), None);
 }
 
 #[test]
 fn a_view_target_crossing_a_portal_alone_changes_the_zone_song() {
     let mut rooms = Rooms::with_two_zone_songs("zone-song-target");
-    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec![STREET_SONG.to_owned()]));
     rooms.stand(rooms.pawn, FAR_SIDE);
-    assert_eq!(rooms.changed_songs(OPEN_LANE), only(CELLAR_SONG));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec![CELLAR_SONG.to_owned()]));
 }
 
 #[test]
 fn a_view_target_and_camera_crossing_a_portal_together_change_the_zone_song_once() {
     let mut rooms = Rooms::with_two_zone_songs("zone-song-together");
-    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec![STREET_SONG.to_owned()]));
     rooms.stand(rooms.pawn, FAR_SIDE);
-    assert_eq!(rooms.changed_songs(FAR_SIDE), only(CELLAR_SONG));
+    assert_eq!(rooms.changed_songs(FAR_SIDE), Some(vec![CELLAR_SONG.to_owned()]));
     assert_eq!(rooms.changed_songs(FAR_SIDE), None);
 }
 
@@ -680,7 +708,7 @@ fn the_zone_song_comes_from_the_stored_region_of_the_view_target() {
     let mut rooms = Rooms::with_two_zone_songs("zone-song-region");
     rooms.stand(rooms.pawn, FAR_SIDE);
     assert!(rooms.sim.vm.store.set(rooms.pawn, classes::Actor::Location, Value::Vector(OPEN_LANE)));
-    assert_eq!(rooms.changed_songs(OPEN_LANE), only(CELLAR_SONG));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec![CELLAR_SONG.to_owned()]));
 }
 
 #[test]
@@ -691,7 +719,7 @@ fn the_view_target_of_the_player_picks_the_zone_song_over_the_actor_of_the_view(
     rooms.stand(target, FAR_SIDE);
     for (viewed, song) in [(target, CELLAR_SONG), (rooms.pawn, STREET_SONG)] {
         assert!(rooms.sim.vm.store.set(controller, classes::PlayerController::ViewTarget, Value::Object(Some(viewed))));
-        assert_eq!(rooms.changed_songs(OPEN_LANE), only(song));
+        assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec![song.to_owned()]));
     }
 }
 
@@ -726,7 +754,45 @@ fn a_volume_song_needs_the_view_target_inside_not_the_camera() {
     assert_eq!(rooms.changed_songs(OPEN_LANE), Some(Vec::new()));
     assert_eq!(rooms.changed_songs(OPEN_LANE), None);
     rooms.stand(rooms.pawn, OPEN_LANE);
-    assert_eq!(rooms.changed_songs(outside), only(HYMN));
+    assert_eq!(rooms.changed_songs(outside), Some(vec![HYMN.to_owned()]));
+}
+
+#[test]
+fn a_volume_plays_its_ambient_sound_instead_of_its_song_until_the_sound_is_cleared() {
+    let mut rooms = Rooms::new("volume-ambient-song");
+    let volume = rooms.volume_around(OPEN_LANE);
+    rooms.set_song(volume, STREET_SONG);
+    rooms.set_ambient(volume, Some(rooms.hum));
+    assert_eq!((rooms.changed_songs(OPEN_LANE), rooms.listed(OPEN_LANE)), (Some(Vec::new()), vec![volume]));
+    assert!(rooms.sim.vm.store.set(volume, classes::Actor::SoundVolume, Value::Byte(0)));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), None);
+    rooms.set_ambient(volume, None);
+    assert_eq!((rooms.changed_songs(OPEN_LANE), rooms.listed(OPEN_LANE)), (Some(vec![STREET_SONG.to_owned()]), Vec::new()));
+}
+
+#[test]
+fn a_zone_with_an_ambient_sound_is_no_point_source_and_holds_its_song_back() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-ambient-song");
+    let street = rooms.sim.vm.level().unwrap();
+    for (zone, at, song) in [(street, OPEN_LANE, STREET_SONG), (rooms.cellar, FAR_SIDE, CELLAR_SONG)] {
+        rooms.stand(rooms.pawn, at);
+        rooms.set_ambient(zone, Some(rooms.hum));
+        assert_eq!((rooms.changed_songs(at), rooms.listed(at)), (Some(Vec::new()), Vec::new()), "{song}");
+        rooms.set_ambient(zone, None);
+        assert_eq!((rooms.changed_songs(at), rooms.listed(at)), (Some(vec![song.to_owned()]), Vec::new()));
+    }
+}
+
+#[test]
+fn a_zone_owned_by_the_view_target_plays_its_ambient_sound_attached_instead_of_its_song() {
+    let mut rooms = Rooms::with_two_zone_songs("zone-ambient-attached");
+    rooms.stand(rooms.pawn, FAR_SIDE);
+    rooms.set_ambient(rooms.cellar, Some(rooms.hum));
+    assert!(rooms.sim.vm.store.set(rooms.cellar, classes::Actor::Owner, Value::Object(Some(rooms.pawn))));
+    let frame = rooms.read(FAR_SIDE, &[]);
+    let heard: Vec<_> = frame.ambients.iter().map(|(actor, ambient, _)| (*actor, ambient.attached)).collect();
+    assert_eq!(heard, [(rooms.cellar, true)]);
+    assert!(frame.zone_sounds.is_some_and(|entries| entries.is_empty()));
 }
 
 fn tick(play: &mut PlayWorld) -> VmFrame {
@@ -748,14 +814,14 @@ fn changing_music_volume_in_the_same_room_does_not_restart_the_zone_fade() {
     let entry = Value::Struct(vec![Value::Object(None), Value::Str("Town".into()), Value::Float(0.0), Value::Float(2.0), Value::Float(0.0)]);
     assert!(vm.store.set(level, classes::ZoneInfo::ZoneSounds, Value::Array(vec![entry])));
     vm.options.songs = Some(Box::new(|_, _| Some(silent_song())));
-    assert_eq!(rooms.changed_songs(OPEN_LANE), only("town"));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec!["town".to_owned()]));
     rooms.sim.vm.set_command("ini:Engine.Engine.AudioDevice MusicVolume 0.25").unwrap();
     assert_eq!(rooms.sim.vm.audio().music_volume, 0.25);
     assert_eq!(rooms.changed_songs(OPEN_LANE), None);
     let level = rooms.sim.vm.level().unwrap();
     let next = Value::Struct(vec![Value::Object(None), Value::Str("Street".into()), Value::Float(0.0), Value::Float(2.0), Value::Float(0.0)]);
     assert!(rooms.sim.vm.store.set(level, classes::ZoneInfo::ZoneSounds, Value::Array(vec![next])));
-    assert_eq!(rooms.changed_songs(OPEN_LANE), only(STREET_SONG));
+    assert_eq!(rooms.changed_songs(OPEN_LANE), Some(vec![STREET_SONG.to_owned()]));
 }
 
 #[test]
@@ -795,7 +861,10 @@ fn a_song_opened_by_the_native_is_the_one_the_tick_and_the_zone_send() {
     let mut play = PlayWorld::with_actors([]);
     play.sim = Slot::Here(Box::new(rooms.sim));
     let frame = tick(&mut play);
-    let [AudioCommand::Music(MusicCommand::Play { handle: started, .. }, None, Some(sent))] = frame.audio.commands.as_slice() else { panic!("{} audio commands", frame.audio.commands.len()) };
+    let [
+        AudioCommand::Music(MusicCommand::Play { handle: started, .. }, None, Some(sent)),
+        AudioCommand::Music(MusicCommand::Defer { song: None }, None, None),
+    ] = frame.audio.commands.as_slice() else { panic!("expected a start and a failed request, got {} audio commands", frame.audio.commands.len()) };
     assert_eq!((*started, sent.channels.get()), (handle, 1));
     let Some([zone]) = frame.audio.zone_sounds.as_deref() else { panic!("one zone song is heard") };
     let heard = zone.song.as_ref().expect("the zone song is opened");
@@ -834,4 +903,152 @@ fn a_tick_sends_music_and_effects_in_script_order_and_a_restart_drops_only_earli
     ] = audio.commands.as_slice() else { panic!("{} audio commands in another order", audio.commands.len()) };
     assert_eq!([*stopped, *first, *last], [dropped, before, after]);
     assert!(effect.flashbang.is_some());
+}
+
+const MUTED_SONG: &str = "Muted";
+const FOUND_SONG: &str = "Town";
+const MISSING_SONG: &str = "Nowhere";
+
+struct MutedMusic {
+    play: PlayWorld,
+    opened: Arc<AtomicUsize>,
+}
+
+impl MutedMusic {
+    fn new(tag: &str, readable: &'static [&'static str]) -> Self {
+        let mut rooms = Rooms::new(tag);
+        rooms.listen(OPEN_LANE);
+        let vm = &mut rooms.sim.vm;
+        vm.add_config("System", p2_package::Ini::parse("[Engine.Engine]\nAudioDevice=ALAudio.ALAudioSubsystem\n[ALAudio.ALAudioSubsystem]\nMusicVolume=0\n"));
+        let opened = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&opened);
+        vm.options.songs = Some(Box::new(move |_, song| {
+            count.fetch_add(usize::from(song == MUTED_SONG), Ordering::Relaxed);
+            readable.contains(&song).then(silent_song)
+        }));
+        let mut play = PlayWorld::with_actors([]);
+        play.sim = Slot::Here(Box::new(rooms.sim));
+        Self { play, opened }
+    }
+
+    fn vm(&mut self) -> &mut Vm<Arc<Loader>> {
+        &mut self.play.sim_mut().unwrap().vm
+    }
+
+    fn ask_while_muted(&mut self, native: &str) {
+        let answer = self.vm().call_native(native, None, &mut [Value::Str(MUTED_SONG.into()), Value::Float(0.0)]).unwrap();
+        assert_eq!(answer, Some(Value::Int(0)), "{native}");
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        let vm = self.vm();
+        vm.set_command(&format!("ini:Engine.Engine.AudioDevice MusicVolume {volume}")).unwrap();
+        assert!(!vm.take_changed_configs().is_empty(), "the tick has no setting left to save");
+    }
+
+    fn tick(&mut self) -> Vec<(MusicCommand, bool)> {
+        tick(&mut self.play).audio.commands.into_iter().map(|command| match command {
+            AudioCommand::Music(command, _, song) => (command, song.is_some()),
+            AudioCommand::Sound(played, _) => panic!("{played:?}"),
+        }).collect()
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.load(Ordering::Relaxed)
+    }
+}
+
+fn deferred(song: &str) -> MusicCommand {
+    MusicCommand::Defer { song: Some(song.to_owned()) }
+}
+
+#[test]
+fn a_muted_song_is_opened_once_when_music_is_turned_up_even_if_it_fails() {
+    for readable in [&[] as &[&str], &[MUTED_SONG]] {
+        let mut music = MutedMusic::new("deferred-open", readable);
+        for native in ["PlayMusic", "PlayMusicAttenuate"] {
+            music.ask_while_muted(native);
+        }
+        assert_eq!(music.tick(), [(deferred(MUTED_SONG), false)]);
+        assert_eq!(music.opened(), 0, "a muted song stays unopened");
+        for (volume, prepared) in [(0.5, !readable.is_empty()), (0.7, false)] {
+            music.set_volume(volume);
+            assert_eq!(music.tick(), [(MusicCommand::SetVolume { volume }, prepared)], "{readable:?}");
+            assert_eq!(music.opened(), 1, "{readable:?}, volume {volume}");
+        }
+    }
+}
+
+#[test]
+fn each_volume_rise_in_a_tick_prepares_only_the_song_deferred_before_it() {
+    let mut music = MutedMusic::new("deferred-order", &[MUTED_SONG]);
+    music.ask_while_muted("PlayMusic");
+    for volume in [0.5, 0.0, 0.25, 0.0] {
+        music.set_volume(volume);
+    }
+    music.ask_while_muted("PlayMusic");
+    let level = |volume| MusicCommand::SetVolume { volume };
+    assert_eq!(music.tick(), [
+        (deferred(MUTED_SONG), false), (level(0.5), true), (level(0.0), false), (level(0.25), false), (level(0.0), false),
+        (deferred(MUTED_SONG), false),
+    ]);
+    assert_eq!(music.opened(), 1);
+    music.set_volume(0.5);
+    assert_eq!(music.tick(), [(level(0.5), true)]);
+}
+
+#[test]
+fn ordinary_music_and_a_restart_replace_a_deferred_song_but_attenuated_music_and_stops_do_not() {
+    let song = |song: &str| Value::Str(song.into());
+    let ordinary = |name| vec![song(name), Value::Float(0.0), Value::Float(0.5)];
+    let attenuated = |name| [song(name)].into_iter().chain([0.0, 1.0, 0.0, 1.0, 0.5].map(Value::Float)).collect::<Vec<_>>();
+    for (native, args, kept) in [
+        ("PlayMusic", ordinary(FOUND_SONG), false),
+        ("PlayMusic", ordinary(MISSING_SONG), false),
+        ("PlayMusic", ordinary(""), false),
+        ("ConsoleCommand", vec![song("SOUND_REBOOT")], false),
+        ("PlayMusicAttenuate", attenuated(FOUND_SONG), true),
+        ("PlayMusicAttenuate", attenuated(MISSING_SONG), true),
+        ("StopAllMusic", vec![Value::Float(0.0)], true),
+    ] {
+        for ticks_between in [false, true] {
+            let mut music = MutedMusic::new("deferred-replaced", &[MUTED_SONG, FOUND_SONG]);
+            music.ask_while_muted("PlayMusic");
+            if ticks_between {
+                music.tick();
+            }
+            music.vm().call_native(native, None, &mut args.clone()).unwrap();
+            if ticks_between {
+                music.tick();
+            }
+            music.set_volume(0.5);
+            let commands = music.tick();
+            assert_eq!(commands.last(), Some(&(MusicCommand::SetVolume { volume: 0.5 }, kept)), "{native} {args:?}, ticks between: {ticks_between}");
+            assert_eq!(music.opened(), usize::from(kept), "{native} {args:?}, ticks between: {ticks_between}");
+            if native == "ConsoleCommand" {
+                assert_eq!(commands.len(), 1, "the restart drops the song deferred before it");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_full_stop_drops_the_deferred_songs_of_an_untaken_frame_and_a_scene_stop_keeps_their_order() {
+    use p2_unreal::SoundStop::{All, Scene};
+    let raised = || MusicCommand::SetVolume { volume: 0.5 };
+    let cleared = || MusicCommand::Defer { song: None };
+    let frame = |commands: Vec<MusicCommand>| AudioFrame { commands: commands.into_iter().map(|command| AudioCommand::Music(command, None, None)).collect(), ..Default::default() };
+    for (stop, kept) in [
+        (Scene, vec![deferred(MUTED_SONG), raised(), cleared(), deferred(FOUND_SONG)]),
+        (All, vec![raised(), deferred(FOUND_SONG)]),
+    ] {
+        let mut old = frame(vec![deferred(MUTED_SONG), raised(), cleared()]);
+        let mut new = AudioFrame { sound_stop: Some(stop), ..frame(vec![deferred(FOUND_SONG)]) };
+        new.carry_from(&mut old);
+        let carried: Vec<_> = new.commands.into_iter().map(|command| match command {
+            AudioCommand::Music(command, ..) => command,
+            AudioCommand::Sound(played, _) => panic!("{played:?}"),
+        }).collect();
+        assert_eq!(carried, kept, "{stop:?}");
+    }
 }
