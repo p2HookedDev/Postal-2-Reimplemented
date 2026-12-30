@@ -394,6 +394,7 @@ pub fn zone_fog(vm: &Vm<impl LoaderRef>, zone: ObjectId) -> Option<ZoneFog> {
 
 pub struct AmbientActor {
     pub sound: ObjectId,
+    pub priority_volume: f32,
     pub location: Vector,
     pub radius: f32,
     pub volume: f32,
@@ -408,11 +409,18 @@ pub fn ambient_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Ambient
         return None;
     }
     let radius = vm.store.read_or(actor, classes::Actor::SoundRadius, 0.0);
+    let priority_volume = f32::from(vm.store.read_or(actor, classes::Actor::SoundVolume, 128u8)) / 255.0;
+    let volume = if vm.store.read_or(actor, classes::Actor::LightType, 0u8) == 0 {
+        priority_volume
+    } else {
+        priority_volume * (vm.store.read_or(actor, classes::Actor::LightBrightness, 0.0) / 255.0)
+    };
     Some(AmbientActor {
         sound,
+        priority_volume,
         location: vm.store.location(actor),
         radius,
-        volume: f32::from(vm.store.read_or(actor, classes::Actor::SoundVolume, 128u8)) / 255.0,
+        volume,
         pitch: f32::from(vm.store.read_or(actor, classes::Actor::SoundPitch, 64u8)) / 64.0,
         attached: false,
         occlusion: p2_unreal::ESoundOcclusion::of(vm, Some(actor)),

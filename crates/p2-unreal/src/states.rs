@@ -134,6 +134,15 @@ enum StateFrame {
     Active(ObjectState),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunningState {
+    pub(crate) actor: ObjectId,
+    pub(crate) generation: u32,
+    pub(crate) function: u32,
+    pub(crate) pc: usize,
+    pub(crate) call_link: Option<u32>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct States {
     objects: Vec<StateFrame>,
@@ -144,7 +153,7 @@ pub(crate) struct States {
     framed: FxHashSet<ObjectId>,
     pub fresh: FxHashSet<ObjectId>,
     generations: u32,
-    pub(crate) running: Option<(ObjectId, u32, usize)>,
+    pub(crate) running: Option<RunningState>,
     rested: Vec<u64>,
 }
 

@@ -1,5 +1,6 @@
 use super::*;
 use bevy::ecs::system::RunSystemOnce;
+use crate::play::tests::SILENT_WAV;
 
 #[test]
 fn a_near_loud_sound_outranks_a_far_one_and_an_unpositioned_one_outranks_both() {
@@ -93,7 +94,8 @@ fn a_fixed_sound_keeps_its_actor_and_is_not_one_a_flashbang_stops() {
     let emitter = ObjectId::from_index(1);
     for place in [SoundPlace::FollowsActor, SoundPlace::Fixed] {
         let location = Some(p2_math::Vector::new(100.0, 0.0, 0.0));
-        play.play_sound(PlayedSound { actor: Some(emitter), sound: sound.to_owned(), slot: 0, volume: 1.0, radius: 100.0, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::None, flashbang: None, location, max_priority: false, in_scene: false, place });
+        let played = PlayedSound { actor: Some(emitter), sound: sound.to_owned(), slot: 0, volume: 1.0, radius: 100.0, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::None, flashbang: None, location, max_priority: false, in_scene: false, place };
+        play.frame.audio.sounds.push((played, location));
     }
     world
         .run_system_once(move |mut commands: Commands, mut panned: ResMut<Assets<PannedSound>>| {
@@ -112,6 +114,9 @@ const SONG_VOLUME: f32 = 0.8;
 const SONG_RADIUS: f32 = 200.0;
 const HIDDEN_ZONE_SHARE: f32 = 0.5;
 const SINGER_AT: [f32; 3] = [30.0, 20.0, 10.0];
+const ZONE_FADE: f32 = 2.0;
+const HIT: &str = "Sounds.Hit";
+const HIT_AT: [f32; 3] = [130.0, 20.0, 10.0];
 
 fn singer() -> ObjectId {
     ObjectId::from_index(1)
@@ -192,6 +197,66 @@ impl MusicStage {
 
     fn started_volume(&self, song: Entity) -> f32 {
         self.world.get::<PlaybackSettings>(song).expect("the song has settings").volume.to_linear()
+    }
+
+    fn load_silence(&mut self, path: &str) {
+        let source = self.world.resource_mut::<Assets<AudioSource>>().add(AudioSource { bytes: Arc::from([]) });
+        let silence = LoadedSound { source, bytes: Arc::from([]), duration: 1.0, looping: false };
+        self.world.resource_mut::<SoundBook>().sounds.insert(path.to_owned(), Some(silence));
+    }
+
+    fn strike(&mut self, emitter: ObjectId, volume: f32, radius: f32) {
+        let hit = p2_particles::HitSound { emitter: 0, sound: 0, location: HIT_AT.into(), volume, radius, pitch: 1.0 };
+        self.played().play_particle_hit(emitter, HIT.to_owned(), &hit);
+    }
+
+    fn update(&mut self, ready: Option<AudioFrame>) {
+        let stage = self.played();
+        stage.ready = ready.map(|audio| VmFrame { audio, ..Default::default() });
+        stage.fresh = stage.present(0);
+        self.world.run_system_once(start_sounds).expect("the sound system runs");
+    }
+
+    fn heard_emitters(&mut self) -> Vec<ObjectId> {
+        let mut emitters: Vec<_> = self.world.query::<&HeardSound>().iter(&self.world).filter_map(|heard| heard.actor).collect();
+        emitters.sort_unstable();
+        emitters
+    }
+
+    fn open_sink(&mut self, voice: Entity) {
+        let (player, _queue) = rodio::Player::new();
+        let sink = AudioSink::new(player);
+        if self.world.get::<PlaybackSettings>(voice).expect("the voice has settings").paused {
+            sink.pause();
+        }
+        self.world.entity_mut(voice).insert(sink);
+    }
+
+    fn are_paused<const N: usize>(&self, voices: [Entity; N]) -> [bool; N] {
+        voices.map(|voice| self.world.get::<AudioSink>(voice).expect("the voice has a sink").is_paused())
+    }
+
+    fn hear_zone_song(&mut self, volume: Option<f32>) {
+        let entry = volume.map(|volume| ZoneSound { key: (singer(), 0), name: ZoneSoundName::Song("town".to_owned()), sound: None, song: Some(Arc::from(MONO_SONG)), volume, pitch: 1.0, fade_in: ZONE_FADE, fade_out: ZONE_FADE });
+        self.played().frame.audio.zone_sounds = Some(entry.into_iter().collect());
+        self.world.run_system_once(start_sounds).expect("the sound system runs");
+    }
+
+    fn with_full_zone_song() -> (Self, Entity) {
+        let mut stage = Self::with_vm_answer(None);
+        stage.hear_zone_song(Some(1.0));
+        let song = stage.world.resource::<SoundBook>().zone_sounds[0].entity.expect("the zone song plays");
+        stage.open_sink(song);
+        assert_eq!(stage.faded_gains(song, [0.0, ZONE_FADE]), [Some(0.0), Some(1.0)]);
+        (stage, song)
+    }
+
+    fn faded_gains<const N: usize>(&mut self, song: Entity, steps: [f32; N]) -> [Option<f32>; N] {
+        steps.map(|seconds| {
+            self.world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(seconds));
+            self.world.run_system_once(fade_sounds).expect("the fade system runs");
+            self.world.get::<AudioSink>(song).map(|sink| sink.volume().to_linear())
+        })
     }
 
     fn assert_starts(&mut self, radius: f32, cases: &[(StreamFade, f32, f32)]) {
@@ -335,4 +400,181 @@ fn voices_without_a_sink_yet_name_their_actors_unless_another_world_started_them
     let mut named = stage.world.resource::<SoundSources>().0.clone();
     named.sort_unstable();
     assert_eq!(named, [singer(), shooter]);
+}
+
+#[test]
+fn zone_songs_and_effects_are_both_pausable() {
+    const HUM: &str = "Sounds.Hum";
+    let mut stage = MusicStage::with_vm_answer(None);
+    stage.load_silence(HUM);
+    let zone = ObjectId::from_index(2);
+    let entry = |index, name, sound, song| ZoneSound { key: (zone, index), name, sound, song, volume: 1.0, pitch: 1.0, fade_in: 0.0, fade_out: 0.0 };
+    stage.played().frame.audio.zone_sounds = Some(vec![
+        entry(0, ZoneSoundName::Song("town".to_owned()), None, Some(Arc::from(MONO_SONG))),
+        entry(1, ZoneSoundName::Sound(ObjectId::from_index(3)), Some(HUM.to_owned()), None),
+    ]);
+    stage.world.run_system_once(start_sounds).expect("the sound system runs");
+    let book = stage.world.resource::<SoundBook>();
+    let pausable: Vec<_> = book.zone_sounds.iter().map(|playing| playing.entity.is_some_and(|entity| stage.world.entity(entity).contains::<Pausable>())).collect();
+    assert_eq!(pausable, [true, true]);
+}
+
+#[test]
+fn the_game_pause_holds_voices_without_a_sink_yet_and_frees_only_those_it_held() {
+    let mut stage = MusicStage::with_vm_answer(None);
+    let mut mix = bevy::ecs::schedule::Schedule::default();
+    mix.add_systems(pause_with_game);
+    let (playing, silenced) = (PlaybackSettings::LOOP, PlaybackSettings::LOOP.paused());
+    let [open, queued, unopened, open_silenced, queued_silenced] =
+        [playing, playing, playing, silenced, silenced].map(|settings| stage.world.spawn((settings, Pausable)).id());
+    for voice in [open, open_silenced] {
+        stage.open_sink(voice);
+    }
+    mix.run(&mut stage.world);
+    assert_eq!(stage.are_paused([open, open_silenced]), [false, true]);
+
+    stage.played().frame.paused = true;
+    mix.run(&mut stage.world);
+    let new_voice = stage.world.spawn((playing, Pausable)).id();
+    let menu_sound = stage.world.spawn(playing).id();
+    for voice in [queued, queued_silenced, new_voice, menu_sound] {
+        stage.open_sink(voice);
+    }
+    mix.run(&mut stage.world);
+    assert_eq!(stage.are_paused([open, queued, open_silenced, queued_silenced]), [true; 4]);
+    assert_eq!(stage.are_paused([new_voice, menu_sound]), [false; 2]);
+
+    stage.played().frame.paused = false;
+    mix.run(&mut stage.world);
+    stage.open_sink(unopened);
+    assert_eq!(stage.are_paused([open, queued, unopened, new_voice, menu_sound]), [false; 5]);
+    assert_eq!(stage.are_paused([open_silenced, queued_silenced]), [true; 2]);
+}
+
+#[test]
+fn a_zone_song_faded_to_silence_rises_from_silence() {
+    let (mut stage, song) = MusicStage::with_full_zone_song();
+    stage.hear_zone_song(Some(0.0));
+    assert_eq!(stage.faded_gains(song, [1.0, 1.0]), [Some(0.5), Some(0.0)]);
+    stage.hear_zone_song(Some(0.5));
+    assert_eq!(stage.faded_gains(song, [0.0, 1.0, 1.0]), [Some(0.0), Some(0.25), Some(0.5)]);
+}
+
+#[test]
+fn a_zone_song_faded_to_silence_stays_silent_until_it_stops() {
+    let (mut stage, song) = MusicStage::with_full_zone_song();
+    stage.hear_zone_song(Some(0.0));
+    assert_eq!(stage.faded_gains(song, [ZONE_FADE]), [Some(0.0)]);
+    stage.hear_zone_song(None);
+    assert_eq!(stage.faded_gains(song, [0.0, ZONE_FADE]), [Some(0.0), None]);
+}
+
+#[test]
+fn a_zone_song_changes_volume_from_its_current_gain_and_stops_after_its_fade() {
+    let (mut stage, song) = MusicStage::with_full_zone_song();
+    stage.hear_zone_song(Some(0.0));
+    assert_eq!(stage.faded_gains(song, [1.0]), [Some(0.5)]);
+    stage.hear_zone_song(Some(0.25));
+    assert_eq!(stage.faded_gains(song, [0.0, 1.0, 1.0]), [Some(0.5), Some(0.375), Some(0.25)]);
+    stage.hear_zone_song(None);
+    assert_eq!(stage.faded_gains(song, [1.0, 1.0]), [Some(0.125), None]);
+}
+
+#[test]
+fn particle_hits_wait_for_the_next_tick_with_the_volume_and_place_they_struck_with() {
+    let mut stage = MusicStage::with_vm_answer(Some(1.0));
+    stage.load_silence(HIT);
+    stage.look_from(p2_math::Vector::from(HIT_AT) - p2_math::Vector::new(160.0, 0.0, 0.0));
+    stage.played().frame.audio.sound_volume = 0.5;
+    let [quiet, loud, silent, negative] = [1, 2, 3, 4].map(ObjectId::from_index);
+    stage.strike(quiet, 0.5, 0.0);
+    stage.update(None);
+    for (emitter, volume) in [(loud, 4.0), (silent, 0.0), (negative, -1.0)] {
+        stage.strike(emitter, volume, 160.0);
+    }
+    stage.update(None);
+    assert!(stage.heard_emitters().is_empty());
+
+    stage.update(Some(AudioFrame { sound_volume: 0.0, rolloff: 1.0, ..Default::default() }));
+    assert_eq!(stage.heard_emitters(), [quiet, loud]);
+    let struck_at = stage.played().scene_position(HIT_AT.into());
+    let mut hits = stage.world.query_filtered::<(&HeardSound, &PlaybackSettings), With<Pausable>>();
+    assert_eq!(hits.iter(&stage.world).count(), 2);
+    for (heard, settings) in hits.iter(&stage.world) {
+        let (volume, radius, started) = if heard.actor == Some(quiet) { (0.25, 80.0, 0.125) } else { (1.0, 160.0, 1.0) };
+        assert_eq!((heard.volume, heard.radius, settings.volume.to_linear()), (volume, radius, started));
+        assert_eq!((heard.position, heard.place), (struck_at, SoundPlace::Fixed));
+    }
+}
+
+#[test]
+fn a_scene_stop_ends_only_the_particle_hits_that_struck_during_the_scene() {
+    let mut stage = MusicStage::with_vm_answer(None);
+    stage.load_silence(HIT);
+    stage.played().frame.audio.sound_volume = 1.0;
+    let tick = || AudioFrame { sound_volume: 1.0, rolloff: 1.0, ..Default::default() };
+    let in_scene = || Some(AudioFrame { scene_running: true, ..tick() });
+    let [before, playing, queued, queued_later, after] = [1, 2, 3, 4, 5].map(ObjectId::from_index);
+    stage.strike(before, 1.0, 80.0);
+    stage.update(in_scene());
+    stage.strike(playing, 1.0, 80.0);
+    stage.update(in_scene());
+    assert_eq!(stage.heard_emitters(), [before, playing]);
+
+    for emitter in [queued, queued_later] {
+        stage.strike(emitter, 1.0, 80.0);
+        stage.update(None);
+    }
+    stage.update(Some(AudioFrame { sound_stop: Some(p2_unreal::SoundStop::Scene), ..tick() }));
+    assert_eq!(stage.heard_emitters(), [before]);
+    stage.strike(after, 1.0, 80.0);
+    stage.update(Some(tick()));
+    assert_eq!(stage.heard_emitters(), [before, after]);
+}
+
+fn app_without_an_audio_device() -> App {
+    let mut app = App::new();
+    app.init_resource::<Play>().init_resource::<Time>().init_resource::<Time<bevy::time::Real>>().add_plugins(SoundPlugin);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+#[test]
+fn without_an_audio_device_nothing_watches_it_or_starts_the_reverb() {
+    let app = app_without_an_audio_device();
+    assert_eq!(app.get_schedule(Startup).map_or(0, bevy::ecs::schedule::Schedule::systems_len), 0);
+}
+
+#[test]
+fn without_an_audio_device_each_fresh_frame_is_taken_and_nothing_plays() {
+    assert!(opens(&Arc::from(SILENT_WAV)), "a device would play it");
+    let mut app = app_without_an_audio_device();
+    assert!(app.world().contains_resource::<SoundSources>(), "the tick hand-off reads it");
+    app.world_mut().resource_mut::<Play>().world = Some(PlayWorld::with_actors([]));
+    let at = Some(p2_math::Vector::from(SINGER_AT));
+    for stop in [Some(p2_unreal::SoundStop::All), None] {
+        let mut frame = VmFrame::default();
+        frame.audio.sound_stop = stop;
+        frame.audio.sound_files.push((HIT.to_owned(), Some(p2_assets::Sound { file_type: "WAV".to_owned(), data: SILENT_WAV.to_vec() })));
+        for slot in [1, 2] {
+            let hit = PlayedSound { actor: Some(singer()), sound: HIT.to_owned(), slot, volume: 1.0, radius: 100.0, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::None, flashbang: None, location: at, max_priority: false, in_scene: false, place: SoundPlace::Fixed };
+            frame.audio.sounds.push((hit, at));
+        }
+        frame.music.commands.push((MusicCommand::StopAll { fade_out: 0.0 }, None, None));
+        frame.music.commands.push((attenuated_song(StreamFade::Legacy, SONG_RADIUS, 0.0), at, Some(Arc::from(MONO_SONG))));
+
+        let mut play = app.world_mut().resource_mut::<Play>();
+        let stage = play.world.as_mut().expect("the stage is played");
+        stage.ready = Some(frame);
+        stage.fresh = stage.present(0);
+        assert!(stage.fresh);
+        assert_eq!((stage.frame.audio.sounds.len(), stage.frame.audio.sound_stop), (2, stop), "nothing is left from the last frame");
+        app.world_mut().run_schedule(Update);
+
+        let stage = app.world().resource::<Play>().world().expect("the stage is played");
+        assert!(stage.frame.audio.sounds.is_empty() && stage.frame.music.commands.is_empty() && stage.frame.audio.sound_stop.is_none());
+        let players = app.world_mut().query_filtered::<Entity, Or<(With<AudioPlayer>, With<AudioPlayer<PannedSound>>, With<AudioPlayer<reverb::ReverbOutput>>)>>().iter(app.world()).count();
+        assert_eq!(players, 0);
+    }
 }

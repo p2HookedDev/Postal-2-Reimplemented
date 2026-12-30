@@ -214,24 +214,19 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn saved_state_code(&self, actor: ObjectId, state: &crate::states::ObjectState) -> Option<usize> {
-        let Some((running, generation, pc)) = self.script.states.running else { return state.code };
-        if running != actor || generation != state.generation {
+        let Some(running) = self.script.states.running.filter(|running| running.actor == actor && running.generation == state.generation) else {
             return state.code;
-        }
-        let direct = self.script_caller.is_some_and(|caller| {
-            if caller.this != Some(actor) || (caller.package, caller.export) != state.code_state {
-                return false;
-            }
-            let Some(link) = caller.link else { return false };
-            let Some(statement) = self.script.functions.get(&state.code_state).and_then(|code| code.statements.get(pc)) else { return false };
+        };
+        let dispatched = running.call_link.is_some_and(|called| {
+            let Some(statement) = self.script.functions.get(&state.code_state).and_then(|code| code.statements.get(running.pc)) else { return false };
             let mut expr = &statement.expr;
             use p2_script::Expr;
             while let Expr::EatString(value) | Expr::Context { member: value, .. } | Expr::ClassContext { member: value, .. } = expr {
                 expr = value;
             }
-            matches!(expr, Expr::Linked { link: site, .. } if *site == link)
+            matches!(expr, Expr::Linked { link: site, .. } if *site == called)
         });
-        Some(pc + usize::from(direct))
+        Some(running.pc + usize::from(dispatched))
     }
 
     fn snapshot(&mut self) -> SaveGame {

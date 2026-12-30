@@ -216,6 +216,12 @@ pub struct AudioSettings {
     pub rolloff: f32,
 }
 
+impl AudioSettings {
+    pub fn music_gain(&self, override_volume: f32) -> f32 {
+        if override_volume > 0.0 { override_volume } else { self.music_volume }
+    }
+}
+
 impl Default for AudioSettings {
     fn default() -> Self {
         Self { music_volume: 1.0, sound_volume: 1.0, ambient_volume: 1.0, channels: 32, reverse_stereo: false, rolloff: 1.0 }

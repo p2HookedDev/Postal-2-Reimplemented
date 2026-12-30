@@ -213,15 +213,9 @@ pub(super) struct ReverbPlugin;
 impl Plugin for ReverbPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ListenerReverb>()
-            .init_resource::<Assets<ReverbOutput>>()
+            .add_audio_source::<ReverbOutput>()
             .add_systems(Startup, start_reverb)
             .add_systems(Update, (hear_zone_reverb, send_levels).chain().after(SoundSystems::Mix));
-    }
-
-    fn finish(&self, app: &mut App) {
-        if app.is_plugin_added::<bevy::audio::AudioPlugin>() {
-            app.add_audio_source::<ReverbOutput>();
-        }
     }
 }
 

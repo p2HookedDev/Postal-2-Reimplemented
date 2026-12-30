@@ -1,5 +1,8 @@
 use super::*;
+use crate::play::tests::SILENT_WAV;
 use p2_assets::poly_flags;
+use p2_particles::CollisionSound;
+use p2_render_cpu::LightType;
 use p2_test_package::{PackageBuilder, PropertyType, compact};
 use p2_unreal::{ESoundOcclusion, PlayerView, Value};
 
@@ -29,6 +32,10 @@ const RAW_REACH: f32 = SOUND_RADIUS * AUDIO_MAX_RADIUS_MULTIPLIER;
 const ONE_PORTAL_REACH: f32 = 850.0;
 const OPEN_LANE: Vector = Vector::new(-100.0, 50.0, 0.0);
 const WALLED_LANE: Vector = Vector::new(-100.0, -50.0, 0.0);
+const CLANG: &str = "Fixture.Clang";
+const CRACK: &str = "Fixture.Crack";
+const HUM: &str = "Fixture.Hum";
+const THUD: &str = "Rooms.Thud";
 
 fn put_ints(out: &mut Vec<u8>, values: &[i32]) {
     out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
@@ -123,6 +130,23 @@ fn rooms_level(model: i32) -> Vec<u8> {
     out
 }
 
+fn put_thud(package: &mut PackageBuilder) {
+    let class = package.class("Sound", None);
+    let thud = package.object(class, "Thud");
+    let file_type = package.name("WAV") as i32;
+    let sound = |end_in_file: usize| {
+        let mut out = Vec::new();
+        compact(&mut out, file_type);
+        put_ints(&mut out, &[end_in_file as i32]);
+        compact(&mut out, SILENT_WAV.len() as i32);
+        out.extend(SILENT_WAV);
+        out
+    };
+    package.native_data(thud, sound(0));
+    let start = package.bytes().windows(SILENT_WAV.len()).position(|bytes| bytes == SILENT_WAV).unwrap();
+    package.native_data(thud, sound(start + SILENT_WAV.len()));
+}
+
 struct Rooms {
     sim: Simulation,
     pawn: ObjectId,
@@ -156,13 +180,30 @@ impl Rooms {
             (Actor::AmbientSound.declared().name, PropertyType::Object),
             (Actor::SoundRadius.declared().name, PropertyType::Float),
             (Actor::SoundOcclusion.declared().name, PropertyType::Byte),
+            (Actor::SoundVolume.declared().name, PropertyType::Byte),
+            (Actor::LightType.declared().name, PropertyType::Byte),
+            (Actor::LightBrightness.declared().name, PropertyType::Float),
         ] {
             package.property(actor, name, ty, 0);
         }
         let info = package.class(classes::LevelInfo::Game.class().name, Some(actor));
+        let zone_sound = package.struct_type("ZoneSound");
+        for (member, ty) in [("Sound", PropertyType::Object), ("Song", PropertyType::Str), ("Volume", PropertyType::Float), ("FadeInTime", PropertyType::Float), ("FadeOutTime", PropertyType::Float)] {
+            package.property(zone_sound, member, ty, 0);
+        }
+        package.array_property(info, classes::ZoneInfo::ZoneSounds.declared().name, PropertyType::Struct(zone_sound), 0);
+        package.property(info, Actor::SoundPitch.declared().name, PropertyType::Byte, 0);
         package.object(info, "MapLevel");
         let game_name = classes::GameInfo::bGameHighDetail.class().name;
         package.class(game_name, Some(actor));
+        let emitter = package.class(classes::Emitter::Emitters.class().name, Some(actor));
+        package.array_property(emitter, classes::Emitter::Emitters.declared().name, PropertyType::Object, 0);
+        let particle_sound = package.struct_type("ParticleSound");
+        package.property(particle_sound, "Sound", PropertyType::Object, 0);
+        let particles = package.class(classes::ParticleEmitter::Sounds.class().name, None);
+        package.property(particles, classes::ParticleEmitter::CollisionSound.declared().name, PropertyType::Byte, 0);
+        package.array_property(particles, classes::ParticleEmitter::Sounds.declared().name, PropertyType::Struct(particle_sound), 0);
+        put_thud(&mut package);
         let dir = package.write_to_temp(tag).unwrap();
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
         let map = loader.load(ROOMS).unwrap();
@@ -180,7 +221,7 @@ impl Rooms {
 
         let class = vm.find_class(ROOMS, actor_name).unwrap();
         let pawn = vm.new_object(class, None);
-        let hum = vm.stub("Fixture.Hum", "Sound");
+        let hum = vm.stub(HUM, "Sound");
         Self { sim: Simulation::new(vm, None, PathBuf::new()), pawn, hum }
     }
 
@@ -210,9 +251,52 @@ impl Rooms {
 
     fn read(&mut self, listener: Vector, sounding: &[ObjectId]) -> AudioFrame {
         self.listen(listener);
-        let mut frame = AudioFrame::default();
-        self.sim.read_audio(&mut frame, &MusicFrame::default(), sounding);
-        frame
+        let mut frame = VmFrame::default();
+        self.sim.read_audio(&mut frame, sounding);
+        frame.audio
+    }
+
+    fn make(&mut self, class: &str) -> ObjectId {
+        let class = self.sim.vm.find_class(ROOMS, class).unwrap();
+        self.sim.vm.new_object(class, None)
+    }
+
+    fn emitter<const N: usize>(&mut self, groups: [(CollisionSound, &[&str]); N]) -> (ObjectId, [ObjectId; N]) {
+        use classes::Emitter;
+        let children = groups.map(|(mode, clips)| {
+            let child = self.make(classes::ParticleEmitter::Sounds.class().name);
+            self.set_clips(child, mode, clips);
+            child
+        });
+        let actor = self.make(Emitter::Emitters.class().name);
+        assert!(self.sim.vm.store.set(actor, Emitter::Emitters, Value::Array(children.map(|child| Value::Object(Some(child))).into())));
+        (actor, children)
+    }
+
+    fn set_clips(&mut self, child: ObjectId, mode: CollisionSound, clips: &[&str]) {
+        use classes::ParticleEmitter;
+        let vm = &mut self.sim.vm;
+        let sounds = clips.iter().map(|clip| Value::Struct(vec![Value::Object(Some(vm.stub(clip, "Sound")))])).collect();
+        assert!(vm.store.set(child, ParticleEmitter::Sounds, Value::Array(sounds)));
+        assert!(vm.store.set(child, ParticleEmitter::CollisionSound, Value::Byte(mode as u8)));
+    }
+
+    fn reset_particles(&mut self, child: ObjectId) {
+        self.sim.vm.call_native("SetMaxParticles", Some(child), &mut [Value::Int(3)]).unwrap();
+    }
+
+    fn sent_clips(&mut self, watched: &[ObjectId]) -> Vec<String> {
+        self.listen(OPEN_LANE);
+        let mut frame = VmFrame::default();
+        let photo = photo::PhotoMode::read(&mut self.sim.vm);
+        self.sim.read_after_hud(&mut frame, watched, &[], photo);
+        let mut paths = Vec::new();
+        for (path, file) in frame.audio.sound_files {
+            assert_eq!(file.map(|sound| sound.data).as_deref(), (path == THUD).then_some(SILENT_WAV), "{path}");
+            paths.push(path);
+        }
+        paths.sort_unstable();
+        paths
     }
 
     fn listed(&mut self, listener: Vector) -> Vec<ObjectId> {
@@ -220,6 +304,22 @@ impl Rooms {
         let mut actors: Vec<_> = frame.ambients.iter().map(|&(actor, ..)| actor).collect();
         actors.sort_unstable();
         actors
+    }
+
+    fn assert_volumes(&mut self, light: LightType, cases: &[(f32, f32)]) {
+        use classes::Actor;
+        self.sim.vm.add_config("System", p2_package::Ini::parse("[ALAudio.ALAudioSubsystem]\nAmbientVolume=0.5\nSoundVolume=0.5\n"));
+        let [actor] = self.ambients(OPEN_LANE, [SOUND_RADIUS]);
+        assert!(self.sim.vm.store.set(actor, Actor::SoundVolume, Value::Byte(102)));
+        assert!(self.sim.vm.store.set(actor, Actor::LightType, Value::Byte(light as u8)));
+        for &(brightness, expected) in cases {
+            assert!(self.sim.vm.store.set(actor, Actor::LightBrightness, Value::Float(brightness)));
+            let frame = self.read(OPEN_LANE, &[]);
+            let [(heard, ambient, _)] = frame.ambients.as_slice() else { panic!("{} ambients heard", frame.ambients.len()) };
+            assert_eq!(*heard, actor);
+            assert!((ambient.volume - expected).abs() < 1e-6, "brightness {brightness} gave {}", ambient.volume);
+            assert!((ambient.priority_volume - 0.1).abs() < 1e-6, "brightness {brightness} changed channel priority");
+        }
     }
 }
 
@@ -292,6 +392,63 @@ fn a_hidden_ambient_out_of_reach_sends_no_sound_file_and_leaves_other_voices_muf
 }
 
 #[test]
+fn an_ambient_that_is_not_a_light_ignores_its_brightness() {
+    Rooms::new("ambient-unlit").assert_volumes(LightType::None, &[(0.0, 0.1), (64.0, 0.1), (510.0, 0.1)]);
+}
+
+#[test]
+fn an_ambient_on_a_light_scales_with_its_brightness_every_tick() {
+    Rooms::new("ambient-lit").assert_volumes(LightType::Steady, &[(64.0, 6.4 / 255.0), (128.0, 12.8 / 255.0), (0.0, 0.0), (510.0, 0.2), (5100.0, 1.0)]);
+}
+
+#[test]
+fn spawned_emitters_send_each_enabled_collision_clip_once() {
+    let mut rooms = Rooms::new("collision-clips-spawned");
+    rooms.ambients(OPEN_LANE, [SOUND_RADIUS]);
+    rooms.emitter([(CollisionSound::Random, &[HUM, THUD, THUD]), (CollisionSound::None, &[CRACK])]);
+    rooms.emitter([(CollisionSound::LinearLocal, &[THUD, CLANG])]);
+    assert_eq!(rooms.sent_clips(&[]), [CLANG, HUM, THUD]);
+    rooms.emitter([(CollisionSound::LinearGlobal, &[HUM, CLANG, THUD])]);
+    assert!(rooms.sent_clips(&[]).is_empty());
+}
+
+#[test]
+fn the_first_watch_of_a_placed_emitter_sends_its_clips() {
+    let mut rooms = Rooms::new("collision-clips-placed");
+    let (actor, _) = rooms.emitter([(CollisionSound::LinearGlobal, &[THUD])]);
+    rooms.sim.seen = rooms.sim.vm.object_ids().count();
+    assert_eq!(rooms.sent_clips(&[actor]), [THUD]);
+    assert!(rooms.sent_clips(&[actor]).is_empty());
+}
+
+#[test]
+fn script_edits_send_only_the_new_enabled_collision_clips() {
+    let mut rooms = Rooms::new("collision-clips-edited");
+    let (actor, [loud, quiet]) = rooms.emitter([(CollisionSound::Random, &[THUD]), (CollisionSound::None, &[CRACK])]);
+    assert_eq!(rooms.sent_clips(&[actor]), [THUD]);
+    rooms.set_clips(loud, CollisionSound::Random, &[THUD, CLANG]);
+    assert_eq!(rooms.sent_clips(&[actor]), [CLANG]);
+    rooms.set_clips(quiet, CollisionSound::None, &[CRACK, HUM]);
+    assert!(rooms.sent_clips(&[actor]).is_empty());
+    rooms.set_clips(quiet, CollisionSound::LinearGlobal, &[CRACK, HUM]);
+    assert_eq!(rooms.sent_clips(&[actor]), [CRACK, HUM]);
+}
+
+#[test]
+fn a_particle_reset_sends_its_enabled_collision_clips_without_a_watched_edit() {
+    let mut rooms = Rooms::new("collision-clips-reset");
+    let (_, [child]) = rooms.emitter([(CollisionSound::None, &[])]);
+    assert!(rooms.sent_clips(&[]).is_empty());
+    rooms.set_clips(child, CollisionSound::LinearLocal, &[THUD, THUD]);
+    assert!(rooms.sent_clips(&[]).is_empty());
+    rooms.reset_particles(child);
+    assert_eq!(rooms.sent_clips(&[]), [THUD]);
+    rooms.set_clips(child, CollisionSound::None, &[CLANG]);
+    rooms.reset_particles(child);
+    assert!(rooms.sent_clips(&[]).is_empty());
+}
+
+#[test]
 fn an_actor_song_gets_one_live_wall_check_before_its_first_mix() {
     let mut rooms = Rooms::new("song-occlusion");
     let [source, missing] = rooms.ambients(WALLED_LANE, [RAW_REACH + 20.0, RAW_REACH + 40.0]);
@@ -312,4 +469,27 @@ fn an_actor_song_gets_one_live_wall_check_before_its_first_mix() {
     assert_eq!(rooms.read(WALLED_LANE, &[]).muffling, [(source, None)]);
     assert_eq!(rooms.read(WALLED_LANE, &[source]).muffling, [(source, None)]);
     assert!(rooms.read(WALLED_LANE, &[]).muffling.is_empty());
+}
+
+#[test]
+fn zone_songs_override_music_gain_and_only_effects_take_the_zone_pitch() {
+    const SONG: &str = "Town";
+    const MUSIC_VOLUME: f32 = 0.6;
+    const FADE_IN: f32 = 2.0;
+    const FADE_OUT: f32 = 3.0;
+    let mut rooms = Rooms::new("zone-songs");
+    let (vm, hum) = (&mut rooms.sim.vm, rooms.hum);
+    vm.add_config("System", p2_package::Ini::parse(&format!("[ALAudio.ALAudioSubsystem]\nMusicVolume={MUSIC_VOLUME}\nSoundVolume=0.5\n")));
+    let entries = [(None, SONG, 0.3), (None, SONG, 3.0), (None, SONG, 0.0), (None, SONG, -1.0), (Some(hum), "", 0.5)]
+        .map(|(sound, song, volume)| Value::Struct(vec![Value::Object(sound), Value::Str(song.into()), Value::Float(volume), Value::Float(FADE_IN), Value::Float(FADE_OUT)]));
+    let level = vm.level().unwrap();
+    assert_eq!(vm.zone_at(OPEN_LANE), Some(level));
+    assert!(vm.store.set(level, classes::ZoneInfo::ZoneSounds, Value::Array(entries.into())));
+    assert!(vm.store.set(level, classes::Actor::SoundPitch, Value::Byte(96)));
+    rooms.sim.music.songs.insert(SONG.to_owned(), Some(Arc::from([])));
+
+    let heard = rooms.read(OPEN_LANE, &[]).zone_sounds.expect("the zone's entries are new");
+    let played: Vec<_> = heard.iter().map(|entry| (entry.song.is_some(), entry.volume, entry.pitch)).collect();
+    assert_eq!(played, [(true, 0.3, 1.0), (true, 1.0, 1.0), (true, MUSIC_VOLUME, 1.0), (true, MUSIC_VOLUME, 1.0), (false, 0.25, 1.5)]);
+    assert!(heard.iter().all(|entry| (entry.fade_in, entry.fade_out) == (FADE_IN, FADE_OUT)));
 }

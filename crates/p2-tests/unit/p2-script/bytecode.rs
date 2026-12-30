@@ -229,9 +229,12 @@ fn linked_decode_numbers_call_sites_and_casts() {
     assert_eq!(links, 1);
     let cast = Expr::DynamicCast { class: 0, value: Box::new(Expr::NoObject) };
     assert_eq!(statements[0].expr, Expr::Linked { link: 0, expr: Box::new(cast) });
-    let (statements, links) = linked(&[0x43, 0x00, 0x00, 0x16], 10);
-    assert_eq!(links, 0);
-    assert_eq!(statements[0].expr, Expr::Call { callee: Callee::Delegate { property: 0, name: 0 }, args: Vec::new() });
+    let delegate = [Token::DelegateFunction as u8, 0, 0, Token::EndFunctionParms as u8];
+    let (statements, links) = linked(&delegate, 10);
+    assert_eq!(links, 1);
+    let call = Expr::Call { callee: Callee::Delegate { property: 0, name: 0 }, args: Vec::new() };
+    assert_eq!(decode_script(&pkg, &delegate, 10).unwrap()[0].expr, call);
+    assert_eq!(statements[0].expr, Expr::Linked { link: 0, expr: Box::new(call) });
     let plain = decode_script(&pkg, &[0x1b, 0x00, 0x16], 6).unwrap();
     assert_eq!(plain[0].expr, Expr::Call { callee: Callee::Virtual(0), args: Vec::new() });
 }

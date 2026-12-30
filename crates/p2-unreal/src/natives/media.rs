@@ -144,7 +144,7 @@ fn sound_id_slot(id: i32) -> (u8, bool) {
 fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<ObjectId>, args: &[Value]) -> Value {
     let attenuate = native == group::Sound::PlayMusicAttenuate;
     let override_volume = float_arg(args, if attenuate { 5 } else { 2 });
-    let music_volume = if override_volume > 0.0 { override_volume } else { vm.audio().music_volume };
+    let music_volume = vm.audio().music_gain(override_volume);
     let volume = if attenuate { optional_float(args, 2, actor_float(vm, this, classes::Actor::TransientSoundVolume)) * music_volume } else { music_volume };
     let volume = volume.clamp(0.0, 1.0);
     let song = text_arg(args, 0);

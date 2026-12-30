@@ -7,6 +7,8 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use super::*;
 use super::sound::distance_gain;
 
+pub(super) const SILENT_WAV: &[u8] = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x22\x56\0\0\x22\x56\0\0\x01\0\x08\0data\x04\0\0\0\x80\x80\x80\x80";
+
 #[test]
 fn gain_is_full_inside_the_radius_then_inverse() {
     assert_eq!(distance_gain(0.0, 200.0, 0.9), 1.0);

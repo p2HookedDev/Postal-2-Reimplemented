@@ -145,17 +145,18 @@ pub(crate) enum JobThread {
 
 impl PlayWorld {
     pub fn new(
-        vm: Vm<Arc<Loader>>,
+        mut vm: Vm<Arc<Loader>>,
         loader: Arc<Loader>,
         center: Vec3,
         player: Option<(ObjectId, Option<ObjectId>)>,
         music_dir: PathBuf,
     ) -> Self {
+        let audio = AudioFrame { sound_volume: vm.audio().sound_volume, scene_running: vm.running_scene().is_some(), ..Default::default() };
         Self {
             sim: Slot::Here(Box::new(Simulation::new(vm, player, music_dir))),
             worker: None,
             loader,
-            frame: VmFrame::default(),
+            frame: VmFrame { audio, ..Default::default() },
             ready: None,
             presented: false,
             reveal: None,

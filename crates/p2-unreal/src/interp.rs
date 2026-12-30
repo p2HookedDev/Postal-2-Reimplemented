@@ -170,7 +170,6 @@ pub(crate) struct Caller {
     pub(crate) package: PackageId,
     pub(crate) export: usize,
     pub(crate) offset: u32,
-    pub(crate) link: Option<u32>,
 }
 
 struct Iteration {

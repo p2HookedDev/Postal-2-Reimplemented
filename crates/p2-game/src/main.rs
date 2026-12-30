@@ -6,7 +6,7 @@ mod schedules;
 mod window;
 
 use bevy::DefaultPlugins;
-use bevy::audio::{AudioPlugin, GlobalVolume, Volume};
+use bevy::audio::AudioPlugin;
 use bevy::app::{App, PluginGroup};
 use bevy::mesh::MeshPlugin;
 use bevy::render::RenderPlugin;
@@ -26,13 +26,14 @@ fn main() {
     p2_bevy_host::play::init_script_stacks();
     let mut wgpu = WgpuSettings { backends: Some(Backends::VULKAN), disabled_features: Some(WgpuFeatures::PIPELINE_STATISTICS_QUERY), ..Default::default() };
     wgpu.instance_flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
+    let plugins = DefaultPlugins.build();
+    let plugins = if window::sound_on() { plugins } else { plugins.disable::<AudioPlugin>() };
     App::new()
         .add_plugins((
-            DefaultPlugins
+            plugins
                 .set(RenderPlugin { render_creation: wgpu.into(), ..Default::default() })
                 .set(WindowPlugin { primary_window: Some(window::primary_window()), ..Default::default() })
                 .set(WinitPlugin { run_on_any_thread: true })
-                .set(if window::sound_on() { AudioPlugin::default() } else { AudioPlugin { global_volume: GlobalVolume::new(Volume::SILENT), ..Default::default() } })
                 .set(log_plugin())
                 .add_after::<MeshPlugin>(MeshIndexPlugin)
                 .disable::<MeshPlugin>(),

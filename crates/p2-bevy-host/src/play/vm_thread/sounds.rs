@@ -23,11 +23,10 @@ impl AudioReads {
     fn zone_sounds(&mut self, vm: &mut Vm<Arc<Loader>>, music: &mut MusicReads, listener: Vector) -> Option<Vec<ZoneSound>> {
         let mut sources: Vec<ObjectId> = vm.zone_at(listener).into_iter().collect();
         sources.extend(self.volumes.iter().copied().filter(|&volume| matches!(vm.store.get(volume, classes::Volume::ZoneSounds), Some(p2_unreal::Value::Array(ref entries)) if !entries.is_empty()) && vm.encompasses(volume, listener)));
-        let (sound_volume, music_volume) = (vm.audio().sound_volume, vm.audio().music_volume);
         let mut heard: Vec<(ZoneSound, Option<ObjectId>)> = Vec::new();
         for source in sources {
             let Some(p2_unreal::Value::Array(entries)) = vm.store.get(source, (classes::ZoneInfo::ZoneSounds, classes::Volume::ZoneSounds)) else { continue };
-            let pitch = match vm.store.get(source, classes::Actor::SoundPitch) {
+            let sound_pitch = match vm.store.get(source, classes::Actor::SoundPitch) {
                 Some(p2_unreal::Value::Byte(pitch)) => pitch_factor(f32::from(pitch) / 64.0),
                 _ => 1.0,
             };
@@ -49,7 +48,11 @@ impl AudioReads {
                 if sound.is_none() && song.is_none() {
                     continue;
                 }
-                let volume = if song.is_some() { music_volume } else { entry_volume * sound_volume };
+                let (volume, pitch) = if song.is_some() {
+                    (vm.audio().music_gain(entry_volume), 1.0)
+                } else {
+                    (entry_volume * vm.audio().sound_volume, sound_pitch)
+                };
                 let float = |n: usize| match fields.get(n) {
                     Some(p2_unreal::Value::Float(value)) => *value,
                     _ => 0.0,
@@ -69,14 +72,15 @@ impl AudioReads {
         Some(heard.into_iter().map(|(zone_sound, sound)| ZoneSound { sound: sound.map(|sound| vm.store.object(sound).path.clone()), ..zone_sound }).collect())
     }
 
-    fn send_sound_files(&mut self, vm: &mut Vm<Arc<Loader>>, frame: &mut AudioFrame, ambient_paths: &[Arc<str>]) {
+    fn send_sound_files(&mut self, vm: &mut Vm<Arc<Loader>>, frame: &mut VmFrame, ambient_paths: &[Arc<str>]) {
         let mut named: Vec<String> = Vec::new();
-        let paths = frame
+        let paths = frame.audio
             .sounds
             .iter()
             .map(|(played, _)| played.sound.as_str())
             .chain(ambient_paths.iter().map(|path| &**path))
-            .chain(frame.zone_sounds.iter().flatten().filter_map(|zone_sound| zone_sound.sound.as_deref()));
+            .chain(frame.audio.zone_sounds.iter().flatten().filter_map(|zone_sound| zone_sound.sound.as_deref()))
+            .chain(frame.collision_clips());
         for path in paths {
             if !self.sound_paths.contains(path) {
                 self.sound_paths.insert(path.to_owned());
@@ -85,8 +89,23 @@ impl AudioReads {
         }
         for path in named {
             let file = vm.sound_file(&path);
-            frame.sound_files.push((path, file));
+            frame.audio.sound_files.push((path, file));
         }
+    }
+}
+
+impl VmFrame {
+    fn collision_clips(&self) -> impl Iterator<Item = &str> {
+        let spawned = self.kept.spawned.iter().filter_map(|actor| actor.emitter.as_ref())
+            .flat_map(|group| group.emitters.iter().map(|(props, _)| props));
+        let changed = self.particles.emitter_changes.iter().flat_map(|batch| batch.children.iter().map(|child| &child.props));
+        let reset = self.particles.commands.iter().filter_map(|command| match command {
+            ParticleCommand::Reset { properties, .. } => Some(properties),
+            _ => None,
+        });
+        spawned.chain(changed).chain(reset)
+            .filter(|props| props.collision_sound != p2_particles::CollisionSound::None)
+            .flat_map(|props| props.sounds.iter().filter_map(|slot| slot.sound.as_deref()))
     }
 }
 
@@ -130,7 +149,8 @@ impl Simulation {
         frame.zone_multipliers.extend((0..=u8::MAX).map(|to| p2_collision::radius_multiplier(vm.zone_hops_between(zone, to))));
     }
 
-    pub(super) fn read_audio(&mut self, frame: &mut AudioFrame, music: &MusicFrame, sounding: &[ObjectId]) {
+    pub(super) fn read_audio(&mut self, out: &mut VmFrame, sounding: &[ObjectId]) {
+        let frame = &mut out.audio;
         let (ambient_volume, sound_volume, dilation) = (self.vm.audio().ambient_volume, self.vm.audio().sound_volume, self.vm.time_dilation());
         let mut new_paths: Vec<Arc<str>> = Vec::new();
         let (vm, view) = (&self.vm, self.view);
@@ -143,7 +163,7 @@ impl Simulation {
             let ambient = crate::actors::ambient_actor(vm, actor).filter(|ambient| within(ambient, 1.0))?;
             Some((actor, AmbientActor { attached: target.is_some_and(|target| vm.is_owned_by(actor, target)), ..ambient }))
         }));
-        self.read_muffling(frame, music, sounding);
+        self.read_muffling(frame, &out.music, sounding);
         let (vm, ambient_paths) = (&self.vm, &mut self.audio.ambient_paths);
         for (actor, ambient) in self.audio.nearby.drain(..) {
             if !ambient.attached
@@ -160,14 +180,17 @@ impl Simulation {
             });
             let path = Arc::clone(path);
             let volume = ambient_gain(ambient.volume, ambient_volume, sound_volume);
-            frame.ambients.push((actor, AmbientActor { volume, pitch: ambient.pitch * dilation, ..ambient }, path));
+            let priority_volume = ambient_gain(ambient.priority_volume, ambient_volume, sound_volume);
+            frame.ambients.push((actor, AmbientActor { volume, priority_volume, pitch: ambient.pitch * dilation, ..ambient }, path));
         }
         frame.zone_sounds = self.view.and_then(|view| self.audio.zone_sounds(&mut self.vm, &mut self.music, view.location));
         frame.zone_reverb = self.view.and_then(|view| self.audio.reverb_choice.choose(&mut self.vm, view.location));
-        self.audio.send_sound_files(&mut self.vm, frame, &new_paths);
+        frame.sound_volume = sound_volume;
+        frame.scene_running = self.vm.running_scene().is_some();
         frame.channels = self.vm.audio().channels;
         frame.rolloff = self.vm.audio().rolloff;
         frame.stereo = if self.vm.audio().reverse_stereo { sound::Stereo::Reversed } else { sound::Stereo::Normal };
+        self.audio.send_sound_files(&mut self.vm, out, &new_paths);
     }
 }
 

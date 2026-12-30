@@ -1,7 +1,7 @@
 use super::*;
-use crate::classes::{Actor, Controller, LevelInfo};
+use crate::classes::{Actor, Controller, LevelInfo, Pawn};
 use crate::enums::EPhysics;
-use p2_math::Rotator;
+use p2_math::{Rotator, Vector};
 use p2_script::flags::CPF_OPTIONAL_PARM;
 
 const PAWN: &str = "Pawn";
@@ -32,15 +32,24 @@ fn waiting_controller(tag: &str, wait: Script) -> (TestVm, ObjectId) {
     for axis in ["Pitch", "Yaw", "Roll"] {
         p.int_property(rotation, axis, 0);
     }
+    let vector = p.struct_type("Vector");
+    for axis in ["X", "Y", "Z"] {
+        p.property(vector, axis, Ty::Float, 0);
+    }
     let pawn = p.class(PAWN, Some(actor));
     p.property(pawn, Actor::Physics.declared().name, Ty::Byte, 0);
-    for angle in [Actor::Rotation, Actor::DesiredRotation] {
+    for angle in [Actor::Rotation, Actor::DesiredRotation, Actor::RotationRate] {
         p.property(pawn, angle.declared().name, Ty::Struct(rotation), 0);
     }
+    for flag in [Actor::bRotateToDesired, Pawn::bCanStrafe] {
+        p.property(pawn, flag.declared().name, Ty::Bool, 0);
+    }
+    p.property(pawn, Pawn::Controller.declared().name, Ty::Object, 0);
     let controller = p.class(CONTROLLER, Some(actor));
     for field in [Controller::Pawn, Controller::Enemy, Controller::Focus] {
         p.property(controller, field.declared().name, Ty::Object, 0);
     }
+    p.property(controller, Controller::FocalPoint.declared().name, Ty::Struct(vector), 0);
     p.property(controller, Controller::LastSeenTime.declared().name, Ty::Float, 0);
     let ai = p.class(AI, Some(controller));
     p.native_function(ai, "WaitToSeeEnemy", 510);
@@ -189,6 +198,52 @@ fn restored_rotation_checks_current_pawn_and_yaw_on_each_poll() {
             vm.tick(id, 0.125).unwrap();
         }
         check_wait(&mut vm, id, 0, 1);
+    }
+}
+
+fn turning_controller(tag: &str) -> (TestVm, ObjectId, ObjectId) {
+    let (mut vm, id) = waiting_controller(tag, Script::new().native(508).token(Token::EndFunctionParms));
+    let class = vm.find_class(PACKAGE, PAWN).unwrap();
+    let pawn = vm.new_object(class, None);
+    assert!(vm.store.set(id, Controller::Pawn, Object(Some(pawn))));
+    assert!(vm.store.set(id, Controller::FocalPoint, Value::Vector(Vector::new(0.0, 512.0, 0.0))));
+    assert!(vm.store.set(pawn, Pawn::Controller, Object(Some(id))));
+    assert!(vm.store.set(pawn, Pawn::bCanStrafe, Value::Bool(true)));
+    assert!(vm.store.set(pawn, Actor::bRotateToDesired, Value::Bool(true)));
+    assert!(vm.store.set(pawn, Actor::RotationRate, Value::Rotator(Rotator::new(0, 8192, 0))));
+    assert!(vm.store.set(pawn, Actor::Physics, Value::Byte(EPhysics::Flying as u8)));
+    (vm, id, pawn)
+}
+
+fn turn_progress(vm: &mut TestVm, id: ObjectId, pawn: ObjectId) -> ([Rotator; 2], Option<Value>, Option<Value>) {
+    let waiting = vm.call_native(IN_LATENT, Some(id), &mut [Int(509)]).unwrap();
+    ([Actor::Rotation, Actor::DesiredRotation].map(|angle| vm.store.rotator_of(pawn, angle)), waiting, vm.store.get(id, PHASE))
+}
+
+#[test]
+fn restored_rotation_turns_and_resumes_on_the_same_ticks_as_an_unsaved_controller() {
+    const RESUMED: i32 = 16;
+    const TARGET: i32 = 16383;
+    for saved_after in [1, 8, 14, 15, 16] {
+        let (mut control, control_id, control_pawn) = turning_controller("turn-control");
+        let (mut vm, mut id, mut pawn) = turning_controller("turn-saved");
+        for tick in 1..=RESUMED + 3 {
+            assert!(control.tick_level(0.125).is_empty());
+            assert!(vm.tick_level(0.125).is_empty());
+            let expected = turn_progress(&mut control, control_id, control_pawn);
+            let resumed = tick >= RESUMED;
+            let yaws = [if resumed { TARGET } else { tick * 1024 }, TARGET];
+            assert_eq!(expected, (yaws.map(|yaw| Rotator::new(0, yaw, 0)), Some(Value::Bool(!resumed)), Some(Int(i32::from(resumed)))), "tick {tick}");
+            assert_eq!(turn_progress(&mut vm, id, pawn), expected, "saved after {saved_after}, tick {tick}");
+            if tick == saved_after {
+                let original = pawn;
+                (vm, id) = restore_controller(vm, id);
+                pawn = vm.store.read_or(id, Controller::Pawn, None).unwrap();
+                assert_ne!(pawn, original);
+                assert_eq!(vm.store.read_or(pawn, Pawn::Controller, None), Some(id));
+                assert_eq!(turn_progress(&mut vm, id, pawn), expected, "restored after {saved_after}");
+            }
+        }
     }
 }
 

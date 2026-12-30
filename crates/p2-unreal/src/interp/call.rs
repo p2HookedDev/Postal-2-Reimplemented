@@ -163,9 +163,10 @@ impl<L: LoaderRef> Vm<L> {
                 values[*position] = self.read_place(frame, place);
             }
         }
+        self.note_state_call(frame, args);
         let statements = &frame.function.statements;
         let offset = statements.get(frame.pc + 1).or_else(|| statements.get(frame.pc)).map_or(0, |statement| statement.offset);
-        let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset, link: args.link() };
+        let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset };
         let outer = self.script_caller.replace(caller);
         let live = match function.native_id {
             Some(Native::GetCameraLocation | Native::KGetDampingProps | Native::HurtRadiusEX | Native::FindBestInventoryPath | Native::PickAnyTarget) => true,
@@ -197,6 +198,14 @@ impl<L: LoaderRef> Vm<L> {
         Ok(value)
     }
 
+    fn note_state_call(&mut self, frame: &Frame, args: &SiteArgs<L>) {
+        if let Some(running) = &mut self.script.states.running
+            && running.function == frame.function.index
+        {
+            running.call_link = args.link();
+        }
+    }
+
     fn call_script(
         &mut self,
         frame: &mut Frame,
@@ -215,6 +224,7 @@ impl<L: LoaderRef> Vm<L> {
             let field = self.store.memory.get(function.mem).fields[param];
             self.store.memory.write_field(&field, &mut locals, value);
         }
+        self.note_state_call(frame, args);
         let probing = match (function.probe, context) {
             (Some(bit), Some(object)) => self.is_probing(object, bit),
             _ => true,

@@ -309,7 +309,7 @@ impl<L: LoaderRef> Vm<L> {
         actor.is_some() && self.running_scene().is_some()
     }
 
-    pub(crate) fn running_scene(&mut self) -> Option<ObjectId> {
+    pub fn running_scene(&mut self) -> Option<ObjectId> {
         self.scene_manager(|store, scene| !store.is_deleted(scene) && store.read(scene, classes::SceneManager::bIsRunning))
     }
 

@@ -3,7 +3,7 @@ use p2_assets::EDrawType;
 use p2_math::Vector;
 use p2_particles::{CollisionHit, CoordinateSystem, DirectionUsage, EmitterKind, Endings, MeshParticle, Owner, RangeVector};
 use p2_unreal::classes::Fluid;
-use p2_unreal::{ESoundOcclusion, FluidType, PlayedSound};
+use p2_unreal::FluidType;
 
 use super::*;
 use super::fluids::camera_view;
@@ -549,8 +549,7 @@ fn update_particles(t: &mut ParticleParams) {
         if p.turn.step.is_some() {
             for hit in p.simulation.hit_sounds() {
                 let Some(sound) = p.simulation.emitters()[hit.emitter].props().sounds[hit.sound].sound.clone() else { continue };
-                let occlusion = ESoundOcclusion::from_byte(world.natives.read(p.actor, p2_unreal::classes::Actor::SoundOcclusion));
-                world.play_sound(PlayedSound { actor: Some(p.actor), sound, slot: 0, volume: hit.volume, radius: hit.radius, pitch: hit.pitch, attenuate: true, no_override: false, allow_pause: true, occlusion, flashbang: None, location: Some(hit.location), max_priority: false, in_scene: false, place: p2_unreal::SoundPlace::Fixed });
+                world.play_particle_hit(p.actor, sound, hit);
             }
             if p.simulation.destroyed() && p.removal == Removal::Running {
                 p.removal = Removal::Asked;

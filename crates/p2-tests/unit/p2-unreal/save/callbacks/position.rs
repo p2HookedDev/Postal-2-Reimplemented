@@ -6,7 +6,9 @@ const BEGIN: &str = "Begin";
 const LATER: &str = "Later";
 const STARTED: &str = "Started";
 const FINISHED: &str = "Finished";
+const ENTERED: &str = "Entered";
 const STEP: &str = "Step";
+const INPUT: &str = "Input";
 const PENDING: &str = "Pending";
 const RETURN: &str = "ReturnValue";
 type TestVm = Vm<Arc<Loader>>;
@@ -103,18 +105,26 @@ fn a_save_statement_in_state_code_resumes_at_the_next_statement() {
 
 #[test]
 fn a_save_inside_a_called_function_does_not_replay_earlier_state_code() {
-    let mut saver = saver();
-    let advance = saver.p.function(saver.class, "Advance", 0);
-    let code = count(saver.save(Script::new()), saver.step).return_void();
-    saver.p.script(advance, code);
-    let body = saver.after_sleep().token(Token::FinalFunction).object(advance).token(Token::EndFunctionParms);
-    saver.finish(body);
-    let (mut vm, id) = saver.spawn("save-nested-call");
-    let (mut loaded, copy) = load_save_made_by_state(&mut vm, id);
-    assert_eq!(counts(&vm, id), [1, 1, 1]);
-    for _ in 0..2 {
-        loaded.tick(copy, 0.125).unwrap();
-        assert_eq!(counts(&loaded, copy), [1, 1, 1]);
+    for (tag, depth) in [("save-called-function", 1), ("save-nested-call", 2)] {
+        let mut saver = saver();
+        let entered = saver.p.int_property(saver.class, ENTERED, 0);
+        let mut body = saver.save(count(Script::new(), entered));
+        for level in 1..=depth {
+            let advance = saver.p.function(saver.class, &format!("Advance{level}"), 0);
+            saver.p.property(advance, "Count", Ty::Int, CPF_PARM);
+            saver.p.script(advance, count(body, saver.step).return_void());
+            let caller = if level == depth { Script::new().sleep(0.0) } else { count(Script::new(), entered) };
+            body = count(caller.token(Token::FinalFunction).object(advance), saver.started).token(Token::EndFunctionParms);
+        }
+        saver.finish(body);
+        let (mut vm, id) = saver.spawn(tag);
+        let (mut loaded, copy) = load_save_made_by_state(&mut vm, id);
+        assert_eq!((counts(&vm, id), vm.store.read_or(id, ENTERED, 0)), ([depth, 1, depth], depth), "{tag}");
+        assert_eq!((counts(&loaded, copy), loaded.store.read_or(copy, ENTERED, 0)), ([depth, 0, 0], depth), "{tag}");
+        for _ in 0..2 {
+            loaded.tick(copy, 0.125).unwrap();
+            assert_eq!((counts(&loaded, copy), loaded.store.read_or(copy, ENTERED, 0), saves(&loaded)), ([depth, 1, 0], depth, 0), "{tag}");
+        }
     }
 }
 
@@ -134,6 +144,65 @@ fn a_save_used_as_an_argument_keeps_the_call_that_consumes_its_result() {
     assert_eq!(counts(&loaded, copy), [1, 0, 0]);
     loaded.tick(copy, 0.125).unwrap();
     assert_eq!(counts(&loaded, copy), [1, 1, 1]);
+}
+
+fn call_delegate(code: Script, delegate: i32, name: usize) -> Script {
+    code.token(Token::DelegateFunction).object(delegate).object(name as i32)
+}
+
+#[test]
+fn a_save_inside_a_bound_delegate_does_not_replay_the_state_call() {
+    const LISTENER: &str = "Listener";
+    const FALLBACK: &str = "OnAdvance";
+    const BOUND: &str = "Advance";
+    let mut saver = saver();
+    let entered = saver.p.int_property(saver.class, ENTERED, 0);
+    let advance = saver.p.function(saver.class, BOUND, 0);
+    let input = saver.p.int_property(advance, INPUT, CPF_PARM);
+    let received = Script::new().token(Token::Let).token(Token::InstanceVariable).object(entered).token(Token::LocalVariable).object(input);
+    saver.p.script(advance, count(saver.save(received), saver.step).return_void());
+    let fallback = saver.p.function(saver.class, FALLBACK, 0);
+    saver.p.int_property(fallback, INPUT, CPF_PARM);
+    saver.p.script(fallback, Script::new().return_void());
+    let listener = saver.p.delegate_property(saver.class, LISTENER, fallback);
+    let name = saver.p.name(FALLBACK);
+    let body = count(call_delegate(saver.after_sleep(), listener, name), saver.started).token(Token::EndFunctionParms);
+    saver.finish(body);
+    let (mut vm, id) = saver.spawn("save-bound-delegate");
+    let function = vm.intern(BOUND);
+    assert!(vm.store.set(id, LISTENER, Value::Delegate { object: Some(id), function }));
+    let (mut loaded, copy) = load_save_made_by_state(&mut vm, id);
+    assert_eq!((counts(&vm, id), vm.store.read_or(id, ENTERED, 0)), ([2, 1, 1], 1));
+    assert_eq!((counts(&loaded, copy), loaded.store.read_or(copy, ENTERED, 0)), ([2, 0, 0], 1));
+    for _ in 0..2 {
+        loaded.tick(copy, 0.125).unwrap();
+        assert_eq!((counts(&loaded, copy), loaded.store.read_or(copy, ENTERED, 0), saves(&loaded)), ([2, 1, 0], 1, 0));
+    }
+}
+
+#[test]
+fn a_save_inside_a_delegate_argument_keeps_the_delegate_that_consumes_its_result() {
+    let mut saver = saver();
+    let [fetch, apply] = ["Fetch", "Apply"].map(|name| {
+        let function = saver.p.function(saver.class, name, 0);
+        (function, saver.p.delegate_property(saver.class, &format!("On{name}"), function), saver.p.name(name))
+    });
+    saver.p.int_property(fetch.0, RETURN, CPF_PARM | CPF_RETURN_PARM);
+    saver.p.script(fetch.0, saver.save(Script::new()).token(Token::Return).token(Token::IntOne));
+    let input = saver.p.int_property(apply.0, INPUT, CPF_PARM);
+    let receive = Script::new().token(Token::Let).token(Token::InstanceVariable).object(saver.step).token(Token::LocalVariable).object(input);
+    saver.p.script(apply.0, receive.return_void());
+    let body = call_delegate(call_delegate(saver.after_sleep(), apply.1, apply.2), fetch.1, fetch.2)
+        .token(Token::EndFunctionParms).token(Token::EndFunctionParms);
+    saver.finish(body);
+    let (mut vm, id) = saver.spawn("save-delegate-argument");
+    let (mut loaded, copy) = load_save_made_by_state(&mut vm, id);
+    assert_eq!(counts(&vm, id), [1, 1, 1]);
+    assert_eq!(counts(&loaded, copy), [1, 0, 0]);
+    for _ in 0..2 {
+        loaded.tick(copy, 0.125).unwrap();
+        assert_eq!(counts(&loaded, copy), [1, 1, 1]);
+    }
 }
 
 #[test]

@@ -23,22 +23,28 @@ pub(super) enum SoundSystems {
 
 impl Plugin for SoundPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<SoundSources>()
+            .configure_sets(Update, (SoundSystems::Stop, SoundSystems::Start, SoundSystems::Mix).chain().in_set(PlaySystems::Tick));
+        if !app.is_plugin_added::<bevy::audio::AudioPlugin>() {
+            app.add_systems(Update, discard_sounds.in_set(SoundSystems::Start).after(hand_off).before(look_ahead));
+            return;
+        }
         app.add_plugins(reverb::ReverbPlugin)
             .init_resource::<SoundBook>()
-            .init_resource::<Assets<PannedSound>>()
-            .init_resource::<SoundSources>()
-            .configure_sets(Update, (SoundSystems::Stop, SoundSystems::Start, SoundSystems::Mix).chain().in_set(PlaySystems::Tick))
+            .add_audio_source::<PannedSound>()
             .add_systems(Startup, watch_output_device)
             .add_systems(Update, watch_audio)
             .add_systems(Update, stop_old_songs.in_set(SoundSystems::Stop))
             .add_systems(Update, start_sounds.in_set(SoundSystems::Start).after(hand_off).before(look_ahead))
             .add_systems(Update, (heard_volume, sound_limits, fade_sounds, pause_movie_sound, pause_with_game).chain().in_set(SoundSystems::Mix));
     }
+}
 
-    fn finish(&self, app: &mut App) {
-        if app.is_plugin_added::<bevy::audio::AudioPlugin>() {
-            app.add_audio_source::<PannedSound>();
-        }
+fn discard_sounds(mut play: ResMut<Play>) {
+    if let Some(world) = play.world.as_mut().filter(|world| world.fresh) {
+        world.frame.audio.sounds.clear();
+        world.frame.audio.sound_stop = None;
+        world.frame.music.commands.clear();
     }
 }
 
@@ -176,19 +182,28 @@ fn pause_with_game(
     mut commands: Commands,
     play: Res<Play>,
     mut was_paused: Local<bool>,
-    sinks: Query<(Entity, &AudioSink, Has<PausedWithGame>), With<Pausable>>,
+    mut voices: Query<(Entity, &mut PlaybackSettings, Option<&AudioSink>, Has<PausedWithGame>), With<Pausable>>,
 ) {
     let paused = play.world.as_ref().is_some_and(PlayWorld::game_paused);
     if paused == *was_paused {
         return;
     }
     *was_paused = paused;
-    for (entity, sink, held) in &sinks {
-        if paused && !sink.is_paused() {
-            sink.pause();
+    for (entity, mut settings, sink, held) in &mut voices {
+        if paused {
+            if sink.map_or(settings.paused, AudioSinkPlayback::is_paused) {
+                continue;
+            }
+            if let Some(sink) = sink {
+                sink.pause();
+            }
+            settings.paused = true;
             commands.entity(entity).try_insert(PausedWithGame);
-        } else if !paused && held {
-            sink.play();
+        } else if held {
+            if let Some(sink) = sink {
+                sink.play();
+            }
+            settings.paused = false;
             commands.entity(entity).try_remove::<PausedWithGame>();
         }
     }
@@ -247,28 +262,29 @@ fn fade_to(commands: &mut Commands, entity: Entity, volume: f32, seconds: f32) {
     commands.entity(entity).queue(move |mut entity: EntityWorldMut| {
         let base = entity.get::<BaseVolume>().map_or(1.0, |base| base.0);
         let now = base * entity.get::<Fade>().map_or(1.0, Fade::level);
-        if volume > 0.0 {
-            entity.insert((BaseVolume(volume), Fade::new(now / volume, 1.0, seconds, FadeEnd::Keep)));
-        } else {
-            entity.insert((BaseVolume(now), Fade::new(1.0, 0.0, seconds, FadeEnd::Keep)));
-        }
+        entity.insert((BaseVolume(1.0), Fade::new(now, volume, seconds, FadeEnd::Keep)));
     });
 }
 
-fn fade_sounds(mut commands: Commands, time: Res<Time>, mut fades: Query<(Entity, &mut Fade, Option<&BaseVolume>, Option<&mut AudioSink>)>, mut heard: Query<&mut HeardSound>) {
+fn fade_sounds(mut commands: Commands, time: Res<Time>, mut fades: Query<(Entity, &mut Fade, Option<&mut BaseVolume>, Option<&mut AudioSink>)>, mut heard: Query<&mut HeardSound>) {
     for (entity, mut fade, base, sink) in &mut fades {
         if base.is_some() && sink.is_none() {
             continue;
         }
         fade.elapsed += time.delta_secs();
-        let level = fade.level();
-        if let (Some(base), Some(mut sink)) = (base, sink) {
-            sink.set_volume(Volume::Linear(base.0 * level));
+        let finished = fade.progress() >= 1.0;
+        let level = if finished { fade.to } else { fade.level() };
+        if let (Some(mut base), Some(mut sink)) = (base, sink) {
+            let volume = base.0 * level;
+            sink.set_volume(Volume::Linear(volume));
+            if finished && fade.end == FadeEnd::Keep {
+                base.0 = volume;
+            }
         }
         if let Ok(mut heard) = heard.get_mut(entity) {
             heard.fade = level;
         }
-        if fade.progress() >= 1.0 {
+        if finished {
             if fade.end == FadeEnd::Despawn {
                 commands.entity(entity).despawn();
             } else {
@@ -500,7 +516,7 @@ fn play_ambients(commands: &mut Commands, world: &mut PlayWorld, book: &mut Soun
         let heard = HeardSound { actor: Some(actor), position, volume: ambient.volume, radius, fade: 1.0, speed, centred: ambient.attached, stream: StreamFade::No, pan: pan.clone(), place: SoundPlace::FollowsActor };
         let said = (ambient.location, ambient.volume, radius, speed, ambient.attached);
         let muffled = !ambient.attached && ambient.occlusion != ESoundOcclusion::None;
-        let priority = sound_priority(ambient.volume, target.map(|target| (ambient.location - target).size()), radius, ambient.attached);
+        let priority = sound_priority(ambient.priority_volume, target.map(|target| (ambient.location - target).size()), radius, ambient.attached);
         let channel = Channel { priority, looping: true, generation, actor: None };
         if let Some(playing) = book.ambients.get_mut(&actor)
             && playing.sound == ambient.sound
@@ -563,7 +579,6 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
             }
             continue;
         }
-        let pausable = zone_sound.song.is_none();
         let source = match (zone_sound.song, &zone_sound.sound) {
             (Some(bytes), _) => sources.add(AudioSource { bytes }),
             (None, Some(path)) => {
@@ -575,10 +590,7 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
         let (fade_in, fade_out) = (zone_sound.fade_in, zone_sound.fade_out);
         let settings = PlaybackSettings::LOOP.with_volume(Volume::SILENT).with_speed(zone_sound.pitch);
         let faded = (BaseVolume(zone_sound.volume), Fade::new(0.0, 1.0, fade_in, FadeEnd::Keep));
-        let entity = commands.spawn((AudioPlayer::new(source), settings, Song(generation), faded)).id();
-        if pausable {
-            commands.entity(entity).insert(Pausable);
-        }
+        let entity = commands.spawn((AudioPlayer::new(source), settings, Song(generation), faded, Pausable)).id();
         book.zone_sounds.push(PlayingZoneSound { name: zone_sound.name, entity: Some(entity), volume: zone_sound.volume, fade_out });
         held.push(true);
     }
@@ -617,9 +629,19 @@ impl PlayWorld {
         (volume * heard.stream.factor(volume, distance, reach) * heard.fade).clamp(0.0, 1.0) * rolled_off
     }
 
-    pub(crate) fn play_sound(&mut self, played: PlayedSound) {
-        let at = played.location;
-        self.frame.audio.sounds.push((played, at));
+    pub(crate) fn play_particle_hit(&mut self, emitter: ObjectId, sound: String, hit: &p2_particles::HitSound) {
+        let audio = &mut self.frame.audio;
+        let volume = (hit.volume * audio.sound_volume).clamp(0.0, 1.0);
+        if volume <= 0.0 {
+            return;
+        }
+        let occlusion = ESoundOcclusion::from_byte(self.natives.read(emitter, p2_unreal::classes::Actor::SoundOcclusion));
+        let location = Some(hit.location);
+        let played = PlayedSound {
+            actor: Some(emitter), sound, slot: 0, volume, radius: p2_unreal::sound_radius(hit.radius), pitch: hit.pitch, attenuate: true,
+            no_override: false, allow_pause: true, occlusion, flashbang: None, location, max_priority: false, in_scene: audio.scene_running, place: SoundPlace::Fixed,
+        };
+        audio.sounds.push((played, location));
     }
 }
 

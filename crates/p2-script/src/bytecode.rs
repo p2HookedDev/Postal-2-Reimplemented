@@ -278,8 +278,7 @@ impl<'a, B: Build> Decoder<'_, '_, 'a, B> {
                 self.trailing_debug = Some((start, self.code));
             }
         }
-        let call = move || Expr::Call { callee, args: args.into_iter().map(B::expr).collect() };
-        Ok(if is_delegate { B::node(call) } else { self.link(call) })
+        Ok(self.link(move || Expr::Call { callee, args: args.into_iter().map(B::expr).collect() }))
     }
 
     fn expr(&mut self) -> Result<(u8, B::Node), Error> {

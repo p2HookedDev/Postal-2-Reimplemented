@@ -1,4 +1,5 @@
 use crate::native_id::{Native, NativeGroup, group};
+use crate::states::RunningState;
 use crate::{Error, LoaderRef, ObjectId, Value, Vm, natives};
 use super::{Flow, Frame, Function, Iteration, ListWalk, StepResult, compile, statement_at};
 use crate::classes;
@@ -6,7 +7,9 @@ use crate::classes;
 impl<L: LoaderRef> Vm<L> {
     pub(crate) fn exec_statement(&mut self, frame: &mut Frame, compiled: &compile::Code<L>, pc: usize, generation: u32) -> Result<StepResult, Error> {
         // A save can resume an executing state, but it cannot restore a live iterator.
-        let running = frame.this.filter(|_| frame.iterators.is_empty()).map(|actor| (actor, generation, pc));
+        let running = frame.this.filter(|_| frame.iterators.is_empty()).map(|actor| RunningState {
+            actor, generation, function: frame.function.index, pc, call_link: None,
+        });
         let outer = std::mem::replace(&mut self.script.states.running, running);
         let flow = compiled.run(self, frame, pc);
         self.script.states.running = outer;
