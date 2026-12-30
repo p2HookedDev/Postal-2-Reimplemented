@@ -289,6 +289,7 @@ fn a_moving_actor_is_in_the_zones_where_it_is() {
         solid_meshes: Vec::new(),
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     };
@@ -638,6 +639,7 @@ fn lit_view_app() -> App {
         solid_meshes: Vec::new(),
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     }))));

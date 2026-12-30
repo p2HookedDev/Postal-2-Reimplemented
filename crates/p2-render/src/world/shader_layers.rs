@@ -8,7 +8,7 @@ use bevy::material::AlphaMode;
 use bevy::math::{UVec4, Vec2, Vec4};
 use bevy::pbr::StandardMaterial;
 use bevy::reflect::Reflect;
-use p2_assets::combiner::{Arg, MAX_STAGES, StageProgram};
+use p2_assets::combiner::{Arg, MAX_STAGES, Source, StageOp, StageProgram};
 use p2_assets::{Blending, FadeLayer, FrameBufferBlending, RenderState, StaticMesh, UvModifier, uv_matrix};
 use p2_bevy_assets::library::{SpecularCoords, SpecularParams, StageInput};
 use bevy::render::render_resource::ShaderType;
@@ -130,6 +130,28 @@ impl ShaderLayers {
         self.detail.w = f32::from(u8::from(quality.detail_textures));
     }
 
+    pub(crate) fn opacity_stage(&self) -> Option<(usize, usize)> {
+        if self.stage_role() != Some(StageRole::Diffuse) {
+            return None;
+        }
+        let stages = self.stages.get(..self.stage_count as usize)?;
+        for (index, stage) in stages.iter().enumerate().rev() {
+            let source = match stage.ops.y {
+                op if op == StageOp::SelectArg1 as u32 => stage.args.z,
+                op if op == StageOp::SelectArg2 as u32 => stage.args.w,
+                _ => return None,
+            };
+            if source == Source::Current as u32 {
+                continue;
+            }
+            if source == Source::Texture as u32 && stage.ops.w == 0 && (1..STAGE_CUBE).contains(&stage.ops.z) {
+                return Some((index, stage.ops.z as usize - 1));
+            }
+            return None;
+        }
+        None
+    }
+
     pub(crate) fn stage_role(&self) -> Option<StageRole> {
         (self.stage_count != 0).then_some(if self.specular.w == f32::from(SpecularCoords::Staged as u8) {
             StageRole::Specular
@@ -181,9 +203,12 @@ fn arg_code(arg: Arg) -> u32 {
 }
 
 impl Staged {
+    pub(crate) fn modifiers(&self, slot: &StageSlot) -> Vec<UvModifier> {
+        UvModifier::inherited(&self.outer_uv, slot.coords != StageCoords::Inherited).chain(&slot.uv).copied().collect()
+    }
+
     pub(crate) fn rows(&self, slot: &StageSlot, seconds: f64) -> (Vec4, Vec4) {
-        let outer = UvModifier::inherited(&self.outer_uv, slot.coords != StageCoords::Inherited);
-        let modifiers: Vec<UvModifier> = outer.chain(&slot.uv).copied().collect();
+        let modifiers = self.modifiers(slot);
         if matches!(slot.coords.or(self.inherited), StageCoords::CameraEnvMap | StageCoords::WorldEnvMap) {
             return uv_rows(&modifiers, seconds, slot.size);
         }
@@ -489,6 +514,10 @@ macro_rules! layered_material {
         crate::modern::modern_bound!($name);
 
         impl $name {
+            pub(crate) fn stage_images(&self) -> [&Option<bevy::asset::Handle<bevy::image::Image>>; crate::world::shader_layers::STAGE_TEXTURES] {
+                [&self.stage_0, &self.stage_1, &self.stage_2, &self.stage_3, &self.stage_4, &self.stage_5, &self.stage_6, &self.stage_7]
+            }
+
             pub fn with_images(mut self, layers: &crate::world::shader_layers::Layers) -> Self {
                 if layers.detail.is_some() {
                     self.layers.set_detail_quality(p2_bevy_assets::texture_quality());

@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap;
 use super::{MaterialCache, PendingAssets, SceneAssets};
 use super::static_meshes::grid_cell;
 use crate::lighting::lamps::grid::{ShadowSurface, chart_polygons};
-use crate::world::level_collision::{MaskedCaster, masked_triangles};
+use crate::world::level_collision::{MaskedCaster, NO_BSP_SHADOW, masked_triangles};
 use crate::world::scene::{MaterialImages, ModelView, SectionSource, SectionView, ZoneCulled, points_box};
 
 const TWO_SIDED_DRAW: u32 = poly_flags::TWO_SIDED | poly_flags::PORTAL;
@@ -36,7 +36,7 @@ pub fn bsp_groups<'a>(
 ) -> BTreeMap<BspKey, Vec<(&'a ModelPolygon, Option<Vec<[f32; 2]>>)>> {
     let backdrop = if sky_zone.is_some() { poly_flags::FAKE_BACKDROP } else { 0 };
     let hidden = poly_flags::INVISIBLE | backdrop;
-    let drawing = poly_flags::TRANSLUCENT | TWO_SIDED_DRAW | poly_flags::UNLIT;
+    let drawing = poly_flags::TRANSLUCENT | TWO_SIDED_DRAW | poly_flags::UNLIT | NO_BSP_SHADOW;
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for polygon in polygons.iter().filter(|p| p.poly_flags & hidden == 0) {
         let node = model.nodes.get(polygon.node);
@@ -64,6 +64,7 @@ pub struct BspParts {
     pub min: Vec3,
     pub max: Vec3,
     pub atlases: Vec<Option<Handle<Image>>>,
+    pub bsp_opaque: FxHashMap<(i32, bool), bool>,
     pub masked_casters: Vec<MaskedCaster>,
     pub shadow_surfaces: Arc<[ShadowSurface]>,
 }
@@ -103,6 +104,7 @@ pub fn bsp_models(
     };
     let (mut textured, mut lit) = (0, 0);
     let (mut models, mut sky_models) = (Vec::new(), Vec::new());
+    let mut bsp_opaque = FxHashMap::default();
     let mut masked_casters = Vec::new();
     let mut sizes: FxHashMap<i32, UVec2> = FxHashMap::default();
     for (BspKey { in_sky, material, atlas, flags, zones, .. }, polygons) in groups {
@@ -112,10 +114,6 @@ pub fn bsp_models(
             state.two_sided |= flags & TWO_SIDED_DRAW != 0;
         }
         textured += polygons.len() * usize::from(found.is_some());
-        let masked = found.as_ref().filter(|_| !in_sky).and_then(|found| match crate::world::scene::alpha_mode(&found.state) {
-            AlphaMode::Mask(cutoff @ ..=1.0) => Some((found.image.clone(), cutoff)),
-            _ => None,
-        });
         let unlit = flags & poly_flags::UNLIT != 0;
         let lightmap = atlas.and_then(|atlas| atlases.get(atlas).cloned().flatten()).filter(|_| !unlit);
         let reads_grid = !in_sky && lightmap.is_some() && !found.as_ref().is_some_and(MaterialImages::fixed_unlit);
@@ -124,7 +122,15 @@ pub fn bsp_models(
             game.material_size(id, material).map(UVec2::from_array).or_else(|| t.image_size(&found.as_ref()?.image)).unwrap_or(UVec2::splat(128))
         });
         let scale = [1.0 / size.x.max(1) as f32, 1.0 / size.y.max(1) as f32];
-        let sorted = found.as_ref().is_some_and(|found| !matches!(crate::world::scene::alpha_mode(&found.state), AlphaMode::Opaque | AlphaMode::Mask(_)));
+        let view = SectionView::textured(Handle::default(), found);
+        if view.texture.is_some() {
+            bsp_opaque.insert((material, in_sky), view.alpha_mode == AlphaMode::Opaque && (in_sky || view.switch_base().is_none()));
+        }
+        let mut masked = view.caster_cut().filter(|_| !in_sky && flags & NO_BSP_SHADOW == 0)
+            .map(|cut| MaskedCaster { cut, triangles: Vec::new() });
+        let sorted = !matches!(view.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_));
+        let fullbright = view.fullbright || unlit;
+        let source = if in_sky { SectionSource::Other } else { SectionSource::LevelBsp };
         let mut parts: BTreeMap<Option<usize>, Vec<_>> = BTreeMap::new();
         for polygon in polygons {
             let chart = if in_sky { None } else { chart_ids.next().flatten() };
@@ -136,19 +142,17 @@ pub fn bsp_models(
             if !reads_grid {
                 mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
             }
-            if let Some((image, cutoff)) = &masked {
-                masked_casters.push(MaskedCaster { image: image.clone(), cutoff: *cutoff, triangles: masked_triangles(&mesh, &Transform::IDENTITY) });
+            if let Some(caster) = &mut masked {
+                caster.triangles.extend(masked_triangles(&mesh, &Transform::IDENTITY));
             }
             let zone = zones.clone().zip(points_box(polygons.iter().flat_map(|((p, _), _)| p.positions.iter().copied())));
             let zone = zone.map(|(zones, (min, max))| ZoneCulled { zones, min, max, only_from: None });
             let chunks = if flags & poly_flags::TRANSLUCENT == 0 { crate::world::world_pass::chunks_of(&mut mesh) } else { None };
-            let section = SectionView::textured(t.add_mesh(mesh), found.clone());
-            let fullbright = section.fullbright || unlit;
-            let source = if in_sky { SectionSource::Other } else { SectionSource::LevelBsp };
-            let section = SectionView { no_scene_lights: true, fullbright, source, lightmap: lightmap.clone().filter(|_| !fullbright), chunks, bsp_node, ..section };
+            let section = SectionView { mesh: t.add_mesh(mesh), no_scene_lights: true, fullbright, source, lightmap: lightmap.clone().filter(|_| !fullbright), chunks, bsp_node, ..view.clone() };
             let drawn_by = if in_sky { &mut sky_models } else { &mut models };
             drawn_by.push(ModelView { sections: vec![section], instances: vec![Transform::IDENTITY], zone, casts: !in_sky });
         }
+        masked_casters.extend(masked);
     }
-    BspParts { models, sky_models, textured, lit, min, max, atlases, masked_casters, shadow_surfaces: surfaces.into() }
+    BspParts { models, sky_models, textured, lit, min, max, atlases, bsp_opaque, masked_casters, shadow_surfaces: surfaces.into() }
 }

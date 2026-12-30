@@ -45,6 +45,7 @@ fn two_zone_collision() -> LevelCollision {
         solid_meshes: Vec::new(),
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     };

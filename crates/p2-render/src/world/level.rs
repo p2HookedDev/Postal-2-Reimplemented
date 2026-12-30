@@ -1,5 +1,6 @@
 use p2_assets::{Model, Terrain};
 use p2_collision::{MeshCollision, MeshSet};
+use rustc_hash::FxHashMap;
 
 use crate::world::level_collision::{MaskedCaster, StaticCollision};
 use crate::world::scene::Scene;
@@ -23,7 +24,7 @@ pub use static_meshes::{MeshPlacing, PlacedSkin, Placement, StaticLevel, StaticP
 pub use terrain::{TerrainParts, TerrainZones, terrain_models};
 
 pub fn static_collision(
-    model: Model,
+    (model, bsp_opaque): (Model, FxHashMap<(i32, bool), bool>),
     terrains: Vec<Terrain>,
     meshes: Vec<std::sync::Arc<MeshCollision>>,
     solid_meshes: Vec<MeshCollision>,
@@ -33,6 +34,7 @@ pub fn static_collision(
 ) -> StaticCollision {
     StaticCollision {
         model,
+        bsp_opaque,
         terrains,
         mesh_set: MeshSet::new(&meshes),
         meshes,

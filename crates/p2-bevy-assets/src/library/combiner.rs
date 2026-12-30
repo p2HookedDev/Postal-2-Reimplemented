@@ -64,7 +64,7 @@ impl Game {
 
     fn masked_program(&mut self, id: PackageId, shader: usize) -> Option<StageProgram<StageInput>> {
         let mut state = RenderState::default();
-        let walk = self.base_texture_export(id, export_reference(shader), &mut state, MaterialWalk::Through)?;
+        let walk = self.base_texture_export(id, export_reference(shader), &mut state, MaterialWalk::Through, None)?;
         let layer = state.opacity?;
         let opacity = self.export_of(id, layer.material)?;
         if walk.combiner.is_some() {
@@ -94,7 +94,7 @@ impl Game {
 
     fn plain_input(&mut self, id: PackageId, material: i32) -> Option<StageInput> {
         let mut state = RenderState::default();
-        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly)?;
+        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly, None)?;
         let plain = !self.untracked_switch(&walk) && state.opacity_override.is_none() && state.plain_coords();
         let texture = walk.texture.filter(|_| plain)?;
         if walk.wet.is_some() {
@@ -153,7 +153,7 @@ impl Game {
         }
         let Some(combiner) = self.combiner_at(id, export) else { return false };
         [combiner.material1, combiner.material2, combiner.mask].into_iter().any(|input| {
-            let Some(walk) = self.base_texture_export(id, input, &mut RenderState::default(), MaterialWalk::ModifiersOnly) else { return false };
+            let Some(walk) = self.base_texture_export(id, input, &mut RenderState::default(), MaterialWalk::ModifiersOnly, None) else { return false };
             walk.switch.is_some() || matches!(walk.stop, Some((id, export, StopKind::Combiner)) if self.has_switched_input((id, export), depth + 1))
         })
     }
@@ -175,7 +175,7 @@ impl Game {
             return Input::Missing;
         }
         let mut state = RenderState::default();
-        let Some(walk) = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly) else { return Input::Unsupported };
+        let Some(walk) = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly, None) else { return Input::Unsupported };
         if !state.coords_named {
             (state.uv_stream, state.env_map) = (above.uv_stream, above.env_map);
         }

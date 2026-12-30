@@ -5,7 +5,6 @@ use bevy::asset::{AssetEvent, AssetId, Assets};
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::{InheritedVisibility, RenderLayers, Visibility};
 use bevy::camera::{Camera, Projection};
-use bevy::image::Image;
 use bevy::ecs::prelude::{Added, Changed, ChildOf, Children, DetectChanges, DetectChangesMut, Entity, Local, MessageReader, Or, Query, Ref, RemovedComponents, Res, ResMut, With, Without};
 use p2_host::trace_sink;
 use bevy::math::{Mat4, Vec3};
@@ -16,7 +15,7 @@ use bevy::transform::components::{GlobalTransform, Transform};
 use rustc_hash::FxHashMap;
 
 use super::atlas::LampBake;
-use super::movers::{MoverCaster, MoverLit, MoverCasts, SectionCasts};
+use super::movers::{CasterCut, CutKey, MoverCaster, MoverLit, MoverCasts, SectionCasts};
 use super::{Lamp, LampAtlas, LampFalloff, Placed, scene_eye};
 use crate::world::components::{ActorModel, BaseModel, FollowActor, FollowBone, MOVER_LAYER, SceneView, StaticActor, SunCasts, SunShadow};
 use p2_host::frame_times::FrameTimes;
@@ -207,9 +206,9 @@ fn lit_of(at: &Transform, placed: &Placed) -> Lit {
     Lit { lamp: placed.number, at: at.translation, falloff: placed.falloff, strength: placed.strength, score: 0.0 }
 }
 
-fn caster_key(caster: &MoverCaster) -> (AssetId<Mesh>, [u32; 16], Option<Range<u32>>, u32, Option<(AssetId<Image>, u32)>) {
+fn caster_key(caster: &MoverCaster) -> (AssetId<Mesh>, [u32; 16], Option<Range<u32>>, u32, Option<CutKey>) {
     let MoverCaster { mesh, world_from_mesh, joints, mover, cut } = caster;
-    (*mesh, world_from_mesh.to_cols_array().map(f32::to_bits), joints.clone(), *mover, cut.map(|(image, cutoff)| (image, cutoff.to_bits())))
+    (*mesh, world_from_mesh.to_cols_array().map(f32::to_bits), joints.clone(), *mover, cut.map(CasterCut::key))
 }
 
 fn take_if_new<T>(held: &mut Vec<T>, next: &mut Vec<T>, same: impl Fn(&T, &T) -> bool) -> bool {

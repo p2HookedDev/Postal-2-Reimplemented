@@ -33,7 +33,7 @@ pub use ice::{IceParams, PanningType, TimingType, read_ice_params};
 pub use karma::{AggGeom, BoxElem, ConvexElem, CylinderElem, ElemTm, KMeshProps, SphereElem, read_kmesh_props};
 pub use karma_asset::{KaConeType, KaGeometry, KaJoint, KaJointKind, KaMatrix, KaModel, KaPart, KaPrimitive, KaShape, KaTwistType, KarmaAsset, read_karma_assets};
 pub use level::{Level, Url, read_level};
-pub use material::{BaseTexture, MAX_MATERIAL_DEPTH, Depth, Fade, FadeKind, FadeLayer, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, GlowMask, OpacityLayer, OpacityOverride, OscillationType, SpecularLayer, Combiner, FinalBlend, MaterialSize, RenderState, TexCoordCount, UvMatrix, UvModifier, base_texture, material_segment, read_combiner, read_cubemap_faces, read_material_size, uv_matrix};
+pub use material::{BaseTexture, MAX_MATERIAL_DEPTH, Depth, Fade, FadeKind, FadeLayer, MaterialWalk, StopKind, Blending, AlphaOperation, ColorOperation, CombineOps, DetailLayer, FrameBufferBlending, GlowLayer, GlowMask, OpacityLayer, OpacityOverride, OscillationType, SpecularLayer, Combiner, FinalBlend, MaterialSize, RenderState, SwitchTrace, TexCoordCount, UvMatrix, UvModifier, base_texture, material_segment, read_combiner, read_cubemap_faces, read_material_size, uv_matrix};
 pub use material_class::{MaterialClass, walked_material_class};
 pub use model::{
     RUNTIME_LIGHT_MAP_SIZE,

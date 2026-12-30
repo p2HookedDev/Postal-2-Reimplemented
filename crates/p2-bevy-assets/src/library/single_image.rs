@@ -274,7 +274,7 @@ impl Game {
         }
         let mask = self.reflection_mask(owner, layer.mask)?;
         let mut own = RenderState::default();
-        let shine = self.base_texture_export(owner, layer.material, &mut own, MaterialWalk::ModifiersOnly)?;
+        let shine = self.base_texture_export(owner, layer.material, &mut own, MaterialWalk::ModifiersOnly, None)?;
         if shine.wet.is_some() || shine.switch.is_some() || !own.uv.is_empty() || own.opacity_override.is_some() || own.final_blend.is_some() {
             return None;
         }
@@ -389,7 +389,7 @@ impl Game {
 
     fn unmoved_bitmap(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
         let mut own = RenderState::default();
-        let walk = self.base_texture_export(id, material, &mut own, MaterialWalk::ModifiersOnly)?;
+        let walk = self.base_texture_export(id, material, &mut own, MaterialWalk::ModifiersOnly, None)?;
         let first_stream = own.plain_coords() && own.uv_stream.is_none_or(|stream| stream == 0);
         let unmoved = own.uv.iter().all(|modifier| matches!(modifier, UvModifier::Panner { .. }));
         walk.texture.filter(|_| first_stream && unmoved)

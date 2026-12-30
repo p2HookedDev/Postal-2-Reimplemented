@@ -31,6 +31,7 @@ fn light_world(zone_ambients: Vec<[f32; 3]>) -> bevy::ecs::world::World {
         solid_meshes: Vec::new(),
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     };
@@ -238,6 +239,7 @@ fn open_level(meshes: Vec<p2_collision::MeshCollision>) -> StaticCollision {
         solid_set: p2_collision::MeshSet::default(),
         meshes,
         lamp_casters: Vec::new(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     }

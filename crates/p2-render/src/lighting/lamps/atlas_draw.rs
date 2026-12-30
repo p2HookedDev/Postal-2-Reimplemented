@@ -29,7 +29,7 @@ use super::{LAMP_SHADOW_SPAN, LampAtlas};
 use super::atlas::{FACE_AXES, LampBake, LampCasters, MaskedRange, NEAR, SunNear, eye_fade};
 use crate::world::world_pass::WorldSeenZones;
 use super::cube_atlas::{SMALLEST_SIDE, Shelves, Tile, held_side, mover_radius, place_all, screen_radius, sphere_in_view};
-use super::movers::{MoverCaster, MoverCasts, MoverLit};
+use super::movers::{CasterCut, MoverCaster, MoverCasts, MoverLit};
 use p2_host::frame_stats::{self, Stat};
 use super::resting::{RestingProp, RestingProps};
 use super::book::SquareRecord;
@@ -38,7 +38,9 @@ use super::sun_squares::{ALL_SQUARES, GIANT_REACH, GIANT_WIDTHS, GIANTS, SKY_SQU
 use crate::gpu::shaders::ShaderDef;
 use crate::gpu::compiling::CompilingPipelines;
 use crate::gpu::stage_encoder::{Prepared, StageEncoder};
-use crate::world::view::ChildCamera;
+use crate::world::level_collision::FixedCut;
+use crate::world::shader_layers::projected_uv_rows;
+use crate::world::view::{AnimatedMaterials, ChildCamera};
 use crate::world::world_pass::WorldCamera;
 
 pub(super) const FILE: &str = "mover_caster.wesl";
@@ -48,7 +50,7 @@ const FRAGMENT: &str = "fragment";
 const MASKED_FRAGMENT: &str = "masked_fragment";
 
 const TILE_RECORD_SIZE: u64 = 96;
-const BODY_SIZE: u64 = 80;
+const BODY_SIZE: u64 = 112;
 const CAST_SIZE: u64 = 8;
 const JOINT_SIZE: u64 = 64;
 
@@ -76,6 +78,7 @@ impl Placing {
 struct CasterLayouts {
     caster: BindGroupLayoutDescriptor,
     joints: BindGroupLayoutDescriptor,
+    masks: BindGroupLayoutDescriptor,
     empty: BindGroupLayoutDescriptor,
     image: BindGroupLayoutDescriptor,
     tiles: [CachedRenderPipelineId; 3],
@@ -86,24 +89,76 @@ struct StaticCasters {
     bake: usize,
     vertices: Buffer,
     indices: Buffer,
-    masked: Option<Buffer>,
+    masked: Option<StaticMasks>,
+}
+
+struct StaticMasks {
+    vertices: Buffer,
+    group: BindGroup,
+    rows: Buffer,
+    images: Vec<Handle<Image>>,
+    records: Vec<[[f32; 4]; 3]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaskRefresh {
+    Compare,
+    Missing,
+}
+
+#[derive(Default)]
+struct MaskInputs {
+    source: std::sync::Weak<LampBake>,
+    revision: Option<u64>,
+    cuts: Vec<FixedCut>,
+    pending: FxHashMap<usize, MaskRefresh>,
+}
+
+impl MaskInputs {
+    fn extract(&mut self, bake: &Arc<LampBake>, animated: Option<&AnimatedMaterials>) {
+        let fresh = self.source.as_ptr() != Arc::as_ptr(bake);
+        if fresh {
+            self.source = Arc::downgrade(bake);
+            self.cuts.clone_from(&bake.masks);
+            self.pending.clear();
+        }
+        let revision = animated.map(|state| state.switch_revision);
+        if !fresh && revision == self.revision {
+            return;
+        }
+        self.revision = revision;
+        for (index, original) in bake.masks.iter().enumerate().filter(|(_, mask)| mask.switch.is_some()) {
+            let selected = animated.map_or(std::borrow::Cow::Borrowed(original), |state| original.live(state));
+            if *selected != self.cuts[index] {
+                self.cuts[index] = selected.into_owned();
+                self.pending.entry(index).or_insert(MaskRefresh::Compare);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MaskUse {
+    image: AssetId<Image>,
+    fixed: Option<usize>,
 }
 
 const STATIC_WAIT_FRAMES: u32 = 240;
+type ImageGroups = FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>;
 
 #[derive(Resource, Default)]
 pub(super) struct CasterShare {
     layouts: Option<CasterLayouts>,
     statics: Option<StaticCasters>,
     waited: u32,
-    image_groups: FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>,
+    image_groups: ImageGroups,
     empty_group: Option<BindGroup>,
     pipelines: [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 4],
 }
 
 #[derive(Default)]
 struct Bodies {
-    list: Vec<[f32; 20]>,
+    list: Vec<[f32; 28]>,
     resting_listed: bool,
     resting_written: Option<BufferId>,
     of_caster: Vec<u32>,
@@ -159,7 +214,7 @@ fn tile_pipeline(placing: Placing, layout: Vec<BindGroupLayoutDescriptor>, [vert
     }
 }
 
-fn tile_pipelines(placing: Placing, [caster, empty, image]: [&BindGroupLayoutDescriptor; 3]) -> [RenderPipelineDescriptor; 3] {
+fn tile_pipelines(placing: Placing, [caster, masks, image]: [&BindGroupLayoutDescriptor; 3]) -> [RenderPipelineDescriptor; 3] {
     let vertices = |formats: &[VertexFormat]| vec![VertexBufferLayout::from_vertex_formats(VertexStepMode::Vertex, formats.iter().copied())];
     let clear = match placing {
         Placing::Viewports => "clear_vertex",
@@ -170,7 +225,7 @@ fn tile_pipelines(placing: Placing, [caster, empty, image]: [&BindGroupLayoutDes
         tile_pipeline(placing, vec![caster.clone()], ["static_vertex", FRAGMENT], vertices(&[VertexFormat::Float32x3]), Some(NEAREST)),
         tile_pipeline(
             placing,
-            vec![caster.clone(), empty.clone(), image.clone()],
+            vec![caster.clone(), masks.clone(), image.clone()],
             ["static_masked_vertex", MASKED_FRAGMENT],
             vertices(&[VertexFormat::Float32x3, VertexFormat::Float32x2, VertexFormat::Float32]),
             Some(NEAREST),
@@ -189,8 +244,13 @@ fn caster_layouts(cache: &PipelineCache, device: &RenderDevice) -> CasterLayouts
         "mover_caster_image",
         &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }), sampler(SamplerBindingType::Filtering))),
     );
+    let masks = BindGroupLayoutDescriptor::new(
+        "fixed_caster_masks",
+        &BindGroupLayoutEntries::with_indices(ShaderStages::VERTEX, ((1, storage_buffer_read_only_sized(false, None)),)),
+    );
     CasterLayouts {
-        tiles: tile_pipelines(placing, [&caster, &empty, &image]).map(|descriptor| cache.queue_render_pipeline(descriptor)),
+        tiles: tile_pipelines(placing, [&caster, &masks, &image]).map(|descriptor| cache.queue_render_pipeline(descriptor)),
+        masks,
         caster,
         joints: BindGroupLayoutDescriptor::new("mover_caster_joints", &BindGroupLayoutEntries::single(ShaderStages::VERTEX, storage_buffer_read_only_sized(false, None))),
         empty,
@@ -238,6 +298,7 @@ struct Sources<'a> {
 struct CasterDraw<'a> {
     pipeline: &'a RenderPipeline,
     skin: Skin,
+    fixed_masks: Option<(&'a BindGroup, usize)>,
     image: Option<AssetId<Image>>,
     vertices: (&'a Buffer, std::ops::Range<u32>),
     indices: Option<(&'a Buffer, IndexFormat, std::ops::Range<u32>)>,
@@ -269,7 +330,7 @@ impl<'a> Draws<'a> {
         sources: &Sources<'a>,
         layouts: &CasterLayouts,
         pipelines: &mut [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 4],
-        image_groups: &mut FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>,
+        image_groups: &mut ImageGroups,
     ) -> Resolved {
         if self.resolved[at] == Resolved::Unknown {
             self.resolved[at] = match caster_draw(caster, sources, layouts, pipelines, image_groups) {
@@ -299,6 +360,7 @@ enum ShadowTile {
 struct TileDraws<'a> {
     kinds: Draws<'a>,
     tiles: Vec<ShadowTile>,
+    missed: Vec<(u32, MaskUse)>,
     views: Vec<[[f32; 4]; 6]>,
     corners: Vec<(u32, u32)>,
     sides: Vec<u32>,
@@ -309,7 +371,7 @@ struct TileDraws<'a> {
 
 impl<'a> TileDraws<'a> {
     fn new(casters: usize, size: (u32, u32)) -> Self {
-        Self { kinds: Draws::new(casters), tiles: Vec::new(), views: Vec::new(), corners: Vec::new(), sides: Vec::new(), runs: Vec::new(), casts: Vec::new(), size }
+        Self { kinds: Draws::new(casters), tiles: Vec::new(), missed: Vec::new(), views: Vec::new(), corners: Vec::new(), sides: Vec::new(), runs: Vec::new(), casts: Vec::new(), size }
     }
 
     fn add_tile(&mut self, view: TileView, tile: ShadowTile, corner: (u32, u32), side: u32) -> u32 {
@@ -324,7 +386,13 @@ impl<'a> TileDraws<'a> {
         self.views.len() as u32 - 1
     }
 
-    fn add_static(&mut self, tile_at: u32, draw: CasterDraw<'a>) {
+    fn add_static(&mut self, tile_at: u32, draw: CasterDraw<'a>, sources: &Sources, layouts: &CasterLayouts, groups: &mut ImageGroups) {
+        if let Some(image) = draw.image
+            && !image_group(image, sources, layouts, groups)
+        {
+            self.missed.push((tile_at, MaskUse { image, fixed: draw.fixed_masks.map(|(_, index)| index) }));
+            return;
+        }
         self.runs.push(Run { draw: self.kinds.list.len() as u32, tile_at, instances: tile_at..tile_at + 1 });
         self.kinds.list.push(draw);
     }
@@ -350,7 +418,7 @@ enum Ready<'a> {
     Waiting,
 }
 
-fn image_group(image: AssetId<Image>, sources: &Sources, layouts: &CasterLayouts, groups: &mut FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>) -> bool {
+fn image_group(image: AssetId<Image>, sources: &Sources, layouts: &CasterLayouts, groups: &mut ImageGroups) -> bool {
     let Some(gpu) = sources.images.get(image) else { return false };
     if groups.get(&image).is_none_or(|(view, _)| *view != gpu.texture_view.id()) {
         let layout = sources.cache.get_bind_group_layout(&layouts.image);
@@ -365,11 +433,11 @@ fn caster_draw<'a>(
     sources: &Sources<'a>,
     layouts: &CasterLayouts,
     pipelines: &mut [FxHashMap<MeshVertexBufferLayoutRef, Option<CachedRenderPipelineId>>; 4],
-    image_groups: &mut FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>,
+    image_groups: &mut ImageGroups,
 ) -> Ready<'a> {
     let Some(mesh) = sources.meshes.get(caster.mesh) else { return Ready::Waiting };
     let skin = if caster.joints.is_some() { Skin::Skinned } else { Skin::Rigid };
-    let image = caster.cut.map(|(image, _)| image);
+    let image = caster.cut.map(|cut| cut.image);
     if image.is_some_and(|image| !image_group(image, sources, layouts, image_groups)) {
         return Ready::Waiting;
     }
@@ -383,7 +451,7 @@ fn caster_draw<'a>(
         },
         RenderMeshBufferInfo::NonIndexed => None,
     };
-    Ready::Draw(CasterDraw { pipeline, skin, image, vertices: (vertices.buffer, vertices.range), indices })
+    Ready::Draw(CasterDraw { pipeline, skin, fixed_masks: None, image, vertices: (vertices.buffer, vertices.range), indices })
 }
 
 fn pipeline_for(
@@ -434,27 +502,67 @@ fn warm_pipelines<'c>(
 
 fn static_draws<'a>(bake: &'a LampBake, (casters, face): (&'a LampCasters, usize), statics: &'a StaticCasters, (solid, masked): (&'a RenderPipeline, &'a RenderPipeline)) -> impl Iterator<Item = CasterDraw<'a>> {
     let indices = casters.faces[face]..casters.faces[face + 1];
-    let solid = (!indices.is_empty()).then_some(CasterDraw { pipeline: solid, skin: Skin::Rigid, image: None, vertices: (&statics.vertices, 0..0), indices: Some((&statics.indices, IndexFormat::Uint32, indices)) });
+    let solid = (!indices.is_empty()).then_some(CasterDraw {
+        pipeline: solid, skin: Skin::Rigid, fixed_masks: None, image: None, vertices: (&statics.vertices, 0..0), indices: Some((&statics.indices, IndexFormat::Uint32, indices)),
+    });
     let ranges: &[MaskedRange] = bake.masked_of(casters);
-    let masked = statics.masked.iter().flat_map(move |vertices| {
-        ranges.iter().map(move |range| CasterDraw {
-            pipeline: masked,
-            skin: Skin::Rigid,
-            image: Some(bake.masked_images[range.group].id()),
-            vertices: (vertices, range.first..range.first + range.count),
-            indices: None,
-        })
+    let masked = statics.masked.iter().flat_map(move |masks| {
+        ranges.iter().map(move |range| masks.draw(masked, range.group, range.first..range.first + range.count))
     });
     solid.into_iter().chain(masked)
 }
 
-fn follow_static(statics: &mut Option<StaticCasters>, waited: &mut u32, bake: &Arc<LampBake>, images: &RenderAssets<GpuImage>, device: &RenderDevice) {
+impl StaticMasks {
+    fn draw<'a>(&'a self, pipeline: &'a RenderPipeline, index: usize, range: std::ops::Range<u32>) -> CasterDraw<'a> {
+        CasterDraw {
+            pipeline, skin: Skin::Rigid, fixed_masks: Some((&self.group, index)), image: Some(self.images[index].id()), vertices: (&self.vertices, range), indices: None,
+        }
+    }
+
+    fn refresh(&mut self, inputs: &mut MaskInputs, images: &RenderAssets<GpuImage>, queue: &RenderQueue) -> FxHashSet<usize> {
+        let mut changed = FxHashSet::default();
+        inputs.pending.retain(|&index, reason| {
+            let input = &inputs.cuts[index];
+            let Some(image) = images.get(&input.image) else { return true };
+            let record = fixed_record(input, 0.0, mask_size(image));
+            if *reason == MaskRefresh::Missing {
+                changed.insert(index);
+            }
+            if self.images[index] != input.image {
+                self.images[index].clone_from(&input.image);
+                changed.insert(index);
+            }
+            if self.records[index] != record {
+                self.records[index] = record;
+                queue.write_buffer(&self.rows, (index * size_of_val(&record)) as u64, bytemuck::bytes_of(&record));
+                changed.insert(index);
+            }
+            false
+        });
+        changed
+    }
+}
+
+fn mask_size(image: &GpuImage) -> [f32; 2] {
+    let size = image.texture_descriptor.size;
+    [size.width as f32, size.height as f32]
+}
+
+fn fixed_record(mask: &FixedCut, seconds: f64, image_size: [f32; 2]) -> [[f32; 4]; 3] {
+    let (u, v) = projected_uv_rows(&mask.uv, seconds, mask.stage_size.unwrap_or(image_size));
+    mask_record(mask.cutoff, [u, v])
+}
+
+fn follow_static(
+    statics: &mut Option<StaticCasters>, waited: &mut u32, bake: &Arc<LampBake>, inputs: &MaskInputs, images: &RenderAssets<GpuImage>,
+    (device, cache, layouts): (&RenderDevice, &PipelineCache, &CasterLayouts),
+) {
     let key = Arc::as_ptr(bake).addr();
     if statics.as_ref().is_some_and(|casters| casters.bake == key) {
         return;
     }
     *waited += 1;
-    let unloaded = bake.masked_images.iter().any(|image| images.get(image).is_none());
+    let unloaded = inputs.cuts.iter().any(|mask| images.get(&mask.image).is_none());
     if *waited < STATIC_WAIT_FRAMES && unloaded {
         return;
     }
@@ -464,7 +572,15 @@ fn follow_static(statics: &mut Option<StaticCasters>, waited: &mut u32, bake: &A
         bake: key,
         vertices: buffer("lamp static vertices", bytemuck::cast_slice(&bake.vertices), BufferUsages::VERTEX),
         indices: buffer("lamp static indices", bytemuck::cast_slice(&bake.indices), BufferUsages::INDEX),
-        masked: (!bake.masked_vertices.is_empty()).then(|| buffer("lamp static masked vertices", bytemuck::cast_slice(&bake.masked_vertices), BufferUsages::VERTEX)),
+        masked: (!bake.masked_vertices.is_empty()).then(|| {
+            let vertices = buffer("lamp static masked vertices", bytemuck::cast_slice(&bake.masked_vertices), BufferUsages::VERTEX);
+            let records: Vec<_> = inputs.cuts.iter().map(|mask| fixed_record(mask, 0.0, images.get(&mask.image).map_or([1.0; 2], mask_size))).collect();
+            let rows = buffer("lamp fixed masks", bytemuck::cast_slice(&records), BufferUsages::STORAGE | BufferUsages::COPY_DST);
+            let layout = cache.get_bind_group_layout(&layouts.masks);
+            let group = device.create_bind_group(None, &layout, &BindGroupEntries::with_indices(((1, rows.as_entire_binding()),)));
+            let images = inputs.cuts.iter().map(|mask| mask.image.clone()).collect();
+            StaticMasks { vertices, group, rows, images, records }
+        }),
     });
 }
 
@@ -600,11 +716,17 @@ fn giant_tile(at: usize, sun_side: u32, tiled: Tiled) -> (u32, u32) {
     (slot % 4 * sun_side, sun_side * 5 / 2 + slot / 4 * sun_side)
 }
 
-fn body_record(caster: &MoverCaster, first_joint: u32) -> [f32; 20] {
-    let cutoff = caster.cut.map_or(0.0, |(_, cutoff)| cutoff);
-    let mut record = [0.0; 20];
+fn mask_record(cutoff: f32, [u, v]: [Vec4; 2]) -> [[f32; 4]; 3] {
+    [[cutoff, 0.0, 0.0, 0.0], u.to_array(), v.to_array()]
+}
+
+fn body_record(caster: &MoverCaster, first_joint: u32) -> [f32; 28] {
+    let mut record = [0.0; 28];
     record[..16].copy_from_slice(&caster.world_from_mesh.to_cols_array());
-    record[16..18].copy_from_slice(&[cutoff, first_joint as f32]);
+    if let Some(CasterCut { cutoff, uv, .. }) = caster.cut {
+        record[16..].copy_from_slice(mask_record(cutoff, uv).as_flattened());
+    }
+    record[17] = first_joint as f32;
     record
 }
 
@@ -633,7 +755,7 @@ fn draw_tiles(
     (draws, runs): (&[CasterDraw], &[Run]),
     records: &BindGroup,
     joints: Option<&BindGroup>,
-    (empty, images): (&BindGroup, &FxHashMap<AssetId<Image>, (TextureViewId, BindGroup)>),
+    (empty, images): (&BindGroup, &ImageGroups),
 ) {
     let aim_at = |pass: &mut TrackedRenderPass, tile_at: usize| {
         let ((x, y), side) = (corners[tile_at], sides[tile_at]);
@@ -665,7 +787,7 @@ fn draw_tiles(
         }
         if let Some((_, image)) = draw.image.and_then(|image| images.get(&image)) {
             if draw.skin == Skin::Rigid {
-                pass.set_bind_group(1, empty, &[]);
+                pass.set_bind_group(1, draw.fixed_masks.map_or(empty, |(group, _)| group), &[]);
             }
             pass.set_bind_group(2, image, &[]);
         }
@@ -748,7 +870,8 @@ pub(super) struct CubeAtlasState {
     joints: Option<Buffer>,
     joints_group: Option<(BufferId, BindGroup)>,
     prev_lits: Vec<MoverLit>,
-    masks: FxHashMap<ShadowTile, Vec<AssetId<Image>>>,
+    masks: FxHashMap<ShadowTile, Vec<MaskUse>>,
+    fixed: MaskInputs,
     mask_images: FxHashSet<AssetId<Image>>,
     mover_sigs: FxHashMap<u32, u64>,
     moved: FxHashSet<u32>,
@@ -962,15 +1085,34 @@ impl CubeAtlasState {
         faces
     }
 
-    fn record_masks(&mut self, tiles: &[ShadowTile], draws: impl Iterator<Item = (u32, AssetId<Image>)>) {
+    fn record_masks(&mut self, tiles: &[ShadowTile], draws: impl Iterator<Item = (u32, MaskUse)>) {
         for tile in tiles {
             if let Some(used) = self.masks.get_mut(tile) {
                 used.clear();
             }
         }
-        for (index, image) in draws {
-            self.mask_images.insert(image);
-            self.masks.entry(tiles[index as usize]).or_default().push(image);
+        for (index, mask) in draws {
+            self.mask_images.insert(mask.image);
+            self.masks.entry(tiles[index as usize]).or_default().push(mask);
+        }
+    }
+
+    fn invalidate_masks(&mut self, changed: impl Fn(&MaskUse) -> bool) {
+        for (&slot, masks) in &mut self.masks {
+            if !masks.iter().any(&changed) {
+                continue;
+            }
+            masks.clear();
+            match slot {
+                ShadowTile::Lamp(lamp, face) => {
+                    if let Some(&(_, tile)) = self.held.iter().find(|&&(number, _)| number == lamp) {
+                        self.retry.push((lamp, face, tile));
+                    }
+                }
+                ShadowTile::Still(at) => self.sun[at] = None,
+                ShadowTile::Movers(at) if self.sun_movers & (1 << at) != 0 => self.sun_retry |= 1 << at,
+                ShadowTile::Movers(_) => {}
+            }
         }
     }
 
@@ -991,7 +1133,13 @@ pub(super) fn invalidate_changed_masks(
     mut cursor: Local<MessageCursor<AssetEvent<Image>>>,
     mut changed: Local<FxHashSet<AssetId<Image>>>,
     mut cube: ResMut<CubeAtlasState>,
+    mut share: ResMut<CasterShare>,
 ) {
+    if let Some(bake) = main.get_resource::<LampAtlas>().and_then(|atlas| atlas.bake.as_ref()) {
+        cube.fixed.extract(bake, main.get_resource::<AnimatedMaterials>());
+    } else if cube.fixed.revision.is_some() || !cube.fixed.cuts.is_empty() {
+        cube.fixed = MaskInputs::default();
+    }
     changed.clear();
     if let Some(events) = main.get_resource::<Messages<AssetEvent<Image>>>() {
         for event in cursor.read(events) {
@@ -1000,34 +1148,26 @@ pub(super) fn invalidate_changed_masks(
                     changed.insert(*id);
                 }
                 AssetEvent::Removed { id } => {
+                    share.image_groups.remove(id);
                     cube.mask_images.remove(id);
                 }
                 _ => {}
             }
         }
     }
+    if !changed.is_empty() {
+        let MaskInputs { cuts, pending, .. } = &mut cube.fixed;
+        for (index, cut) in cuts.iter().enumerate() {
+            if cut.stage_size.is_none() && !cut.uv.is_empty() && changed.contains(&cut.image.id()) {
+                pending.entry(index).or_insert(MaskRefresh::Compare);
+            }
+        }
+    }
     if let Some(animated) = main.get_resource::<crate::effects::animated_images::AnimatedImages>() {
         changed.extend(animated.stepped.iter().copied().filter(|id| cube.mask_images.contains(id)));
     }
-    if changed.is_empty() {
-        return;
-    }
-    let cube = &mut *cube;
-    for (&slot, masks) in &mut cube.masks {
-        if !masks.iter().any(|id| changed.contains(id)) {
-            continue;
-        }
-        masks.clear();
-        match slot {
-            ShadowTile::Lamp(lamp, face) => {
-                if let Some(&(_, tile)) = cube.held.iter().find(|&&(number, _)| number == lamp) {
-                    cube.retry.push((lamp, face, tile));
-                }
-            }
-            ShadowTile::Still(at) => cube.sun[at] = None,
-            ShadowTile::Movers(at) if cube.sun_movers & (1 << at) != 0 => cube.sun_retry |= 1 << at,
-            ShadowTile::Movers(_) => {}
-        }
+    if !changed.is_empty() {
+        cube.invalidate_masks(|used| changed.contains(&used.image));
     }
 }
 
@@ -1062,7 +1202,7 @@ fn mover_signatures(movers: &MoverCasts) -> FxHashMap<u32, u64> {
         let mut hasher = rustc_hash::FxHasher::default();
         caster.mesh.hash(&mut hasher);
         caster.world_from_mesh.to_cols_array().map(f32::to_bits).hash(&mut hasher);
-        caster.cut.map(|(image, cutoff)| (image, cutoff.to_bits())).hash(&mut hasher);
+        caster.cut.map(CasterCut::key).hash(&mut hasher);
         let joints = caster.joints.clone().map_or(&[][..], |range| movers.joints.get(range.start as usize..range.end as usize).unwrap_or_default());
         for joint in joints {
             joint.to_cols_array().map(f32::to_bits).hash(&mut hasher);
@@ -1118,11 +1258,23 @@ pub(super) fn draw_cube_atlas(
     }
     let tiles_ready = layouts.tiles.map(|id| cache.get_render_pipeline(id));
     let target = images.get(image);
+    if cube.fixed.source.as_ptr() != Arc::as_ptr(bake) {
+        return report(1);
+    }
     if target.is_some() && tiles_ready.iter().all(Option::is_some) {
-        follow_static(statics, waited, bake, &images, &device);
+        follow_static(statics, waited, bake, &cube.fixed, &images, (&device, &cache, layouts));
     }
     let (Some(target), [Some(clear), Some(solid), Some(masked)]) = (target, tiles_ready) else { return report(1) };
-    let Some(statics) = statics.as_ref().filter(|casters| casters.bake == Arc::as_ptr(bake).addr()) else { return report(1) };
+    let Some(statics) = statics.as_mut().filter(|casters| casters.bake == Arc::as_ptr(bake).addr()) else { return report(1) };
+    if let Some(masks) = &mut statics.masked
+        && !cube.fixed.pending.is_empty()
+    {
+        let groups = masks.refresh(&mut cube.fixed, &images, &queue);
+        if !groups.is_empty() {
+            cube.invalidate_masks(|used| used.fixed.is_some_and(|index| groups.contains(&index)));
+        }
+    }
+    let statics = &*statics;
     let Some(view) = views.iter().next().filter(|view| view.viewport.w > 0) else { return report(0) };
     let size = target.texture_descriptor.size;
     let sun_side = sun_tile_side(size.width);
@@ -1178,10 +1330,7 @@ pub(super) fn draw_cube_atlas(
         let tile_at = frame.add_tile(view, ShadowTile::Lamp(lamp, face), (corner.x, corner.y), tile.side);
         lamp_tiles.push((tile_at, lamp, face, tile, view));
         for draw in static_draws(bake, (casters, usize::from(face)), statics, (solid, masked)) {
-            if draw.image.is_some_and(|image| !image_group(image, &sources, layouts, image_groups)) {
-                continue;
-            }
-            frame.add_static(tile_at, draw);
+            frame.add_static(tile_at, draw, &sources, layouts, image_groups);
         }
         for lit in movers.lit.iter().filter(|lit| lit.lamp == lamp && view.rect(face, lit.center, lit.half).is_some()) {
             let first = by_mover.partition_point(|&at| movers.casters[at].mover < lit.mover);
@@ -1223,22 +1372,17 @@ pub(super) fn draw_cube_atlas(
                     bake.sun_ranges(&cube.sun_near[at], |center, half| square.rect(center, half).is_some(), &mut cube.sun_ranges);
                     for (group, vertices) in cube.sun_ranges.iter().cloned() {
                         let draw = match (group, &statics.masked) {
-                            (None, _) => CasterDraw { pipeline: solid, skin: Skin::Rigid, image: None, vertices: (&statics.vertices, vertices), indices: None },
-                            (Some(group), Some(buffer)) if image_group(bake.masked_images[group].id(), &sources, layouts, image_groups) => {
-                                CasterDraw { pipeline: masked, skin: Skin::Rigid, image: Some(bake.masked_images[group].id()), vertices: (buffer, vertices), indices: None }
-                            }
+                            (None, _) => CasterDraw { pipeline: solid, skin: Skin::Rigid, fixed_masks: None, image: None, vertices: (&statics.vertices, vertices), indices: None },
+                            (Some(group), Some(masks)) => masks.draw(masked, group, vertices),
                             _ => continue,
                         };
-                        frame.add_static(tile_at, draw);
+                        frame.add_static(tile_at, draw, &sources, layouts, image_groups);
                     }
                 }
                 TileView::Window { face, .. } => {
                     let casters = cube.giants[(at - SUN_SQUARES) / GIANT_WIDTHS.len()].and_then(|lamp| bake.casters(lamp));
                     for draw in casters.into_iter().flat_map(|casters| static_draws(bake, (casters, usize::from(face)), statics, (solid, masked))) {
-                        if draw.image.is_some_and(|image| !image_group(image, &sources, layouts, image_groups)) {
-                            continue;
-                        }
-                        frame.add_static(tile_at, draw);
+                        frame.add_static(tile_at, draw, &sources, layouts, image_groups);
                     }
                 }
                 TileView::Lamp { .. } => {}
@@ -1315,7 +1459,14 @@ pub(super) fn draw_cube_atlas(
     retry.dedup();
     cube.retry = retry;
     let drawn = frame.runs.iter().map(|run| (run.tile_at, run.draw)).chain(frame.casts.iter().map(|cast| (cast.tile_at, cast.draw)));
-    cube.record_masks(&frame.tiles, drawn.filter_map(|(tile, draw)| Some((tile, frame.kinds.list[draw as usize].image?))));
+    let used = drawn.filter_map(|(tile, draw)| {
+        let draw = &frame.kinds.list[draw as usize];
+        Some((tile, MaskUse { image: draw.image?, fixed: draw.fixed_masks.map(|(_, index)| index) }))
+    });
+    for index in frame.missed.iter().filter_map(|(_, mask)| mask.fixed) {
+        cube.fixed.pending.insert(index, MaskRefresh::Missing);
+    }
+    cube.record_masks(&frame.tiles, used.chain(frame.missed));
     let TileDraws { kinds, views: tile_list, corners, sides, mut runs, mut casts, .. } = frame;
     frame_stats::add(Stat::AtlasDraws, 1);
     frame_stats::add(Stat::MoverCasts, mover_casts as u64);

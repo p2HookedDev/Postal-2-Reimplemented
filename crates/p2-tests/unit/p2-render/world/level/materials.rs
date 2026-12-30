@@ -1357,3 +1357,173 @@ fn bsp_coordinates_divide_by_the_larger_of_both_combiner_inputs_on_each_axis() {
     }
     assert_eq!(found, expected);
 }
+
+fn spaced_faces(spacing: f32, faces: impl Iterator<Item = (i32, u32)>) -> p2_assets::Model {
+    use p2_assets::{BspNode, BspSurface, Model, Vert};
+
+    let mut model = Model { vectors: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], ..Model::default() };
+    for (index, (material, poly_flags)) in faces.enumerate() {
+        let (first, left) = (model.points.len(), index as f32 * spacing);
+        model.points.extend([[left, 0.0, 0.0], [left + 16.0, 0.0, 0.0], [left, 16.0, 0.0]]);
+        model.verts.extend((first..first + 3).map(|point| Vert { point, side: None }));
+        model.surfaces.push(BspSurface { material, poly_flags, base: first, normal: 0, texture_u: 1, texture_v: 2, brush_poly: None, actor: 0, plane: [0.0, 0.0, 1.0, 0.0], light_map_scale: 32.0 });
+        model.nodes.push(BspNode {
+            plane: [0.0, 0.0, 1.0, 0.0],
+            node_flags: 0,
+            vert_pool: first,
+            surface: index,
+            back: None,
+            front: None,
+            coplanar: None,
+            collision_bound: None,
+            render_bound: None,
+            zones: [0; 2],
+            num_vertices: 3,
+            leaves: [-1; 2],
+            section: None,
+            first_vertex: 0,
+            light_map: None,
+        });
+    }
+    model
+}
+
+fn walls() -> (Game, PackageId, [i32; 6]) {
+    use p2_test_package::DefaultValue;
+
+    let mut p = PackageBuilder::new("Walls");
+    let rgba = p.struct_type("Color");
+    for member in ["B", "G", "R", "A"] {
+        p.property(rgba, member, PropertyType::Byte, 0);
+    }
+    let [texture, coat] = ["Texture", "ColorModifier"].map(|class| p.class(class, None));
+    p.property(texture, "Format", PropertyType::Byte, 0);
+    for flag in ["bMasked", "bAlphaTexture"] {
+        p.property(texture, flag, PropertyType::Bool, 0);
+    }
+    p.property(coat, "Material", PropertyType::Object, 0);
+    p.property(coat, "Color", PropertyType::Struct(rgba), 0);
+    let [brick, fence, glass] = ["Brick", "Fence", "Glass"].map(|name| {
+        let picture = p.texture(texture, name, vec![([1, 1], vec![200; 4])]);
+        p.default_value(picture, "Format", DefaultValue::Byte(5));
+        picture
+    });
+    p.default_value(fence, "bMasked", DefaultValue::Bool(true));
+    p.default_value(glass, "bAlphaTexture", DefaultValue::Bool(true));
+    let clear = p.object(coat, "Clear");
+    p.default_value(clear, "Material", DefaultValue::Object(fence));
+    p.default_value(clear, "Color", DefaultValue::Color([255, 255, 255, 0]));
+    let switch = p.class("MaterialSwitch", None);
+    p.property(switch, "Material", PropertyType::Object, 0);
+    let [door, pane] = [("Door", brick), ("Pane", glass)].map(|(name, saved)| {
+        let object = p.object(switch, name);
+        p.default_value(object, "Material", DefaultValue::Object(saved));
+        object
+    });
+    let system = p.write_to_temp("render-bsp-casters/System").unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().unwrap(), "System/Walls.u").unwrap();
+    (game.clone(), id, [brick, fence, glass, clear, door, pane])
+}
+
+#[test]
+fn bsp_faces_cast_solid_shadows_where_the_resolved_material_is_opaque() {
+    use super::super::{MaterialSwitches, bsp_groups, bsp_models, static_collision, switch_materials};
+    use crate::effects::animated_images::AnimatedImages;
+    use crate::lighting::lamps::atlas::world_triangles;
+    use crate::world::level_collision::MaskedCaster;
+    use crate::world::scene::SectionView;
+    use crate::world::view::AnimatedMaterials;
+    use bevy::ecs::prelude::{Commands, World};
+    use bevy::ecs::world::CommandQueue;
+    use bevy::math::Vec3;
+    use bevy::prelude::AlphaMode;
+    use p2_assets::poly_flags;
+
+    const SPACING: f32 = 64.0;
+    const HOLES: f32 = 127.5 / 255.0;
+    const CUTOUT: AlphaMode = AlphaMode::Mask(HOLES);
+    const KEEP_ALL: f32 = 0.0;
+    const SKIP_ALL: f32 = 2.0;
+    let (mut game, id, [brick, fence, glass, clear, door, pane]) = walls();
+    let (mut meshes, mut images, mut poses) = (Assets::default(), Assets::default(), Assets::default());
+    let mut assets = PendingAssets::new(&meshes, &images, &poses);
+    let cache = MaterialCache::default();
+
+    let faces = [
+        ("opaque", brick, 0, Some(AlphaMode::Opaque), true),
+        ("opaque flagged masked", brick, poly_flags::MASKED, Some(AlphaMode::Opaque), true),
+        ("opaque flagged translucent", brick, poly_flags::TRANSLUCENT, Some(AlphaMode::Opaque), true),
+        ("cutout", fence, 0, Some(CUTOUT), false),
+        ("cutout portal", fence, poly_flags::PORTAL, Some(CUTOUT), false),
+        ("cutout backdrop", fence, poly_flags::FAKE_BACKDROP, Some(CUTOUT), false),
+        ("cutout invisible", fence, poly_flags::INVISIBLE, Some(CUTOUT), false),
+        ("cutout hidden by its tint", clear, 0, Some(CUTOUT), false),
+        ("blended", glass, 0, Some(AlphaMode::Blend), false),
+        ("unresolved", 0, 0, None, true),
+        ("unresolved flagged masked", 0, poly_flags::MASKED, None, false),
+        ("unresolved flagged translucent", 0, poly_flags::TRANSLUCENT, None, false),
+        ("invisible", brick, poly_flags::INVISIBLE, Some(AlphaMode::Opaque), false),
+        ("portal", brick, poly_flags::PORTAL, Some(AlphaMode::Opaque), false),
+        ("backdrop", brick, poly_flags::FAKE_BACKDROP, Some(AlphaMode::Opaque), false),
+        ("switch on opaque", door, 0, Some(AlphaMode::Opaque), false),
+        ("switch on blended", pane, 0, Some(AlphaMode::Blend), false),
+        ("switched invisible", door, poly_flags::INVISIBLE, Some(AlphaMode::Opaque), false),
+        ("switched portal", door, poly_flags::PORTAL, Some(AlphaMode::Opaque), false),
+        ("switched backdrop", door, poly_flags::FAKE_BACKDROP, Some(AlphaMode::Opaque), false),
+        ("switch in the sky", door, 0, Some(AlphaMode::Opaque), true),
+    ];
+    for (name, material, _, mode, _) in faces {
+        let found = cache.images(&mut game, &mut assets, id, material);
+        assert_eq!(found.map(|found| SectionView::textured(Handle::default(), Some(found)).alpha_mode), mode, "{name}");
+    }
+
+    let sky_zone = 9;
+    let mut model = spaced_faces(SPACING, faces.iter().map(|&(_, material, flags, ..)| (material, flags)));
+    for face in [0, faces.len() - 1] {
+        model.nodes[face].zones[1] = sky_zone;
+    }
+    let polygons = model.polygons();
+    let face_at = |left: f32| faces[(left / SPACING) as usize].0;
+    let masks = |casters: &[MaskedCaster], animated: &AnimatedMaterials| {
+        let mut found: Vec<_> = casters.iter().flat_map(|caster| {
+            let cutoff = caster.cut.live(animated).cutoff;
+            caster.triangles.iter().map(move |triangle| (triangle[0][0], if cutoff > 1.0 { SKIP_ALL } else { cutoff }))
+        }).collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|(left, cutoff)| (face_at(left), cutoff)).collect::<Vec<_>>()
+    };
+    let saved = AnimatedMaterials::default();
+    let expected = [("cutout", HOLES), ("switch on opaque", KEEP_ALL), ("switch on blended", SKIP_ALL), ("switch in the sky", KEEP_ALL)];
+    let ordinary = bsp_models(&mut game, &mut assets, &cache, id, &model, &bsp_groups(&model, &polygons, None));
+    assert_eq!(masks(&ordinary.masked_casters, &saved), expected);
+    let parts = bsp_models(&mut game, &mut assets, &cache, id, &model, &bsp_groups(&model, &polygons, Some(sky_zone)));
+    assert_eq!(masks(&parts.masked_casters, &saved), expected[..3]);
+    let fence_image = cache.images(&mut game, &mut assets, id, fence).unwrap().image;
+    let caster = parts.masked_casters.iter().find(|caster| caster.cut.switch.is_none()).unwrap();
+    assert_eq!((&caster.cut.image, AlphaMode::Mask(caster.cut.cutoff)), (&fence_image, CUTOUT));
+
+    let collision = static_collision((model, parts.bsp_opaque), Vec::new(), Vec::new(), Vec::new(), Vec::new(), parts.masked_casters, Vec::new());
+    let (triangles, sunlit) = world_triangles(&collision, Vec3::ZERO, Some(sky_zone));
+    let mut solid: Vec<_> = triangles.iter().map(|triangle| face_at(triangle[0][0])).collect();
+    assert_eq!(solid[sunlit..], ["opaque", "switch in the sky"]);
+    let mut expected: Vec<_> = faces.iter().filter(|(.., solid)| *solid).map(|(name, ..)| *name).collect();
+    solid.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(solid, expected);
+
+    assets.insert(&mut meshes, &mut images, &mut poses, &mut AnimatedImages::default());
+    let mut switches = MaterialSwitches::default();
+    switches.extend(switched_images(&mut game, &cache));
+    let mut world = World::new();
+    world.init_resource::<AnimatedMaterials>();
+    for (choices, [door, pane]) in [(["Glass", "Fence"], [SKIP_ALL, HOLES]), (["Fence", "Brick"], [HOLES, KEEP_ALL])] {
+        let mut queue = CommandQueue::default();
+        let changes = ["Door", "Pane"].into_iter().zip(choices).map(|(switch, choice)| (format!("Walls.{switch}"), Some(format!("Walls.{choice}")))).collect();
+        switch_materials(&mut game, &mut switches, &mut images, &mut Commands::new(&mut queue, &world), changes);
+        queue.apply(&mut world);
+        let live = masks(&collision.lamp_masked, world.resource::<AnimatedMaterials>());
+        assert_eq!(live, [("cutout", HOLES), ("switch on opaque", door), ("switch on blended", pane)], "{choices:?}");
+    }
+}

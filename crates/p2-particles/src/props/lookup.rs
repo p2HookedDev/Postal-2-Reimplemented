@@ -16,13 +16,7 @@ impl EmitterProperties {
         let other_emitter = |v: &PropertyValue| v.int().map(|index| usize::try_from(index).ok());
         read!(lookup, "Acceleration", p.acceleration, v3);
         read!(lookup, "UseColorScale", p.use_color_scale, b);
-        read!(lookup, "ColorScale", p.color_scale, |v: &PropertyValue| {
-            let key = |key: &PropertyValue| {
-                let (time, color) = key_pair(key, PropertyValue::color, [255; 4]);
-                ColorKey { time, color }
-            };
-            Some(v.members().iter().map(key).collect())
-        });
+        read!(lookup, "ColorScale", p.color_scale, scale_keys(PropertyValue::color, [255; 4], |time, color| ColorKey { time, color }));
         read!(lookup, "ColorScaleRepeats", p.color_scale_repeats, f);
         read!(lookup, "ColorMultiplierRange", p.color_multiplier_range, rv);
         read!(lookup, "FadeOutFactor", p.fade_out_factor, PropertyValue::floats::<4>);
@@ -58,13 +52,7 @@ impl EmitterProperties {
         read!(lookup, "RotationNormal", p.rotation_normal, v3);
         read!(lookup, "UseSizeScale", p.use_size_scale, b);
         read!(lookup, "UseRegularSizeScale", p.use_regular_size_scale, b);
-        read!(lookup, "SizeScale", p.size_scale, |v: &PropertyValue| {
-            let key = |key: &PropertyValue| {
-                let (time, size) = key_pair(key, PropertyValue::float, 0.0);
-                SizeKey { time, size }
-            };
-            Some(v.members().iter().map(key).collect())
-        });
+        read!(lookup, "SizeScale", p.size_scale, scale_keys(f, 0.0, |time, size| SizeKey { time, size }));
         read!(lookup, "SizeScaleRepeats", p.size_scale_repeats, f);
         read!(lookup, "StartSizeRange", p.start_size_range, rv);
         read!(lookup, "UniformSize", p.uniform_size, b);
@@ -173,8 +161,13 @@ fn by_index<T: Copy, const N: usize>(table: [T; N], other: T) -> impl Fn(&Proper
     move |v| Some(usize::try_from(v.int()?).ok().and_then(|n| table.get(n)).copied().unwrap_or(other))
 }
 
-fn key_pair<T>(key: &PropertyValue, value: impl Fn(&PropertyValue) -> Option<T>, default: T) -> (f32, T) {
-    let members = key.members();
-    let time = members.first().and_then(PropertyValue::float).unwrap_or(0.0);
-    (time, members.get(1).and_then(value).unwrap_or(default))
+fn scale_keys<T: Copy, K>(value: fn(&PropertyValue) -> Option<T>, default: T, key: fn(f32, T) -> K) -> impl Fn(&PropertyValue) -> Option<Vec<K>> {
+    move |scale| {
+        let read = |entry: &PropertyValue| {
+            let pair = entry.members();
+            let time = pair.first().and_then(PropertyValue::float).unwrap_or(0.0);
+            key(time, pair.get(1).and_then(value).unwrap_or(default))
+        };
+        Some(scale.members().iter().map(read).collect())
+    }
 }

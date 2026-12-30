@@ -12,6 +12,12 @@ use crate::{Class, ClassId, ClassName, NameId, Object, ObjectId, PropertyName, V
 use crate::classes;
 
 #[derive(Default)]
+struct ParticleRevisions {
+    disabled: u32,
+    counts: u32,
+}
+
+#[derive(Default)]
 pub struct ObjectStore {
     pub(crate) names: Vec<String>,
     pub(crate) name_ids: FxHashMap<String, NameId>,
@@ -30,7 +36,7 @@ pub struct ObjectStore {
     pub(crate) stamp: u64,
     drawn_reads: AtomicBool,
     written_log: Option<Vec<ObjectId>>,
-    particle_disable_revisions: FxHashMap<ObjectId, u32>,
+    particle_revisions: FxHashMap<ObjectId, ParticleRevisions>,
 }
 
 #[inline]
@@ -69,15 +75,24 @@ impl ObjectStore {
         let Some(slot) = self.objects.get_mut(object.0 as usize) else { return };
         note_write(&mut self.written_log, slot, object, self.stamp);
         let memory = &self.memory;
-        if kind == Stamp::ParticleDisabled {
-            let revision = self.particle_disable_revisions.entry(object).or_default();
+        // Even a same-value assignment can supersede an in-flight particle report.
+        let revision = match kind {
+            Stamp::ParticleDisabled => Some(&mut self.particle_revisions.entry(object).or_default().disabled),
+            Stamp::ParticleCounts => Some(&mut self.particle_revisions.entry(object).or_default().counts),
+            Stamp::Written | Stamp::Drawn => None,
+        };
+        if let Some(revision) = revision {
             *revision = revision.wrapping_add(1);
         }
         slot.write(self.stamp, kind, span, |mem| apply(memory, mem));
     }
 
     pub fn particle_disable_revision(&self, emitter: ObjectId) -> u32 {
-        self.particle_disable_revisions.get(&emitter).copied().unwrap_or_default()
+        self.particle_revisions.get(&emitter).map_or(0, |revision| revision.disabled)
+    }
+
+    pub(crate) fn particle_count_revision(&self, emitter: ObjectId) -> u32 {
+        self.particle_revisions.get(&emitter).map_or(0, |revision| revision.counts)
     }
 
     pub fn stamp(&self) -> u64 {

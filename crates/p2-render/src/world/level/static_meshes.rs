@@ -86,10 +86,35 @@ pub struct StaticParts {
 }
 
 impl StaticParts {
+    fn fixed_sections<I>(&mut self, mesh: &MeshCollision, sections: &[Mesh], views: &[SectionView], placing: &MeshPlacing<I>) {
+        if placing.shadow_cast {
+            for (section, view) in sections.iter().zip(views) {
+                self.cast_masked_section(section, view, &placing.transform);
+            }
+        }
+        self.fixtures.extend(crate::lighting::lamp_size::fixture_box(mesh.triangles()));
+        let mut solid = Vec::new();
+        for (index, triangle) in mesh.triangles().iter().enumerate() {
+            let Some(view) = mesh.slot(index).and_then(|slot| views.get(slot as usize)) else { continue };
+            if view.alpha_mode != AlphaMode::Opaque {
+                continue;
+            }
+            if placing.shadow_cast && view.switch_base().is_none() {
+                self.lamp_casters.push(*triangle);
+            }
+            if placing.placement.is_none() {
+                solid.push(*triangle);
+            }
+        }
+        if !solid.is_empty() {
+            self.solid_meshes.push(MeshCollision::placed(solid, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO));
+        }
+    }
+
     fn cast_masked_section(&mut self, section: &Mesh, view: &SectionView, transform: &Transform) {
-        let (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) = (view.alpha_mode, &view.texture) else { return };
-        let index = self.lamp_masked.iter().position(|caster| caster.image.id() == image.id() && caster.cutoff == cutoff).unwrap_or_else(|| {
-            self.lamp_masked.push(MaskedCaster { image: image.clone(), cutoff, triangles: Vec::new() });
+        let Some(cut) = view.caster_cut() else { return };
+        let index = self.lamp_masked.iter().position(|caster| caster.cut == cut).unwrap_or_else(|| {
+            self.lamp_masked.push(MaskedCaster { cut, triangles: Vec::new() });
             self.lamp_masked.len() - 1
         });
         self.lamp_masked[index].triangles.extend(masked_triangles(section, transform));
@@ -135,7 +160,6 @@ fn placed_section(base: &Mesh, view: &SectionView, mesh: &StaticMesh, lighting: 
     (section, view)
 }
 
-#[expect(clippy::too_many_lines, reason = "one mesh's sections, its lamp casters and every way a placing of it is drawn")]
 fn static_mesh_models(
     game: &mut Game,
     t: &mut PendingAssets,
@@ -180,7 +204,8 @@ fn static_mesh_models(
     let local_box = points_box(mesh.positions.iter().map(|&p| to_bevy(p)));
     let mut unlit: [Vec<(Transform, Option<ZoneCulled>)>; 2] = Default::default();
     let mut shared: Option<Arc<StaticMesh>> = None;
-    for MeshPlacing { transform, instance, placement, floor, follow, fixed, only_from, lod, shadow_cast } in placements {
+    for placing in placements {
+        let MeshPlacing { transform, placement, floor, fixed, .. } = placing;
         let collision = placement.map(|Placement { location, rotation, scale, pre_pivot }| Arc::new(MeshCollision::new(&mesh, location, rotation, scale, pre_pivot)));
         if let Some(Placement { location, rotation, scale, pre_pivot }) = floor {
             parts.floors.push(collision.clone().unwrap_or_else(|| Arc::new(MeshCollision::new(&mesh, location, rotation, scale, pre_pivot))));
@@ -196,27 +221,9 @@ fn static_mesh_models(
                 built = MeshCollision::new(&mesh, location, rotation, scale, pre_pivot);
                 &built
             };
-            for (section, view) in base.iter().zip(&views).filter(|_| shadow_cast) {
-                parts.cast_masked_section(section, view, &transform);
-            }
-            parts.fixtures.extend(crate::lighting::lamp_size::fixture_box(placed.triangles()));
-            let mut solid = Vec::new();
-            for (index, triangle) in placed.triangles().iter().enumerate() {
-                let opaque = |slot: &usize| views.get(*slot).is_some_and(|view| view.alpha_mode == AlphaMode::Opaque);
-                if placed.slot(index).map(|slot| slot as usize).filter(opaque).is_none() {
-                    continue;
-                }
-                if shadow_cast {
-                    parts.lamp_casters.push(*triangle);
-                }
-                if collision.is_none() {
-                    solid.push(*triangle);
-                }
-            }
-            if !solid.is_empty() {
-                parts.solid_meshes.push(MeshCollision::placed(solid, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO));
-            }
+            parts.fixed_sections(placed, &base, &views, &placing);
         }
+        let MeshPlacing { instance, follow, only_from, lod, .. } = placing;
         parts.collisions.extend(collision);
         let mirrored = mirrors(&transform);
         let lit = instance.map(|(reference, lighting)| {

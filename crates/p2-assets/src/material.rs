@@ -518,6 +518,12 @@ pub fn read_cubemap_faces<'a, R: Resolve + ?Sized>(objects: &mut Objects<'a, R>,
 
 pub const MAX_MATERIAL_DEPTH: usize = 16;
 
+#[derive(Debug)]
+pub struct SwitchTrace {
+    pub enclosing: Option<i32>,
+    pub returned: bool,
+}
+
 pub fn base_texture<'a, R: Resolve + ?Sized>(
     objects: &mut Objects<'a, R>,
     src: Source<'a>,
@@ -525,7 +531,7 @@ pub fn base_texture<'a, R: Resolve + ?Sized>(
     state: &mut RenderState,
     walk: MaterialWalk,
 ) -> Result<BaseTexture, Error> {
-    material_segment(objects, src, material, state, walk, false)
+    material_segment(objects, src, material, state, walk, None)
 }
 
 pub fn material_segment<'a, R: Resolve + ?Sized>(
@@ -534,7 +540,7 @@ pub fn material_segment<'a, R: Resolve + ?Sized>(
     material: i32,
     state: &mut RenderState,
     walk: MaterialWalk,
-    stop_at_switch: bool,
+    mut trace: Option<&mut SwitchTrace>,
 ) -> Result<BaseTexture, Error> {
     let pkg = src.package;
     let mut current = material;
@@ -561,6 +567,9 @@ pub fn material_segment<'a, R: Resolve + ?Sized>(
         }
         match class {
             MaterialKind::Combiner => {
+                if let Some(trace) = &mut trace {
+                    trace.returned |= trace.enclosing == Some(current);
+                }
                 if state.combiner.is_none() {
                     state.combiner = Some(current);
                     state.blending.get_or_insert(Blending::Opaque);
@@ -576,7 +585,7 @@ pub fn material_segment<'a, R: Resolve + ?Sized>(
             }
             MaterialKind::MaterialSwitch => {
                 state.switch.get_or_insert(current);
-                if stop_at_switch {
+                if trace.is_some() {
                     return Ok(BaseTexture::Stop(StopKind::Switch, current));
                 }
             }

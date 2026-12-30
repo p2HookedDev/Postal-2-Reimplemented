@@ -113,6 +113,7 @@ pub(crate) fn level_casting(casters: &[[[f32; 3]; 3]]) -> LevelCollision {
         solid_meshes: Vec::new(),
         solid_set: MeshSet::default(),
         lamp_casters: casters.iter().map(|triangle| triangle.map(p2_bevy_assets::from_bevy)).collect(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     })))

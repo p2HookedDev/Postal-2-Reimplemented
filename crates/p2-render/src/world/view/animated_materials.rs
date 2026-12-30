@@ -16,7 +16,7 @@ use crate::world::shader_layers::{OwnLook, SkinColor, divides, projected_uv_rows
 #[derive(Resource, Default)]
 pub struct AnimatedMaterials {
     pub(crate) switched: FxHashMap<AssetId<Image>, SwitchedLook>,
-    // Diffuse stages unbind the base image. Switches still identify the surface by it and lamp shadows sample its alpha.
+    pub(crate) switch_revision: u64,
     stage_bases: FxHashMap<MaterialId, Handle<Image>>,
     pub(super) watched: Vec<(MaterialId, Moving)>,
     rows: FxHashMap<MaterialId, u32>,
@@ -45,6 +45,7 @@ pub(super) enum Moving {
 impl AnimatedMaterials {
     pub(super) fn leave_map(&mut self) {
         self.switched.clear();
+        self.switch_revision = self.switch_revision.wrapping_add(1);
         self.stage_bases.clear();
         self.skin_colors.clear();
         self.painted.clear();
@@ -202,6 +203,15 @@ pub(crate) trait MovingParts: Asset + Sized {
     const BASE_ROWS: Option<Part<Self, [Vec4; 2]>> = None;
     const LAYERS: Option<Part<Self, ShaderLayers>> = None;
     const ROWS: Option<RowsPart<Self>> = None;
+
+    fn staged_opacity(&self) -> Option<(AssetId<Image>, [Vec4; 2])> {
+        None
+    }
+
+    fn base_with_layers(&self) -> Option<(&StandardMaterial, Option<&ShaderLayers>)> {
+        let base = (Self::BASE?.get)(self);
+        Some((base, Self::LAYERS.map(|part| (part.get)(self))))
+    }
 }
 
 impl MovingParts for StandardMaterial {
@@ -224,6 +234,14 @@ macro_rules! layered_moving_parts {
             const BASE: Option<Part<Self, StandardMaterial>> = Some(Part { get: |material| &material.base, get_mut: |material| &mut material.base });
             const LAYERS: Option<Part<Self, ShaderLayers>> =
                 Some(Part { get: |material| &material.extension.layers, get_mut: |material| &mut material.extension.layers });
+            fn staged_opacity(&self) -> Option<(AssetId<Image>, [Vec4; 2])> {
+                let layers = &self.extension.layers;
+                let (stage, slot) = layers.opacity_stage()?;
+                let rows = &layers.stages[stage];
+                let image = self.extension.stage_images()[slot].as_ref()?;
+                Some((image.id(), [rows.u, rows.v]))
+            }
+
             $(const ROWS: Option<RowsPart<Self>> = Some(RowsPart {
                 bound: |material| (material.extension.layers.moving_row, material.extension.moving.as_ref().map(Handle::id)),
                 bind: |material, row, image| (material.extension.layers.moving_row, material.extension.moving) = (row, image),

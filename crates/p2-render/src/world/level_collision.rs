@@ -4,16 +4,19 @@ use std::sync::Arc;
 use bevy::asset::Handle;
 use bevy::ecs::prelude::Resource;
 use bevy::image::Image;
+use bevy::material::AlphaMode;
 use bevy::math::Vec3;
 use bevy::mesh::{Mesh, VertexAttributeValues};
 use bevy::transform::components::Transform;
-use p2_assets::{Model, Terrain, fan_triangles, poly_flags};
+use p2_assets::{Model, Terrain, UvModifier, fan_triangles, poly_flags};
 use p2_collision::{Hit, MeshCollision, MeshSet, Sides, line_check, terrain_line_check};
 use p2_math::Vector;
 use rustc_hash::FxHashMap;
+use super::shader_layers::SkinColor;
 
 pub struct StaticCollision {
     pub model: Model,
+    pub bsp_opaque: FxHashMap<(i32, bool), bool>,
     pub terrains: Vec<Terrain>,
     pub meshes: Vec<Arc<MeshCollision>>,
     pub mesh_set: MeshSet,
@@ -39,9 +42,26 @@ impl StaticCollision {
 
 }
 
-pub struct MaskedCaster {
+pub(crate) const NO_BSP_SHADOW: u32 = poly_flags::INVISIBLE | poly_flags::PORTAL | poly_flags::FAKE_BACKDROP;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FixedSwitch {
+    pub(crate) base: Handle<Image>,
+    pub(crate) mode: AlphaMode,
+    pub(crate) skin: Option<SkinColor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FixedCut {
+    pub(crate) switch: Option<FixedSwitch>,
     pub(crate) image: Handle<Image>,
     pub(crate) cutoff: f32,
+    pub(crate) uv: Vec<UvModifier>,
+    pub(crate) stage_size: Option<[f32; 2]>,
+}
+
+pub struct MaskedCaster {
+    pub(crate) cut: FixedCut,
     pub(crate) triangles: Vec<[[f32; 5]; 3]>,
 }
 

@@ -91,6 +91,7 @@ pub use camera::view_rotation;
 use p2_handoff::NEAR_CLIPPING_PLANE;
 use animated_materials::{MovingRows, RenderMovingRows, animate_materials, extract_moving_rows, write_moving_rows};
 pub use animated_materials::AnimatedMaterials;
+pub(crate) use animated_materials::MovingParts;
 pub(crate) use materials::MaterialId;
 pub(crate) use restyle::{SwitchedLook, restyle_switched};
 pub(crate) use restyle::rebind_materials;

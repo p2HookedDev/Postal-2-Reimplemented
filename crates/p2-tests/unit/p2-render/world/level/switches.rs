@@ -828,6 +828,11 @@ fn framed(p: &mut PackageBuilder, [texture, shader, panner]: [i32; 3], [switch, 
         p.default_value(mix, "Material2", DefaultValue::Object(second));
         p.default_value(mix, "CombineOperation", DefaultValue::Byte(p2_assets::ColorOperation::AlphaBlendWithMask as u8));
         p.default_value(mix, "AlphaOperation", DefaultValue::Byte(p2_assets::AlphaOperation::Material1 as u8));
+        if name == "Mix" {
+            let surface = p.object(shader, "VeiledMix");
+            p.default_value(surface, "Diffuse", DefaultValue::Object(mix));
+            p.default_value(surface, "Opacity", DefaultValue::Object(gloss));
+        }
     }
 }
 
@@ -939,6 +944,8 @@ fn switches_in_side_inputs_change_the_layer_and_leave_the_diffuse_alone() {
 
 #[test]
 fn a_switched_reflection_mask_covers_a_cutout_and_leaves_an_opaque_surface_whole() {
+    use bevy::math::Vec4;
+    use crate::world::view::MovingParts;
     use p2_bevy_assets::library::SpecularMode;
     let mut wall = Wall::with_setup("switch-reflection-coverage/System", Setup::Framed);
     let [stencil, reflect] = ["Stencil", "Reflect"].map(|name| Surface::new(&mut wall, name));
@@ -946,6 +953,8 @@ fn a_switched_reflection_mask_covers_a_cutout_and_leaves_an_opaque_surface_whole
         stencil.check_reflection(wall, alphas);
         let images = wall.world.resource::<Assets<Image>>();
         let drawn = stencil.drawn(wall);
+        let mask = drawn.extension.stage_1.as_ref().unwrap();
+        assert_eq!(drawn.staged_opacity(), Some((mask.id(), [Vec4::X, Vec4::Y])));
         let bound = [&drawn.extension.stage_0, &drawn.extension.stage_1].map(|input| &images.get(input.as_ref().unwrap()).unwrap().data.as_ref().unwrap()[..16]);
         assert_eq!(bound[0], [30; 16]);
         assert_eq!([3, 7, 11, 15].map(|at| bound[1][at]), alphas);
@@ -966,6 +975,7 @@ fn a_switched_reflection_mask_covers_a_cutout_and_leaves_an_opaque_surface_whole
 
     assert!(wall.set(&[Some("Fallback")]));
     let drawn = stencil.drawn(&wall);
+    assert_eq!(drawn.staged_opacity(), None);
     assert!(drawn.extension.stage_0.is_none() && drawn.base.emissive_texture.is_none());
     assert_eq!(drawn.extension.layers.specular.x, f32::from(SpecularMode::BaseAlpha as u8));
     assert_eq!(&stencil.look(&wall).0[..4], [30, 30, 30, 40]);
@@ -974,6 +984,22 @@ fn a_switched_reflection_mask_covers_a_cutout_and_leaves_an_opaque_surface_whole
     covers(&wall, [10; 4]);
     wall.step();
     covers(&wall, [20; 4]);
+}
+
+#[test]
+fn a_loop_keeps_the_last_flat_colour_under_a_separate_mask_until_it_reopens() {
+    let mut wall = Wall::with_setup("switch-loop-flat/System", Setup::Framed);
+    let mix = Surface::new(&mut wall, "VeiledMix");
+    let picture = mix.look(&wall);
+    assert!(!picture.0.is_empty());
+    assert!(mix.drawn(&wall).extension.stage_0.is_none());
+    wall.set(&[Some("Mix")]);
+    wall.step();
+    assert_eq!(mix.look(&wall), picture);
+    assert!(wall.set(&[Some("Fallback")]));
+    assert_ne!(mix.look(&wall).0, picture.0);
+    assert!(wall.set(&[Some("Head")]));
+    assert_eq!(mix.look(&wall), picture);
 }
 
 #[test]

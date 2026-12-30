@@ -41,6 +41,7 @@ fn a_moved_corona_takes_the_zones_of_its_new_place() {
         solid_meshes: Vec::new(),
         solid_set: p2_collision::MeshSet::default(),
         lamp_casters: Vec::new(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     };

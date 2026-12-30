@@ -29,6 +29,19 @@ fn initialized_capacity_sets_the_particle_pool_and_the_refill_rate() {
 }
 
 #[test]
+fn scale_keys_keep_script_order_and_distinct_defaults_for_missing_values() {
+    use PropertyValue::{Array, Float, Struct};
+
+    let props = EmitterProperties::from_lookup(|name| match name {
+        "SizeScale" => Some(Array(vec![Struct(vec![Float(0.75), Float(2.5)]), Struct(vec![Float(0.25)]), Struct(Vec::new())])),
+        "ColorScale" => Some(Array(vec![Struct(vec![Float(0.25)]), Struct(Vec::new())])),
+        _ => None,
+    });
+    assert_eq!(props.size_scale, [SizeKey { time: 0.75, size: 2.5 }, SizeKey { time: 0.25, size: 0.0 }, SizeKey { time: 0.0, size: 0.0 }]);
+    assert_eq!(props.color_scale, [ColorKey { time: 0.25, color: [255; 4] }, ColorKey { time: 0.0, color: [255; 4] }]);
+}
+
+#[test]
 fn lookup_overrides_defaults() {
     let lookup = |name: &str| match name {
         "MaxParticles" => Some(PropertyValue::Int(30)),

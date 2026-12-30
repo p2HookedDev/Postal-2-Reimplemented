@@ -78,7 +78,7 @@ pub(super) fn key(inputs: &BakeInputs, stamp: u64) -> u64 {
         hash_floats(&mut hash, &node.plane);
     }
     for caster in &collision.lamp_masked {
-        hash_floats(&mut hash, &[caster.cutoff]);
+        hash_floats(&mut hash, &[caster.cut.cutoff]);
         hash_floats(&mut hash, caster.triangles.as_flattened().as_flattened());
     }
     hash_surfaces(&mut hash, surfaces);

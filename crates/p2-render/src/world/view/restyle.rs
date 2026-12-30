@@ -1,5 +1,7 @@
 use super::*;
+use std::borrow::Cow;
 use std::collections::HashSet;
+use crate::world::level_collision::FixedCut;
 use bevy::asset::AssetId;
 use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting};
 
@@ -7,6 +9,21 @@ use crate::lighting::actor_light::{ActorLitMaterial, HardwareLighting};
 pub(crate) struct SwitchedLook {
     pub(crate) was: SectionView,
     pub(crate) now: SectionView,
+}
+
+impl FixedCut {
+    pub(crate) fn live(&self, animated: &AnimatedMaterials) -> Cow<'_, Self> {
+        let Some(key) = &self.switch else { return Cow::Borrowed(self) };
+        let Some(look) = animated.switched.get(&key.base.id()) else { return Cow::Borrowed(self) };
+        let was = look.was.under_skin(key.skin);
+        let mut now = look.now.under_skin(key.skin).into_owned();
+        now.alpha_mode = surface_alpha_mode(key.mode, was.alpha_mode, now.alpha_mode);
+        now.texture = Some(key.base.clone());
+        now.layers.params.mark_switchable();
+        let Some(mut cut) = now.caster_cut() else { return Cow::Borrowed(self) };
+        cut.switch.clone_from(&self.switch);
+        Cow::Owned(cut)
+    }
 }
 
 impl AnimatedMaterials {
@@ -63,6 +80,7 @@ pub(crate) fn restyle_switched(world: &mut bevy::ecs::world::World, looks: &Hash
     layered!(Blended, BlendedMaterial, OpaqueDecals);
     layered!(ActorLit, ActorLitMaterial, HardwareLighting);
     let Some(mut held) = world.get_resource_mut::<AnimatedMaterials>() else { return };
+    animated.switch_revision = animated.switch_revision.wrapping_add(1);
     for (&image, look) in looks {
         animated.switched.entry(image).and_modify(|held| held.now.clone_from(&look.now)).or_insert_with(|| look.clone());
     }
@@ -145,7 +163,7 @@ pub(crate) fn rebind_materials(world: &mut bevy::ecs::world::World, images: &Has
         ($material:ty) => {
             touch_drawing::<$material>(world, |m| {
                 let t = &m.extension;
-                base(&m.base) || [&t.detail, &t.flat_specular, &t.stage_0, &t.stage_1, &t.stage_2, &t.stage_3, &t.stage_4, &t.stage_5, &t.stage_6, &t.stage_7].into_iter().any(changed)
+                base(&m.base) || [&t.detail, &t.flat_specular].into_iter().chain(t.stage_images()).any(changed)
             });
         };
     }

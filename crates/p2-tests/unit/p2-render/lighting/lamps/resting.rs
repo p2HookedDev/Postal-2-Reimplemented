@@ -35,7 +35,7 @@ fn resting_lod_tracks_skin_overrides_on_the_original_section() {
         world.entity_mut(near).insert(MeshMaterial3d::<StandardMaterial>(skin));
         world.run_system(system).unwrap();
         let held = &world.resource::<RestingProps>().0;
-        assert_eq!(held.iter().map(|prop| (prop.entity, prop.caster.cut)).collect::<Vec<_>>(), expected.map(|cut| (near, Some(cut))).into_iter().collect::<Vec<_>>());
+        assert_eq!(held.iter().map(|prop| (prop.entity, prop.caster.cut.map(|cut| (cut.image, cut.cutoff)))).collect::<Vec<_>>(), expected.map(|cut| (near, Some(cut))).into_iter().collect::<Vec<_>>());
     };
     check(499.0, first.clone(), Some((original.id(), 0.25)));
     check(500.0, second, Some((replacement.id(), 0.75)));

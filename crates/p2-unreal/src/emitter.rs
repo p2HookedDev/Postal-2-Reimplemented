@@ -48,7 +48,7 @@ pub(crate) struct HostEmitters {
 #[derive(Debug, Default)]
 struct ActiveHold {
     reported_at: u64,
-    looked_at: u64,
+    counts: Option<u32>,
     until: u64,
     accept_dead_at: u64,
 }
@@ -241,10 +241,10 @@ fn own_emitters(store: &mut ObjectStore, actor: ObjectId, emitters: &[ObjectId])
 fn write_back(store: &mut ObjectStore, holds: &mut FxHashMap<ObjectId, ActiveHold>, tick: u64, report: &EmitterReport) {
     for p in &report.emitters {
         let hold = holds.entry(p.emitter).or_default();
-        if store.object(p.emitter).written() >= hold.looked_at {
+        let counts = store.particle_count_revision(p.emitter);
+        if hold.counts.replace(counts) != Some(counts) {
             hold.until = tick + REPORT_LAG_TICKS;
         }
-        hold.looked_at = store.stamp();
         if p.auto_disabled.is_some_and(|revision| revision != store.particle_disable_revision(p.emitter)) {
             continue;
         }

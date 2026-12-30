@@ -37,11 +37,15 @@ fn a_box_is_near_a_sphere_only_within_its_radius() {
     assert_eq!(point_bounds([[1.0, 2.0, 3.0, 9.0, 9.0]]), Bounds { min: Vector::new(1.0, 2.0, 3.0), max: Vector::new(1.0, 2.0, 3.0) });
 }
 
+fn fixed_cut(cutoff: f32) -> FixedCut {
+    FixedCut { switch: None, image: Handle::default(), cutoff, uv: Vec::new(), stage_size: None }
+}
+
 #[test]
 fn every_owner_gets_its_casters_and_a_joined_lamp_none() {
     let near = [[10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [10.0, 0.0, 5.0]];
     let leaf = [[900.0, 0.0, 0.0, 0.0, 0.0], [900.0, 5.0, 0.0, 1.0, 0.0], [900.0, 0.0, 5.0, 0.0, 1.0]];
-    let masked = [MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: vec![leaf] }];
+    let masked = [MaskedCaster { cut: fixed_cut(0.5), triangles: vec![leaf] }];
     let bake = lamp_bake(&[near], 1, &masked, &[Some(([0.0; 3], 100.0)), Some(([0.0; 3], 100.0)), None, Some(([900.0, 0.0, 0.0], 100.0))]);
     assert_eq!(bake.solid_casters().collect::<Vec<_>>(), [Some(vec![0, 1, 2]), Some(vec![0, 1, 2]), None, Some(vec![])]);
     assert_eq!((0..4).map(|lamp| bake.casters(lamp).map(|casters| casters.faces)).collect::<Vec<_>>(), [Some([0, 3, 3, 3, 3, 3, 3]), Some([3, 6, 6, 6, 6, 6, 6]), None, Some([6; 7])]);
@@ -53,16 +57,24 @@ fn a_stored_bake_restores_its_indices_and_masked_vertices() {
     let triangle = |x: f32| [[x, 0.0, 0.0], [x, 5.0, 0.0], [x, 0.0, 5.0]];
     let world: Vec<_> = [900.0, 10.0, 20.0, -30.0, 2000.0].map(triangle).to_vec();
     let leaf = |x: f32| [[x, 0.0, 0.0, 0.0, 0.0], [x, 5.0, 0.0, 1.0, 0.0], [x, 0.0, 5.0, 0.0, 1.0]];
-    let masked = [
-        MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: vec![leaf(5.0), leaf(950.0), leaf(-40.0)] },
-        MaskedCaster { image: Handle::default(), cutoff: 0.25, triangles: vec![leaf(1990.0), leaf(15.0)] },
+    let mut masked = [
+        MaskedCaster { cut: fixed_cut(0.5), triangles: vec![leaf(5.0), leaf(950.0), leaf(-40.0)] },
+        MaskedCaster { cut: fixed_cut(0.25), triangles: vec![leaf(1990.0), leaf(15.0)] },
     ];
     let fresh = lamp_bake(&world, world.len(), &masked, &[Some(([0.0; 3], 100.0)), Some(([2000.0, 0.0, 0.0], 50.0)), Some(([0.0; 3], 0.0))]);
     assert_eq!(fresh.masked_vertices.len(), 12 + 15, "the lamps' four triangles, then every one for the sun");
     assert_eq!(fresh.sun_masked().iter().map(|range| (range.group, range.first, range.count)).collect::<Vec<_>>(), [(0, 12, 9), (1, 21, 6)]);
     let stored = postcard::to_stdvec(&fresh).unwrap();
     let mut loaded: LampBake = postcard::from_bytes(&stored).unwrap();
+    assert!(loaded.masks.is_empty());
+    masked[1].cut.uv.push(p2_assets::UvModifier::Scaler { scale: [2.0, 3.0], offset: [0.0, 8.0] });
     loaded.restore(&world, world.len(), &masked);
+    assert_eq!(loaded.masks, [fixed_cut(0.5), masked[1].cut.clone()]);
+    assert_ne!(loaded.masks, fresh.masks);
+    for range in &loaded.masked_ranges {
+        let vertices = &loaded.masked_vertices[range.first as usize..(range.first + range.count) as usize];
+        assert!(vertices.iter().all(|vertex| vertex[5] == range.group as f32));
+    }
     assert_eq!(loaded.indices, fresh.indices);
     assert_eq!(loaded.masked_vertices, fresh.masked_vertices);
     assert_eq!(loaded.vertices, fresh.vertices);
@@ -141,7 +153,7 @@ fn a_sun_square_draws_every_triangle_its_footprint_along_the_light_touches_and_s
         .collect();
     triangles.sort_by_key(|triangle| triangle_cell(&triangle.map(Vec3::from)));
     let leaves = triangles.iter().rev().map(|triangle| triangle.map(|[x, y, z]| [x, y, z, 0.0, 0.0])).collect();
-    let bake = lamp_bake(&triangles, triangles.len(), &[MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: leaves }], &[]);
+    let bake = lamp_bake(&triangles, triangles.len(), &[MaskedCaster { cut: fixed_cut(0.5), triangles: leaves }], &[]);
     let leaves: Vec<[[f32; 3]; 3]> = bake.masked_vertices.as_chunks::<3>().0.iter().map(|corners| corners.map(|[x, y, z, ..]| [x, y, z])).collect();
     let square = place_squares(&sun_of(low_sun(), &[1024.0]), Vec3::ZERO, &[None; SUN_SQUARES])[0].unwrap();
     let mut near = SunNear::default();

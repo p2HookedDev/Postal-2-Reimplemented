@@ -3027,6 +3027,117 @@ fn a_long_combiner_chain_is_a_cycle_when_its_last_switch_returns_to_any_link() {
     }
 }
 
+fn assert_a_flat_loop_can_reopen(folder: &str, surfaces: impl FnOnce(&mut Paint, [i32; 2]) -> [i32; 2]) {
+    let mut p = Paint::new("FlatLoops");
+    let switch = p.mover("MaterialSwitch");
+    let [base, other] = [BASE, OWN].map(|alphas| p.texture("Still", alphas));
+    let select = p.object(switch, "Select", [("Material", other)]);
+    let [mix, both, plain] = [[base, select], [select, select], [base, other]].map(|sides| p.sum(sides, AlphaOperation::Material1));
+    let knot = p.package.object(p.combiner, "Knot");
+    for (side, child) in [("Material1", base), ("Material2", knot)] {
+        p.package.default_value(knot, side, DefaultValue::Object(child));
+    }
+    let [mixed, shared] = surfaces(&mut p, [mix, both]);
+    let (mut game, id) = open(folder, &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    let mut pick = |surface, choice| {
+        let mut choices = MaterialChoices::from_iter([(at(select), Some(at(choice)))]);
+        let (found, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, surface));
+        assert_eq!(reads.inputs, [(at(select), Some(at(choice)))]);
+        (found.unwrap(), reads.cycle)
+    };
+    let opened = pick(mixed, other);
+    assert_ne!(pick(mixed, plain), opened);
+    for (surface, choice) in [(mixed, other), (mixed, plain), (mixed, knot), (shared, other), (shared, plain)] {
+        assert!(!pick(surface, choice).1, "{surface} selects {choice}");
+    }
+    assert!(pick(mixed, mix).1, "the switch returns to its own Combiner");
+    assert_eq!(pick(mixed, other), opened);
+}
+
+#[test]
+fn a_loop_in_a_flat_colour_under_separate_opacity_is_a_cycle() {
+    assert_a_flat_loop_can_reopen("flat-loop-veiled", |p, colours| {
+        let veil = p.texture("Veil", OWN);
+        colours.map(|colour| p.shader("Veiled", colour, veil))
+    });
+}
+
+#[test]
+fn a_loop_in_a_flat_reflection_over_a_moving_colour_is_a_cycle() {
+    assert_a_flat_loop_can_reopen("flat-loop-panned", |p, shines| {
+        p.package.property(p.shader, "Specular", PropertyType::Object, 0);
+        let (panner, base) = (p.mover("TexPanner"), p.texture("Base", BASE));
+        let moving = p.moved(panner, base, PAN);
+        shines.map(|shine| p.object(p.shader, "Panned", [("Diffuse", moving), ("Specular", shine)]))
+    });
+}
+
+#[test]
+fn a_switch_on_an_unread_opacity_input_cannot_close_a_loop() {
+    let mut p = Paint::new("Unread");
+    let switch = p.mover("MaterialSwitch");
+    let [base, mask] = [BASE, OWN].map(|alphas| p.texture("Still", alphas));
+    let select = p.object(switch, "Select", [("Material", base)]);
+    let mix = p.sum([mask, select], AlphaOperation::Material1);
+    let surface = p.shader("Veiled", base, mix);
+    let (mut game, id) = open("unread-switch-loop", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    let mut choices = MaterialChoices::from_iter([(at(select), Some(at(mix)))]);
+    let (found, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, surface));
+    assert_eq!(found.unwrap().0.opacity, Some(Opacity::Texture(at(mask))));
+    assert_eq!(reads, SwitchReads::default());
+}
+
+#[test]
+fn a_flat_pair_ignores_an_unread_loop_and_a_switch_below_a_fixed_return() {
+    let mut p = Paint::new("Quiet");
+    let switch = p.mover("MaterialSwitch");
+    let [base, other, veil] = [BASE, OWN, OWN].map(|alphas| p.texture("Still", alphas));
+    let select = p.object(switch, "Select", [("Material", other)]);
+    let link = p.sum([other, select], AlphaOperation::Material1);
+    let unread = p.sum([base, link], AlphaOperation::Material1);
+    let knot = p.package.object(p.combiner, "Knot");
+    for (side, child) in [("Material1", select), ("Material2", knot)] {
+        p.package.default_value(knot, side, DefaultValue::Object(child));
+    }
+    let [skipped, fixed] = [unread, knot].map(|colour| p.shader("Veiled", colour, veil));
+    let (mut game, id) = open("flat-loop-quiet", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    for (surface, choice, inputs) in [(skipped, unread, Vec::new()), (fixed, other, vec![(at(select), Some(at(other)))])] {
+        let mut choices = MaterialChoices::from_iter([(at(select), Some(at(choice)))]);
+        let (found, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, surface));
+        assert!(found.unwrap().0.combine.is_some());
+        assert_eq!(reads, SwitchReads { inputs, cycle: false });
+    }
+}
+
+#[test]
+fn a_flat_loop_returns_through_a_nested_combiner_or_a_modifier_of_another_package() {
+    let mut p = Paint::new("Outer");
+    let switch = p.mover("MaterialSwitch");
+    let [base, veil] = [BASE, OWN].map(|alphas| p.texture("Still", alphas));
+    let select = p.object(switch, "Select", [("Material", base)]);
+    let link = p.sum([select, base], AlphaOperation::Material1);
+    let [nested, direct] = [("Nested", link), ("Direct", select)]
+        .map(|(name, second)| p.object(p.combiner, name, [("Material1", base), ("Material2", second)]));
+    let [chained, wrapped] = [nested, direct].map(|colour| p.shader("Veiled", colour, veil));
+    let mut inner = Paint::new("Inner");
+    let far = inner.package.import("Outer", ("Outer", "Combiner"), "Direct");
+    inner.blended(FrameBufferBlending::AlphaBlend, far);
+    let (mut game, id) = open("flat-loop-returns", &[&p, &inner]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    let modifier = game.export_by_path("Inner.Drawn").unwrap();
+    let cycles = [(chained, at(nested)), (wrapped, modifier)].map(|(surface, choice)| {
+        let mut choices = MaterialChoices::from_iter([(at(select), Some(choice))]);
+        let (found, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, surface));
+        assert!(found.is_some());
+        assert_eq!(reads.inputs, [(at(select), Some(choice))]);
+        reads.cycle
+    });
+    assert_eq!(cycles, [true; 2], "nested, then imported");
+}
+
 #[test]
 fn a_monitor_that_glows_with_its_own_picture_reflects_a_flat_texture() {
     let mut p = Paint::new("Monitor");

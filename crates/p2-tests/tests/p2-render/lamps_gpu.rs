@@ -194,6 +194,7 @@ fn render_with_ao(room: &Room, ao: Option<u8>) -> Drawn {
         solid_meshes: Vec::new(),
         solid_set: MeshSet::default(),
         lamp_casters: room.casters.iter().map(|triangle| triangle.map(unreal)).collect(),
+        bsp_opaque: Default::default(),
         lamp_masked: Vec::new(),
         fixtures: Vec::new(),
     };

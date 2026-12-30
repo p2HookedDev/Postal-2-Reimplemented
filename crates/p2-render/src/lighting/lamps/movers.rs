@@ -1,16 +1,17 @@
 use std::ops::Range;
 
 use bevy::app::{App, Plugin, PostUpdate};
-use bevy::asset::{AssetEvent, AssetEventSystems, AssetId, Assets, Handle, UntypedAssetId};
+use bevy::asset::{AssetEvent, AssetEventSystems, AssetId, Assets, UntypedAssetId};
 use bevy::camera::visibility::VisibilitySystems;
+use bevy::color::Alpha;
 use bevy::ecs::message::{MessageCursor, Messages};
 use bevy::ecs::schedule::IntoScheduleConfigs;
 use bevy::ecs::prelude::{Changed, DetectChanges, Entity, Local, Or, Query, RemovedComponents, Res, ResMut, Resource, With};
 use bevy::ecs::system::SystemParam;
 use bevy::image::Image;
 use bevy::material::AlphaMode;
-use bevy::pbr::{ExtendedMaterial, Material, MaterialExtension, MeshMaterial3d, StandardMaterial};
-use bevy::math::{Mat4, Vec3};
+use bevy::pbr::{ExtendedMaterial, Material, MeshMaterial3d, StandardMaterial};
+use bevy::math::{Mat4, Vec3, Vec4};
 use bevy::mesh::Mesh;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp};
@@ -27,7 +28,9 @@ use crate::world::blended::OpaqueDecals;
 use crate::world::components::{FollowActor, FollowBone};
 use crate::world::lightmapped::BakedLight;
 use crate::world::mesh_light::DynamicLit;
-use crate::world::view::{AnimatedMaterials, MaterialId};
+use crate::world::scene::caster_mode;
+use crate::world::shader_layers::divides;
+use crate::world::view::{AnimatedMaterials, MaterialId, MovingParts};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct MoverLit {
@@ -49,56 +52,66 @@ pub(super) struct MoverCaster {
     pub(super) world_from_mesh: Mat4,
     pub(super) joints: Option<Range<u32>>,
     pub(super) mover: u32,
-    pub(super) cut: Option<(AssetId<Image>, f32)>,
+    pub(super) cut: Option<CasterCut>,
 }
 
-fn section_cast(mode: AlphaMode, image: Option<AssetId<Image>>) -> Option<Option<(AssetId<Image>, f32)>> {
-    match (mode, image) {
-        (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) => Some(Some((image, cutoff))),
-        (AlphaMode::Opaque, _) | (AlphaMode::Mask(..=1.0), None) => Some(None),
-        _ => None,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CasterCut {
+    pub(super) image: AssetId<Image>,
+    pub(super) cutoff: f32,
+    pub(super) uv: [Vec4; 2],
+}
+
+pub(super) type CutKey = (AssetId<Image>, u32, [[u32; 4]; 2]);
+
+impl CasterCut {
+    pub(super) fn key(self) -> CutKey {
+        (self.image, self.cutoff.to_bits(), self.uv.map(|row| row.to_array().map(f32::to_bits)))
     }
 }
 
-type CastInputs = Option<(AlphaMode, Option<AssetId<Image>>)>;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SectionCast {
+    Skip,
+    Solid,
+    Masked(CasterCut),
+}
+
+type CastInputs = Option<SectionCast>;
 pub(super) type CastMaterials = FxHashMap<UntypedAssetId, CastInputs>;
 
-fn cast_inputs<M: Material + BaseOf>(id: AssetId<M>, store: Option<&Assets<M>>, animated: Option<&AnimatedMaterials>) -> CastInputs
+fn cast_inputs<M: Material + MovingParts>(id: AssetId<M>, store: Option<&Assets<M>>, animated: Option<&AnimatedMaterials>) -> CastInputs
 where
     MaterialId: From<AssetId<M>>,
 {
-    let base = store?.get(id)?.base_of();
-    // Diffuse stages leave the base texture unbound. The flat image they replace still holds the cutout.
-    let image = match (&base.base_color_texture, base.alpha_mode) {
-        (None, AlphaMode::Mask(..=1.0)) => animated.and_then(|held| held.stage_base(id.into())),
-        (texture, _) => texture.as_ref(),
+    let material = store?.get(id)?;
+    let (base, layers) = material.base_with_layers()?;
+    let cutoff = match caster_mode(base.alpha_mode, base.base_color.alpha()) {
+        AlphaMode::Opaque => return Some(SectionCast::Solid),
+        AlphaMode::Mask(cutoff @ ..=1.0) => cutoff,
+        _ => return Some(SectionCast::Skip),
     };
-    Some((base.alpha_mode, image.map(Handle::id)))
-}
-
-pub(super) trait BaseOf {
-    fn base_of(&self) -> &StandardMaterial;
-}
-
-impl BaseOf for StandardMaterial {
-    fn base_of(&self) -> &StandardMaterial {
-        self
+    if let Some((image, uv)) = material.staged_opacity() {
+        return Some(SectionCast::Masked(CasterCut { image, cutoff, uv }));
     }
-}
-
-impl<E: MaterialExtension> BaseOf for ExtendedMaterial<StandardMaterial, E> {
-    fn base_of(&self) -> &StandardMaterial {
-        &self.base
-    }
+    let image = base.base_color_texture.as_ref().or_else(|| animated?.stage_base(id.into()));
+    let Some(image) = image else { return Some(SectionCast::Solid) };
+    let uv = if let Some(layers) = layers.filter(|layers| divides(layers.base_u, layers.base_v)) {
+        [layers.base_u, layers.base_v]
+    } else {
+        let [a, d, b, e, c, f] = base.uv_transform.to_cols_array();
+        [Vec4::new(a, b, c, 0.0), Vec4::new(d, e, f, 0.0)]
+    };
+    Some(SectionCast::Masked(CasterCut { image: image.id(), cutoff, uv }))
 }
 
 #[derive(SystemParam)]
-pub(super) struct MaterialOf<'w, 's, M: Material + BaseOf> {
+pub(super) struct MaterialOf<'w, 's, M: Material + MovingParts> {
     handles: Query<'w, 's, &'static MeshMaterial3d<M>>,
     store: Option<Res<'w, Assets<M>>>,
 }
 
-impl<M: Material + BaseOf> MaterialOf<'_, '_, M>
+impl<M: Material + MovingParts> MaterialOf<'_, '_, M>
 where
     MaterialId: From<AssetId<M>>,
 {
@@ -113,7 +126,7 @@ where
 }
 
 #[derive(SystemParam)]
-pub(super) struct MaterialChanges<'w, 's, M: Material + BaseOf> {
+pub(super) struct MaterialChanges<'w, 's, M: Material + MovingParts> {
     given: Query<'w, 's, (), (Changed<MeshMaterial3d<M>>, Or<(With<FollowActor>, With<FollowBone>)>)>,
     taken: RemovedComponents<'w, 's, MeshMaterial3d<M>>,
     store: Option<Res<'w, Assets<M>>>,
@@ -121,7 +134,7 @@ pub(super) struct MaterialChanges<'w, 's, M: Material + BaseOf> {
     cursor: Local<'s, MessageCursor<AssetEvent<M>>>,
 }
 
-impl<M: Material + BaseOf> MaterialChanges<'_, '_, M>
+impl<M: Material + MovingParts> MaterialChanges<'_, '_, M>
 where
     MaterialId: From<AssetId<M>>,
 {
@@ -149,14 +162,18 @@ pub(super) struct SectionCasts<'w, 's> {
 }
 
 impl SectionCasts<'_, '_> {
-    pub(super) fn of(&self, entity: Entity) -> Option<Option<(AssetId<Image>, f32)>> {
+    pub(super) fn of(&self, entity: Entity) -> Option<Option<CasterCut>> {
         let held = self.animated.as_deref();
         let inputs = self.standard.inputs(entity, held)
             .or_else(|| self.lit.inputs(entity, held))
             .or_else(|| self.actor.inputs(entity, held))
             .or_else(|| self.baked.inputs(entity, held))
             .or_else(|| self.blended.inputs(entity, held));
-        inputs.map_or(Some(None), |(mode, image)| section_cast(mode, image))
+        match inputs.unwrap_or(SectionCast::Solid) {
+            SectionCast::Skip => None,
+            SectionCast::Solid => Some(None),
+            SectionCast::Masked(cut) => Some(Some(cut)),
+        }
     }
 
     pub(super) fn materials(&self, entity: Entity) -> impl Iterator<Item = (UntypedAssetId, CastInputs)> {

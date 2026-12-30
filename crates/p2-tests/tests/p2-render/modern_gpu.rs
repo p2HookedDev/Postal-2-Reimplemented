@@ -12,7 +12,10 @@ use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Camera, Camera3d};
 use bevy::color::LinearRgba;
-use bevy::ecs::world::World;
+use bevy::ecs::entity::Entity;
+use bevy::ecs::query::With;
+use bevy::ecs::system::Commands;
+use bevy::ecs::world::{CommandQueue, World};
 use bevy::image::Image;
 use bevy::material::AlphaMode;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
@@ -27,16 +30,21 @@ use p2_render::lighting::actor_light::{ActorLitMaterial, HardwareLightUniform, H
 use p2_render::world::mesh_light::{DynamicLit, MeshLitMaterial};
 use bevy::light::AmbientLight;
 use p2_handoff::ObjectId;
-use p2_assets::LightMap;
+use p2_assets::{ColorOperation, LightMap, Model, ModelPolygon};
+use p2_bevy_assets::library::{Game, Library};
 use p2_host::settings::{MODERN_AO, MODERN_CONTACT_SHADOWS, MODERN_GRAPHICS, Settings};
 use p2_render::lighting::lamps::grid::{ShadowSurface, Sides};
 use p2_render::world::lightmapped::{BakedLight, LightmappedMaterial, LightmappedPlugin};
 use p2_math::Rotator;
+use p2_package::PackageId;
+use p2_render::effects::animated_images::AnimatedImages;
+use p2_render::world::level::{MaterialCache, MaterialSwitches, PendingAssets, bsp_groups, bsp_models, switch_materials, switched_images};
 use p2_render_cpu::{LightEffect, MeshLight};
 use p2_render::lighting::actor_light::LightEnvironment;
 use p2_render::lighting::lamps::LampsPlugin;
-use p2_render::world::view::{FollowActor, MOVER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
+use p2_render::world::view::{AnimatedMaterials, FollowActor, MOVER_LAYER, SUN_VIEW_LAYER, SceneView, ShownScene};
 use p2_render::world::world_pass::{WorldCamera, WorldPassPlugin};
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 use rustc_hash::FxHashMap;
 
 const SUN_LESS: f32 = 0.3;
@@ -47,6 +55,7 @@ const CASTER_HALF: f32 = 3.0;
 const CASTER_HEIGHT: f32 = 5.0;
 
 const CLEAR: u8 = 43;
+const BGRA8: u8 = 5;
 
 fn quad(half: f32, z: f32, light: f32) -> Mesh {
     common::quad(half, z, [light, light, light, 1.0])
@@ -346,12 +355,16 @@ fn stationary_cutout_recasts_after_threshold_image_and_pixel_changes() {
             TextureDimension::D2, vec![255, 255, 255, alpha], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default(),
         ))
     });
-    for (index, cutoff, pixels, shadow) in [
-        (0, 0.25, None, true),
-        (0, 0.75, None, false),
-        (1, 0.75, None, true),
-        (1, 0.75, Some(0), false),
-        (1, 0.75, Some(255), true),
+    for (index, cutoff, tint, pixels, shadow) in [
+        (0, 0.25, 1.0, None, true),
+        (0, 0.75, 1.0, None, false),
+        (1, 0.75, 1.0, None, true),
+        (1, 0.75, 1.0, Some(0), false),
+        (1, 0.75, 1.0, Some(255), true),
+        (1, 0.75, 0.5, None, false),
+        (1, 0.75, 1.0, None, true),
+        (0, 0.25, 0.5, None, true),
+        (0, 0.25, 0.375, None, false),
     ] {
         let mask: &Handle<Image> = &masks[index];
         if let Some(alpha) = pixels {
@@ -360,12 +373,221 @@ fn stationary_cutout_recasts_after_threshold_image_and_pixel_changes() {
         } else {
             let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
             let mut base = materials.get_mut(&caster).unwrap();
+            base.base_color = LinearRgba::new(1.0, 1.0, 1.0, tint).into();
             base.base_color_texture = Some(mask.clone());
             base.alpha_mode = AlphaMode::Mask(cutoff);
         }
         let (under, beside) = under_and_beside(&settled_ground(&mut app, SIZE));
         let correct = if shadow { under.saturating_add(10) < beside } else { under.abs_diff(beside) <= 2 };
-        assert!(beside > 20 && correct, "mask {index} cutoff {cutoff} pixel update {pixels:?}: expected shadow {shadow}, under {under}, beside {beside}");
+        assert!(beside > 20 && correct, "mask {index} cutoff {cutoff} tint {tint} pixel update {pixels:?}: expected shadow {shadow}, under {under}, beside {beside}");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn stationary_cutout_recasts_after_uv_only_changes() {
+    use bevy::image::ImageSampler;
+    use bevy::math::{Affine2, Vec2};
+
+    let (mut app, caster) = ground_scene(1, Ground::Actor, SIZE);
+    let mut image = Image::new(
+        Extent3d { width: 2, height: 1, depth_or_array_layers: 1 },
+        TextureDimension::D2, vec![255, 255, 255, 0, 255, 255, 255, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::nearest();
+    let mask = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    {
+        let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let mut base = materials.get_mut(&caster).unwrap();
+        base.base_color_texture = Some(mask);
+        base.alpha_mode = AlphaMode::Mask(0.5);
+    }
+    for (u, shadow) in [(0.25, false), (0.75, true), (0.25, false)] {
+        let uv = Affine2::from_cols(Vec2::ZERO, Vec2::ZERO, Vec2::new(u, 0.5));
+        app.world_mut().resource_mut::<Assets<StandardMaterial>>().get_mut(&caster).unwrap().uv_transform = uv;
+        let (under, beside) = under_and_beside(&settled_ground(&mut app, SIZE));
+        let correct = if shadow { under.saturating_add(10) < beside } else { under.abs_diff(beside) <= 2 };
+        assert!(beside > 20 && correct, "u {u}: expected shadow {shadow}, under {under}, beside {beside}");
+    }
+}
+
+fn open_fences(package: &PackageBuilder, tag: &str) -> (Game, PackageId) {
+    let system = package.write_to_temp(tag).unwrap();
+    std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+    let mut library = Library::new(None);
+    let (game, id) = library.open(system.parent().unwrap(), "System/Fences.u").unwrap();
+    (game.clone(), id)
+}
+
+fn plate_scene(game: &mut Game, cache: &MaterialCache, (id, material): (PackageId, i32), texel: f32) -> (App, Handle<Image>) {
+    let (mut app, _) = ground_scene(1, Ground::Actor, SIZE);
+    let world = app.world_mut();
+    let mover = world.query_filtered::<Entity, With<FollowActor>>().single(world).unwrap();
+    world.despawn(mover);
+
+    let positions = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[x, y]| [x * CASTER_HALF, y * CASTER_HALF, CASTER_HEIGHT]).to_vec();
+    let plate = [ModelPolygon { node: 0, surface: 0, material, poly_flags: 0, normal: [0.0, 0.0, 1.0], positions, uvs: vec![[texel, 0.5]; 4] }];
+    let (model, mut meshes) = (Model::default(), Assets::default());
+    let mut pending = PendingAssets::new(&meshes, world.resource(), &Assets::default());
+    let parts = bsp_models(game, &mut pending, cache, id, &model, &bsp_groups(&model, &plate, None));
+    pending.insert(&mut meshes, &mut world.resource_mut::<Assets<Image>>(), &mut Assets::default(), &mut AnimatedImages::default());
+    assert_eq!(parts.masked_casters.len(), 1, "the plate is not a masked caster");
+    let base = parts.models[0].sections[0].texture.clone().unwrap();
+    let mut level = common::level_casting(&[]);
+    level.0.as_mut().and_then(Arc::get_mut).unwrap().lamp_masked = parts.masked_casters;
+    app.insert_resource(level);
+    (app, base)
+}
+
+fn check_plate(app: &mut App, name: &str, shadow: bool) -> u8 {
+    let (under, beside) = under_and_beside(&settled_ground(app, SIZE));
+    let correct = if shadow { under.saturating_add(10) < beside } else { under.abs_diff(beside) <= 2 };
+    assert!(beside > 20 && correct, "{name}: expected shadow {shadow}, under {under}, beside {beside}");
+    beside
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fixed_cutout_casts_through_its_scaled_coordinates() {
+    const COORDS_UNCHANGED: u8 = 13;
+    let mut p = PackageBuilder::new("Fences");
+    let [texture, scaler] = ["Texture", "TexScaler"].map(|class| p.class(class, None));
+    for (class, property, kind) in [
+        (texture, "Format", PropertyType::Byte),
+        (texture, "bMasked", PropertyType::Bool),
+        (scaler, "Material", PropertyType::Object),
+        (scaler, "TexCoordSource", PropertyType::Byte),
+        (scaler, "UScale", PropertyType::Float),
+    ] {
+        p.property(class, property, kind, 0);
+    }
+    let fence = p.texture(texture, "Fence", vec![([2, 1], vec![255, 255, 255, 0, 255, 255, 255, 255])]);
+    p.default_value(fence, "Format", DefaultValue::Byte(BGRA8));
+    p.default_value(fence, "bMasked", DefaultValue::Bool(true));
+    let [to_clear, to_opaque] = [("ToClear", 3.0), ("ToOpaque", 1.0 / 3.0)].map(|(name, scale)| {
+        let scaled = p.object(scaler, name);
+        p.default_value(scaled, "Material", DefaultValue::Object(fence));
+        p.default_value(scaled, "TexCoordSource", DefaultValue::Byte(COORDS_UNCHANGED));
+        p.default_value(scaled, "UScale", DefaultValue::Float(scale));
+        scaled
+    });
+    let (mut game, id) = open_fences(&p, "render-fixed-cutout/System");
+
+    for (name, material, texel, shadow) in [("unscaled", fence, 1.5, true), ("scaled to clear", to_clear, 1.5, false), ("scaled to opaque", to_opaque, 0.5, true)] {
+        let (mut app, _) = plate_scene(&mut game, &MaterialCache::default(), (id, material), texel);
+        check_plate(&mut app, name, shadow);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fixed_cutout_can_arrive_after_the_atlas_stops_waiting_for_images() {
+    let mut p = PackageBuilder::new("Fences");
+    let texture = p.class("Texture", None);
+    p.property(texture, "Format", PropertyType::Byte, 0);
+    p.property(texture, "bMasked", PropertyType::Bool, 0);
+    let fence = p.texture(texture, "Fence", vec![([1, 1], vec![255; 4])]);
+    p.default_value(fence, "Format", DefaultValue::Byte(BGRA8));
+    p.default_value(fence, "bMasked", DefaultValue::Bool(true));
+    let (mut game, id) = open_fences(&p, "render-late-fixed-cutout/System");
+    let (mut app, mask) = plate_scene(&mut game, &MaterialCache::default(), (id, fence), 0.5);
+    let pixels = app.world_mut().resource_mut::<Assets<Image>>().remove(mask.id()).unwrap();
+    for _ in 0..260 {
+        common::update_and_wait(&mut app);
+    }
+    let lit = check_plate(&mut app, "no mask yet", false);
+    app.world_mut().resource_mut::<Assets<Image>>().insert(mask.id(), pixels).unwrap();
+    let beside = check_plate(&mut app, "late mask", true);
+    assert!(beside.abs_diff(lit) <= 2);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fixed_cutout_follows_switches_loaded_on_masked_opaque_and_blended_materials() {
+    check_switch("High", "render-switched-cutout/System");
+    check_switch("Haze", "render-switched-solid/System");
+    check_switch("Glass", "render-switched-blended/System");
+}
+
+fn check_switch(saved: &str, tag: &str) {
+    const HAZE: [u8; 4] = [255, 255, 255, 128];
+    const TAR: [u8; 4] = [20, 20, 20, 128];
+    let mut p = PackageBuilder::new("Fences");
+    let [texture, combiner, blend, switch] = ["Texture", "Combiner", "FinalBlend", "MaterialSwitch"].map(|class| p.class(class, None));
+    for (class, property, kind) in [
+        (texture, "Format", PropertyType::Byte),
+        (texture, "bAlphaTexture", PropertyType::Bool),
+        (combiner, "Material1", PropertyType::Object),
+        (combiner, "Material2", PropertyType::Object),
+        (combiner, "Mask", PropertyType::Object),
+        (combiner, "CombineOperation", PropertyType::Byte),
+        (blend, "Material", PropertyType::Object),
+        (blend, "AlphaTest", PropertyType::Bool),
+        (blend, "AlphaRef", PropertyType::Byte),
+        (switch, "Material", PropertyType::Object),
+    ] {
+        p.property(class, property, kind, 0);
+    }
+    let [haze, tar, solid, glass] = [("Haze", HAZE), ("Tar", TAR), ("Solid", [255; 4]), ("Glass", HAZE)].map(|(name, texel)| {
+        let picture = p.texture(texture, name, vec![([1, 1], texel.to_vec())]);
+        p.default_value(picture, "Format", DefaultValue::Byte(BGRA8));
+        picture
+    });
+    p.default_value(glass, "bAlphaTexture", DefaultValue::Bool(true));
+    let sum = p.object(combiner, "Sum");
+    for (input, material) in [("Material1", haze), ("Material2", tar), ("Mask", solid)] {
+        p.default_value(sum, input, DefaultValue::Object(material));
+    }
+    p.default_value(sum, "CombineOperation", DefaultValue::Byte(ColorOperation::Add as u8));
+    let [high, _, _, staged] = [("High", haze, 191), ("Low", haze, 63), ("Painted", tar, 191), ("Staged", sum, 191)].map(|(name, material, alpha)| {
+        let tested = p.object(blend, name);
+        p.default_value(tested, "Material", DefaultValue::Object(material));
+        p.default_value(tested, "AlphaTest", DefaultValue::Bool(true));
+        p.default_value(tested, "AlphaRef", DefaultValue::Byte(alpha));
+        tested
+    });
+    let swap = p.object(switch, "Swap");
+    let first = match saved {
+        "High" => high,
+        "Glass" => glass,
+        "Haze" => haze,
+        _ => unreachable!(),
+    };
+    p.default_value(swap, "Material", DefaultValue::Object(first));
+    let (mut game, id) = open_fences(&p, tag);
+    let mut unused = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    assert!(MaterialCache::default().images(&mut game, &mut unused, id, staged).unwrap().stages.is_some());
+
+    let cache = MaterialCache::default();
+    let (mut app, base) = plate_scene(&mut game, &cache, (id, swap), 0.5);
+    app.init_resource::<AnimatedMaterials>();
+    let mut switches = MaterialSwitches::default();
+    let registered = switched_images(&mut game, &cache);
+    assert_eq!(registered.len(), 1);
+    switches.extend(registered);
+    let lit = check_plate(&mut app, saved, saved == "Haze");
+    for (choice, texel, shadow) in [
+        ("Low", Some(HAZE), true),
+        ("High", Some(HAZE), false),
+        ("Painted", Some(TAR), false),
+        ("Staged", None, true),
+        ("High", Some(HAZE), false),
+        ("Haze", Some(HAZE), true),
+        ("Glass", Some(HAZE), false),
+        ("Low", Some(HAZE), true),
+    ] {
+        let world = app.world_mut();
+        let mut queue = CommandQueue::default();
+        let mut images = world.remove_resource::<Assets<Image>>().unwrap();
+        let changes = vec![("Fences.Swap".into(), Some(format!("Fences.{choice}")))];
+        switch_materials(&mut game, &mut switches, &mut images, &mut Commands::new(&mut queue, world), changes);
+        if let Some(texel) = texel {
+            assert_eq!(images.get(&base).unwrap().data.as_deref(), Some(&texel[..]), "{choice}");
+        }
+        world.insert_resource(images);
+        queue.apply(world);
+        let beside = check_plate(&mut app, choice, shadow);
+        assert!(beside.abs_diff(lit) <= 2, "{choice}: the open ground changed from {lit} to {beside}");
     }
 }
 

@@ -399,7 +399,7 @@ impl PreparedScene {
         let (bsp, hud, bsp_assets) = bsp.join().map_err(|_| LoadError::Panicked { package: package.to_owned() })?;
         let BspBuilt { parts, drawn, polygons, reads } = bsp;
         game.merge_texture_reads(reads);
-        let BspParts { mut models, mut sky_models, textured, lit, min, max, atlases, masked_casters: mut lamp_masked_all, shadow_surfaces } =
+        let BspParts { mut models, mut sky_models, textured, lit, min, max, atlases, bsp_opaque, masked_casters: mut lamp_masked_all, shadow_surfaces } =
             parts.ok_or_else(|| LoadError::NoPolygons { name: name.clone() })?;
         t.merge(bsp_assets);
         for (atlas, handle) in model.light_map_textures.iter().zip(&atlases).filter(|(atlas, _)| !atlas.has_texels()) {
@@ -439,7 +439,7 @@ impl PreparedScene {
             sky,
             start: start.map(|(location, rotation)| (Vec3::from(to_bevy(location)), rotation.yaw)),
             collision: Some(static_collision(
-                model,
+                (model, bsp_opaque),
                 static_terrains,
                 collisions,
                 solid_meshes,

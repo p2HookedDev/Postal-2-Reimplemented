@@ -23,18 +23,45 @@ fn the_static_pipelines_step_over_the_bakes_vertices() {
 }
 
 #[test]
-fn a_tile_record_holds_the_faces_view_and_its_placing_and_a_body_record_the_casters_transform_cutoff_and_first_joint() {
+fn a_tile_record_holds_the_faces_view_and_its_placing_and_a_body_record_the_casters_transform_cutoff_first_joint_and_uv_rows() {
     let tile_at = tile_record(TileView::Lamp { at: Vec3::new(1.0, 2.0, 3.0), radius: 108.0 }, 4, [0.25, 0.5, -0.75, 0.125]);
     assert_eq!(size_of_val(&tile_at), TILE_RECORD_SIZE as usize);
     let tile_at = tile_at.as_flattened();
     assert_eq!(&tile_at[..12], FACE_AXES[4].map(|[a, b, c]| [a, b, c, 0.0]).as_flattened());
     assert_eq!(tile_at[12..16], [1.0, 2.0, 3.0, 1.0 / 108.0]);
     assert_eq!(tile_at[20..24], [0.25, 0.5, -0.75, 0.125]);
-    let caster = MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::new(4.0, 5.0, 6.0)), joints: Some(7..9), mover: 0, cut: Some((AssetId::default(), 0.5)) };
+    let uv = [Vec4::new(1.0, -2.0, 3.0, -4.0), Vec4::new(5.0, 6.0, -7.0, 8.0)];
+    let cut = Some(CasterCut { image: AssetId::default(), cutoff: 0.5, uv });
+    let caster = MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::new(4.0, 5.0, 6.0)), joints: Some(7..9), mover: 0, cut };
     let body = body_record(&caster, 3);
     assert_eq!(size_of_val(&body), BODY_SIZE as usize);
     assert_eq!(body[12..15], [4.0, 5.0, 6.0]);
     assert_eq!(body[16..18], [0.5, 3.0]);
+    assert_eq!(body[20..], [1.0, -2.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0]);
+    assert_eq!(body_record(&MoverCaster { cut: None, ..caster }, 3)[16..18], [0.0, 3.0]);
+}
+
+#[test]
+fn fixed_masks_use_the_drawn_image_size_and_keep_the_divisor() {
+    use p2_assets::{TexCoordCount, UvModifier};
+
+    let mut mask = FixedCut { switch: None, image: Handle::default(), cutoff: 0.25, uv: Vec::new(), stage_size: None };
+    let plain = fixed_record(&mask, 0.0, [128.0, 64.0]);
+    assert_eq!(size_of_val(&plain) as f64, shader_const(SHADER, "MASK_BYTES"));
+    assert_eq!(plain, [[0.25, 0.0, 0.0, 0.0], Vec4::X.to_array(), Vec4::Y.to_array()]);
+    mask.uv.push(UvModifier::Scaler { scale: [2.0, 4.0], offset: [16.0, -8.0] });
+    let flat = fixed_record(&mask, 0.0, [128.0, 64.0]);
+    assert_eq!(flat[1..], [[0.5, 0.0, 0.125, 0.0], [0.0, 0.25, -0.125, 0.0]]);
+    mask.stage_size = Some([32.0, 16.0]);
+    let staged = fixed_record(&mask, 0.0, [128.0, 64.0]);
+    assert_eq!(staged[1..], [[0.5, 0.0, 0.5, 0.0], [0.0, 0.25, -0.5, 0.0]]);
+
+    let mut planes = Mat4::IDENTITY.to_cols_array_2d();
+    planes[0][2] = 0.5;
+    planes[1][2] = -0.25;
+    mask.uv = vec![UvModifier::Matrix { planes }, UvModifier::Projected { count: TexCoordCount::Three }];
+    let projected = fixed_record(&mask, 0.0, [128.0, 64.0]);
+    assert_eq!(projected[1..], [[1.0, 0.0, 0.0, 0.5], [0.0, 1.0, 0.0, -0.25]]);
 }
 
 #[test]
@@ -80,6 +107,80 @@ fn atlas_restart_drops_square_membership_even_when_the_new_map_is_empty() {
 }
 
 #[test]
+fn restored_fixed_masks_reapply_the_live_switch_and_the_placed_skin() {
+    use bevy::asset::Assets;
+    use bevy::material::AlphaMode;
+    use crate::world::level_collision::FixedSwitch;
+    use crate::world::scene::SectionView;
+    use crate::world::shader_layers::SkinColor;
+    use crate::world::view::SwitchedLook;
+    use super::super::atlas::lamp_bake;
+
+    let mut images = Assets::<Image>::default();
+    let [base, initial] = [(); 2].map(|()| images.add(Image::default()));
+    let initial_mode = AlphaMode::Mask(0.25);
+    let coat = SkinColor { color: [255, 255, 255, 128], ..Default::default() };
+    let mut bake = lamp_bake(&[], 0, &[], &[]);
+    bake.masks = [None, Some(coat)].map(|skin| FixedCut {
+        image: initial.clone(), cutoff: 0.25, uv: Vec::new(), stage_size: Some([4.0, 2.0]),
+        switch: Some(FixedSwitch { base: base.clone(), mode: initial_mode, skin }),
+    }).into();
+    let bake = Arc::new(bake);
+    let mut inputs = MaskInputs::default();
+    let mut animated = AnimatedMaterials::default();
+    inputs.extract(&bake, Some(&animated));
+    assert_eq!(inputs.cuts, bake.masks);
+    assert!(inputs.pending.is_empty());
+
+    let section = |alpha_mode| SectionView { alpha_mode, ..SectionView::textured(Handle::default(), None) };
+    for (mode, expected) in [
+        (AlphaMode::Mask(0.375), [0.375, 0.375 * 255.0 / 128.0]),
+        (AlphaMode::Blend, [2.0; 2]),
+        (AlphaMode::Opaque, [0.0; 2]),
+        (AlphaMode::Mask(0.75), [0.75, 2.0]),
+    ] {
+        animated.switched.insert(base.id(), SwitchedLook { was: section(initial_mode), now: section(mode) });
+        animated.switch_revision += 1;
+        inputs.extract(&bake, Some(&animated));
+        assert_eq!(inputs.pending, [0, 1].map(|index| (index, MaskRefresh::Compare)).into_iter().collect());
+        for (cut, cutoff) in inputs.cuts.iter().zip(expected) {
+            assert_eq!(cut.image, base);
+            assert!((cut.cutoff - cutoff).abs() < 1e-6, "{mode:?} {cut:?}");
+            assert!(cut.stage_size.is_none());
+        }
+        inputs.pending.clear();
+        inputs.extract(&bake, Some(&animated));
+        assert!(inputs.pending.is_empty());
+        let replacement = Arc::new((*bake).clone());
+        let mut restored = MaskInputs::default();
+        restored.extract(&bake, None);
+        restored.extract(&replacement, Some(&animated));
+        assert_eq!(restored.cuts, inputs.cuts);
+    }
+    inputs.extract(&bake, None);
+    assert_eq!(inputs.cuts, bake.masks);
+}
+
+#[test]
+fn one_changed_group_leaves_other_casts_of_the_same_image_alone() {
+    use ShadowTile::{Lamp, Movers, Still};
+
+    let mut cube = CubeAtlasState::default();
+    let tile = Tile { corner: Default::default(), side: SMALLEST_SIDE };
+    cube.held.push((7, tile));
+    cube.sun_movers = 3;
+    let view = TileView::Lamp { at: Vec3::ZERO, radius: 100.0 };
+    cube.sun[..2].fill(Some(view));
+    let tiles = [Lamp(7, 0), Lamp(7, 1), Still(0), Still(1), Movers(0), Movers(1)];
+    let masks = [Some(1), Some(0), Some(1), Some(0), Some(1), None];
+    cube.record_masks(&tiles, (0..).zip(masks.map(|fixed| MaskUse { image: AssetId::default(), fixed })));
+    cube.invalidate_masks(|used| used.fixed == Some(1));
+    assert_eq!(cube.retry, [(7, 0, tile)]);
+    assert_eq!(cube.sun[..2], [None, Some(view)]);
+    assert_eq!(cube.sun_retry, 1);
+}
+
+#[test]
 fn rewriting_a_mask_redraws_only_the_tiles_still_using_it() {
     use bevy::asset::Assets;
     use bevy::ecs::world::World;
@@ -100,12 +201,14 @@ fn rewriting_a_mask_redraws_only_the_tiles_still_using_it() {
     cube.sun[1] = Some(view);
     cube.sun_movers = 3;
     let draws = [Lamp(7, 0), Lamp(7, 1), Still(0), Still(1), Movers(0), Movers(1)];
-    cube.record_masks(&draws, (0..6).map(|i| (i, a.id())));
-    cube.record_masks(&[Lamp(7, 1), Still(1), Movers(1)], [(0, b.id()), (2, b.id())].into_iter());
+    let used = |image: &Handle<Image>| MaskUse { image: image.id(), fixed: None };
+    cube.record_masks(&draws, (0..6).map(|i| (i, used(&a))));
+    cube.record_masks(&[Lamp(7, 1), Still(1), Movers(1)], [(0, used(&b)), (2, used(&b))].into_iter());
 
     let mut render = World::new();
     render.insert_resource(cube);
     render.insert_resource(main);
+    render.init_resource::<CasterShare>();
     let extract = render.register_system(invalidate_changed_masks);
     render.resource_mut::<MainWorld>().resource_mut::<Messages<AssetEvent<Image>>>().write(AssetEvent::Modified { id: a.id() });
     render.run_system(extract).unwrap();
@@ -117,7 +220,7 @@ fn rewriting_a_mask_redraws_only_the_tiles_still_using_it() {
         cube.retry.clear();
         cube.sun_retry = 0;
         cube.sun[0] = Some(view);
-        cube.record_masks(&[Still(0)], [(0, a.id())].into_iter());
+        cube.record_masks(&[Still(0)], [(0, used(&a))].into_iter());
     }
     render.resource_mut::<MainWorld>().resource_mut::<AnimatedImages>().stepped.push(b.id());
     render.run_system(extract).unwrap();
@@ -145,7 +248,11 @@ fn a_stationary_mover_redraws_its_shadow_when_only_the_cutout_changes() {
     movers.lit.push(MoverLit { mover: 0, lamp: 0, center: Vec3::X * 32.0, half: Vec3::ONE });
     movers.casters.push(MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::IDENTITY, joints: None, mover: 0, cut: None });
     let changed = Changed { movers: true, resting: false };
-    for cut in [None, Some((a.id(), 0.25)), Some((a.id(), 0.75)), Some((b.id(), 0.75)), None] {
+    let still = [Vec4::X, Vec4::Y];
+    let shifted = [Vec4::new(1.0, 0.0, 0.5, 0.0), Vec4::Y];
+    let projected = [shifted[0], Vec4::new(0.0, 1.0, 0.0, 0.25)];
+    let cut = |image: &Handle<Image>, cutoff, uv| Some(CasterCut { image: image.id(), cutoff, uv });
+    for cut in [None, cut(&a, 0.25, still), cut(&a, 0.75, still), cut(&b, 0.75, still), cut(&b, 0.75, shifted), cut(&b, 0.75, projected), None] {
         movers.casters[0].cut = cut;
         assert_eq!(cube.faces_due(&bake, &movers, &[], changed), [(0, 0, tile)], "{cut:?}");
         assert!(cube.moved.contains(&0));

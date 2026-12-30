@@ -78,7 +78,7 @@ impl Resolved {
         if span.words > 0 {
             match self.drawn_words.get(span.word as usize) {
                 Some(Stamp::Written) => {}
-                Some(Stamp::ParticleDisabled) if span.words == 1 && span.heaps == 0 => return Stamp::ParticleDisabled,
+                Some(&kind) if span.words == 1 && span.heaps == 0 => return kind,
                 _ => return Stamp::Drawn,
             }
         }
@@ -94,16 +94,27 @@ fn drawn_flags(slot_of: &impl Fn(&str) -> Option<usize>, fields: &[Field], nativ
         [] => slot_of(drawn.declared().name),
         _ => drawn.slot_among(natives, fields.len()),
     };
+    let emitter = kinds & (1 << Kind::ParticleEmitter as u32) != 0;
     for &drawn in DRAWN.iter() {
         let Some(field) = slot(drawn).and_then(|i| fields.get(i)) else { continue };
         let span = Span::of(field);
         if let Some(flags) = words.get_mut(span.word as usize..(span.word + span.words) as usize) {
             let particle_disabled = drawn.id() == crate::classes::ParticleEmitter::Disabled.id()
-                && kinds & (1 << Kind::ParticleEmitter as u32) != 0 && field.shape == Shape::Bool && field.dim == 1;
+                && emitter && field.shape == Shape::Bool && field.dim == 1;
             flags.fill(if particle_disabled { Stamp::ParticleDisabled } else { Stamp::Drawn });
         }
         if let Some(flags) = heaps.get_mut(span.heap as usize..(span.heap + span.heaps) as usize) {
             flags.fill(true);
+        }
+    }
+    if emitter {
+        use crate::classes::ParticleEmitter as P;
+        for count in [P::ActiveParticles, P::ParticleIndex] {
+            if let Some(field) = slot(count.erase()).and_then(|i| fields.get(i))
+                && field.shape == Shape::Int && field.dim == 1
+            {
+                words[field.word as usize] = Stamp::ParticleCounts;
+            }
         }
     }
     (words.into(), heaps.into())

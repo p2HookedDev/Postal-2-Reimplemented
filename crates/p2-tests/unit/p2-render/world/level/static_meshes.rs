@@ -1,5 +1,8 @@
 use bevy::asset::Assets;
-use p2_assets::{ColorOperation, CombineOps};
+use bevy::ecs::prelude::{Commands, World};
+use bevy::ecs::world::CommandQueue;
+use bevy::image::Image;
+use p2_assets::{ColorOperation, CombineOps, UvModifier};
 use p2_bevy_assets::library::Library;
 use p2_test_package::{DefaultValue, PackageBuilder, PropertyType};
 
@@ -60,6 +63,14 @@ impl Statics {
     }
 }
 
+fn choose(world: &mut World, game: &mut Game, switches: &mut MaterialSwitches, (switch, choice): (&str, &str)) {
+    let mut queue = CommandQueue::default();
+    let mut images = world.remove_resource::<Assets<Image>>().unwrap();
+    switch_materials(game, switches, &mut images, &mut Commands::new(&mut queue, world), vec![(switch.into(), Some(choice.into()))]);
+    world.insert_resource(images);
+    queue.apply(world);
+}
+
 fn path(material: &str) -> SkinMaterial {
     SkinMaterial::Path(material.into())
 }
@@ -78,25 +89,256 @@ fn placed() -> MeshPlacing<Option<String>> {
 }
 
 #[test]
-fn placed_sections_share_shadow_triangles_only_with_the_same_picture_and_threshold() {
+fn placed_sections_share_shadow_triangles_only_with_the_same_picture_threshold_and_coordinates() {
     let mesh = mesh_with(1);
     let mut section = static_mesh_to_meshes(&mesh).remove(0);
     let mut parts = StaticParts::default();
     let mut images = Assets::default();
-    let [a, b] = [(); 2].map(|()| images.add(bevy::image::Image::default()));
-    for (index, (image, alpha)) in [(&a, 63), (&a, 191), (&b, 63), (&a, 63)].into_iter().enumerate() {
+    let [a, b] = [(); 2].map(|()| images.add(Image::default()));
+    let scaled = UvModifier::Scaler { scale: [2.0, 3.0], offset: [0.0; 2] };
+    let cases = [(&a, 63, None), (&a, 191, None), (&b, 63, None), (&a, 63, None), (&a, 63, Some(scaled)), (&a, 63, Some(scaled))];
+    for (index, (image, alpha, modifier)) in cases.into_iter().enumerate() {
         let mut found = plain(None);
         found.image = image.clone();
         found.state.blending = Some(p2_assets::Blending::Masked);
         found.state.alpha_ref = Some(alpha);
+        found.state.uv.extend(modifier);
         let view = static_section(&mut section, &mesh, Some(found));
         parts.cast_masked_section(&section, &view, &Transform::from_xyz(index as f32 * 100.0, 0.0, 0.0));
     }
     let groups: Vec<_> = parts.lamp_masked.iter().map(|caster| {
         let origins = caster.triangles.iter().map(|tri| tri[0][0]).collect::<Vec<_>>();
-        (caster.image.id(), caster.cutoff, origins)
+        (caster.cut.image.id(), caster.cut.cutoff, origins)
     }).collect();
-    assert_eq!(groups, [(a.id(), 63.5 / 255.0, vec![0.0, 300.0]), (a.id(), 191.5 / 255.0, vec![100.0]), (b.id(), 63.5 / 255.0, vec![200.0])]);
+    assert_eq!(groups, [
+        (a.id(), 63.5 / 255.0, vec![0.0, 300.0]),
+        (a.id(), 191.5 / 255.0, vec![100.0]),
+        (b.id(), 63.5 / 255.0, vec![200.0]),
+        (a.id(), 63.5 / 255.0, vec![400.0, 500.0]),
+    ]);
+}
+
+#[test]
+fn a_switch_on_a_solid_mesh_changes_its_shadow_without_changing_collision() {
+    use p2_assets::Blending::{Alpha, Masked, Opaque};
+
+    let mesh = mesh_with(1);
+    let collision = MeshCollision::new(&mesh, Vector::ZERO, Rotator::ZERO, Vector::new(1.0, 1.0, 1.0), Vector::ZERO);
+    let mut sections = static_mesh_to_meshes(&mesh);
+    for (mode, switch, shadow_cast, solid, cutoff) in [
+        (Opaque, false, true, 1, None),
+        (Opaque, true, true, 0, Some(0.0)),
+        (Opaque, true, false, 0, None),
+        (Alpha, true, true, 0, Some(2.0)),
+        (Alpha, false, true, 0, None),
+        (Masked, true, true, 0, Some(2.0)),
+        (Masked, false, true, 0, None),
+    ] {
+        let mut material = plain(None);
+        material.state.blending = Some(mode);
+        material.state.color = (mode == Masked).then_some([255, 255, 255, 0]);
+        let mut view = static_section(&mut sections[0], &mesh, Some(material));
+        if switch {
+            view.layers.params.mark_switchable();
+        }
+        let mut parts = StaticParts::default();
+        parts.fixed_sections(&collision, &sections, &[view], &MeshPlacing { shadow_cast, ..placed() });
+        let case = format!("{mode:?}, switch {switch}, shadows {shadow_cast}");
+        assert_eq!(parts.solid_meshes.len(), usize::from(mode == Opaque), "{case}");
+        assert_eq!(parts.lamp_casters.len(), solid, "{case}");
+        let cuts: Vec<_> = parts.lamp_masked.iter().map(|mask| (mask.triangles.len(), mask.cut.cutoff)).collect();
+        assert_eq!(cuts, cutoff.map(|cut| (1, cut)).as_slice(), "{case}");
+    }
+}
+
+#[test]
+fn placed_cutouts_cast_where_the_drawn_tint_passes_the_threshold() {
+    use crate::world::view::{SceneLights, section_standard};
+    use bevy::color::Alpha;
+    use p2_assets::Blending::{Masked, Opaque};
+
+    const DRAWN: f32 = 63.5 / 255.0;
+    let mesh = mesh_with(1);
+    let coat = |alpha: u8| Some([255, 255, 255, alpha]);
+    let staged = || combined(None, None, &[Inherited]);
+    for (mut found, blending, color, stage_color, alpha, threshold) in [
+        (plain(None), Masked, None, None, 255_u8, Some(DRAWN)),
+        (plain(None), Masked, coat(128), None, 128, Some(63.5 / 128.0)),
+        (plain(None), Masked, coat(64), None, 64, Some(63.5 / 64.0)),
+        (plain(None), Masked, coat(63), None, 63, None),
+        (plain(None), Masked, coat(0), None, 0, None),
+        (plain(None), Opaque, coat(128), None, 128, None),
+        (staged(), Masked, coat(0), coat(128), 128, Some(63.5 / 128.0)),
+        (staged(), Masked, coat(128), None, 255, Some(DRAWN)),
+        (staged(), Masked, coat(255), coat(0), 0, None),
+    ] {
+        found.state.blending = Some(blending);
+        found.state.alpha_ref = (blending == Masked).then_some(63);
+        found.state.color_modifier = color.is_some();
+        (found.state.color, found.state.combiner_color) = (color, stage_color);
+        let case = format!("{blending:?}, base {color:?}, stages {stage_color:?}");
+        let mut section = static_mesh_to_meshes(&mesh).remove(0);
+        let view = static_section(&mut section, &mesh, Some(found));
+        let drawn = view.layers.lit(section_standard(&view, SceneLights::Ignored));
+        let mode = if blending == Masked { AlphaMode::Mask(DRAWN) } else { AlphaMode::Opaque };
+        assert_eq!((drawn.alpha_mode, drawn.base_color.alpha()), (mode, f32::from(alpha) / 255.0), "{case}");
+
+        let mut parts = StaticParts::default();
+        parts.cast_masked_section(&section, &view, &Transform::IDENTITY);
+        let cutoffs: Vec<_> = parts.lamp_masked.iter().map(|caster| caster.cut.cutoff).collect();
+        assert_eq!(cutoffs.len(), usize::from(threshold.is_some()), "{case}: {cutoffs:?}");
+        assert!(cutoffs.iter().zip(threshold).all(|(cutoff, expected)| (cutoff - expected).abs() < 1e-6), "{case}: {cutoffs:?}");
+    }
+}
+
+struct Gates {
+    game: Game,
+    id: PackageId,
+    gate: i32,
+    switches: [i32; 2],
+}
+
+impl Gates {
+    const HOLES: [u8; 32] = [90; 32];
+    const GRATE: [u8; 16] = [60; 16];
+    const OUTER: [f32; 2] = [2.0, 4.0];
+    const INNER: [f32; 2] = [0.5, 8.0];
+    const FITTED: [f32; 2] = [3.0, 5.0];
+
+    fn new(tag: &str) -> Self {
+        let mut package = PackageBuilder::new("Gates");
+        let [texture, scaler, combiner, blend, switch] = ["Texture", "TexScaler", "Combiner", "FinalBlend", "MaterialSwitch"].map(|class| package.class(class, None));
+        for (class, property, kind) in [
+            (texture, "Format", PropertyType::Byte),
+            (scaler, "Material", PropertyType::Object),
+            (scaler, "TexCoordSource", PropertyType::Byte),
+            (scaler, "UScale", PropertyType::Float),
+            (scaler, "VScale", PropertyType::Float),
+            (combiner, "Material1", PropertyType::Object),
+            (combiner, "Material2", PropertyType::Object),
+            (combiner, "Mask", PropertyType::Object),
+            (combiner, "CombineOperation", PropertyType::Byte),
+            (blend, "Material", PropertyType::Object),
+            (blend, "AlphaTest", PropertyType::Bool),
+            (blend, "AlphaRef", PropertyType::Byte),
+            (switch, "Material", PropertyType::Object),
+        ] {
+            package.property(class, property, kind, 0);
+        }
+        let pictures = [("Paint", [1, 1], vec![200; 4]), ("Rust", [1, 1], vec![100; 4]), ("Holes", [4, 2], Self::HOLES.to_vec()), ("Grate", [2, 2], Self::GRATE.to_vec())];
+        let [paint, rust, holes, grate] = pictures.map(|(name, size, texels)| {
+            let picture = package.texture(texture, name, vec![(size, texels)]);
+            package.default_value(picture, "Format", DefaultValue::Byte(5));
+            picture
+        });
+        let [mask, scaled, fitted] = ["Mask", "Scaled", "Fitted"].map(|name| package.object(scaler, name));
+        let sum = package.object(combiner, "Sum");
+        for (object, material, [u, v]) in [(mask, holes, Self::INNER), (scaled, sum, Self::OUTER), (fitted, grate, Self::FITTED)] {
+            package.default_value(object, "Material", DefaultValue::Object(material));
+            package.default_value(object, "TexCoordSource", DefaultValue::Byte(13));
+            package.default_value(object, "UScale", DefaultValue::Float(u));
+            package.default_value(object, "VScale", DefaultValue::Float(v));
+        }
+        for (input, material) in [("Material1", paint), ("Material2", rust), ("Mask", mask)] {
+            package.default_value(sum, input, DefaultValue::Object(material));
+        }
+        package.default_value(sum, "CombineOperation", DefaultValue::Byte(ColorOperation::Add as u8));
+        let [gate, _] = [("Gate", scaled, 63), ("Bars", fitted, 191)].map(|(name, material, alpha)| {
+            let tested = package.object(blend, name);
+            package.default_value(tested, "Material", DefaultValue::Object(material));
+            package.default_value(tested, "AlphaTest", DefaultValue::Bool(true));
+            package.default_value(tested, "AlphaRef", DefaultValue::Byte(alpha));
+            tested
+        });
+        let switches = ["Left", "Right"].map(|name| {
+            let saved = package.object(switch, name);
+            package.default_value(saved, "Material", DefaultValue::Object(gate));
+            saved
+        });
+        let system = package.write_to_temp(tag).unwrap();
+        std::fs::write(system.join("Default.ini"), "[Core.System]\nPaths=*.u\n").unwrap();
+        let mut library = Library::new(None);
+        let (game, id) = library.open(system.parent().unwrap(), "System/Gates.u").unwrap();
+        Self { game: game.clone(), id, gate, switches }
+    }
+}
+
+fn scalers(scales: &[[f32; 2]]) -> Vec<UvModifier> {
+    scales.iter().map(|&scale| UvModifier::Scaler { scale, offset: [0.0; 2] }).collect()
+}
+
+#[test]
+fn a_placed_cutout_casts_through_its_separate_masks_picture_and_coordinates() {
+    let Gates { mut game, id, gate, .. } = Gates::new("render-statics-separate-mask/System");
+    let mut assets = PendingAssets::new(&Assets::default(), &Assets::default(), &Assets::default());
+    let found = MaterialCache::default().images(&mut game, &mut assets, id, gate).unwrap();
+
+    let mesh = mesh_with(1);
+    let mut section = static_mesh_to_meshes(&mesh).remove(0);
+    let view = static_section(&mut section, &mesh, Some(found));
+    let mut parts = StaticParts::default();
+    parts.cast_masked_section(&section, &view, &Transform::IDENTITY);
+    let [caster] = parts.lamp_masked.as_slice() else { panic!("{} masked casters", parts.lamp_masked.len()) };
+    let cut = &caster.cut;
+    let (_, picture) = assets.images.iter().find(|(image, _)| *image == cut.image).unwrap();
+    assert_eq!(picture.data.as_deref(), Some(&Gates::HOLES[..]));
+    assert_eq!((cut.cutoff, &cut.uv, cut.stage_size), (63.5 / 255.0, &scalers(&[Gates::OUTER, Gates::INNER]), Some([4.0, 2.0])));
+    let cast: Vec<_> = caster.triangles.iter().flatten().map(|&[.., u, v]| [u, v]).collect();
+    assert_eq!(cast, corners(0, 1));
+}
+
+#[test]
+fn placed_cutouts_behind_two_switches_each_follow_their_own_masked_choice() {
+    use crate::effects::animated_images::AnimatedImages;
+    use crate::world::view::AnimatedMaterials;
+
+    let Gates { mut game, id, switches: saved, .. } = Gates::new("render-statics-switched-cutouts/System");
+    let (mut meshes, mut images, mut poses, mut animated) = (Assets::default(), Assets::default(), Assets::default(), AnimatedImages::default());
+    let mut pending = PendingAssets::new(&meshes, &images, &poses);
+    let cache = MaterialCache::default();
+    let mesh = mesh_with(1);
+    let mut section = static_mesh_to_meshes(&mesh).remove(0);
+    let [left, right] = saved.map(|switch| static_section(&mut section, &mesh, cache.images(&mut game, &mut pending, id, switch)));
+    pending.insert(&mut meshes, &mut images, &mut poses, &mut animated);
+
+    let mut parts = StaticParts::default();
+    for (x, view) in [(0.0, &left), (100.0, &right), (200.0, &left)] {
+        parts.cast_masked_section(&section, view, &Transform::from_xyz(x, 0.0, 0.0));
+    }
+    let origins: Vec<Vec<_>> = parts.lamp_masked.iter().map(|caster| caster.triangles.iter().map(|triangle| triangle[0][0]).collect()).collect();
+    assert_eq!(origins, [vec![0.0, 200.0], vec![100.0]]);
+    let cuts = [0, 1].map(|group| &parts.lamp_masked[group].cut);
+    assert_eq!(cuts[0].image, cuts[1].image, "the switches no longer share a mask picture");
+    let bases = [&left, &right].map(|view| view.texture.as_ref().unwrap());
+    assert_ne!(bases[0], bases[1]);
+
+    let mut switches = MaterialSwitches::default();
+    switches.extend(switched_images(&mut game, &cache));
+    let mut world = World::new();
+    world.insert_resource(images);
+    world.insert_resource(animated);
+    world.init_resource::<AnimatedMaterials>();
+
+    let gate = (&Gates::HOLES[..], 63.5 / 255.0, scalers(&[Gates::OUTER, Gates::INNER]), Some([4.0, 2.0]));
+    let bars = (&Gates::GRATE[..], 191.5 / 255.0, scalers(&[Gates::FITTED]), None);
+    for (change, expected) in [
+        (None, [&gate, &gate]),
+        (Some(("Gates.Left", "Gates.Bars")), [&bars, &gate]),
+        (Some(("Gates.Right", "Gates.Bars")), [&bars, &bars]),
+        (Some(("Gates.Left", "Gates.Gate")), [&gate, &bars]),
+        (Some(("Gates.Right", "Gates.Gate")), [&gate, &gate]),
+    ] {
+        if let Some(change) = change {
+            choose(&mut world, &mut game, &mut switches, change);
+        }
+        let images = world.resource::<Assets<Image>>();
+        for ((cut, base), expected) in cuts.into_iter().zip(bases).zip(expected) {
+            let live = cut.live(world.resource::<AnimatedMaterials>());
+            let texels = images.get(&live.image).unwrap().data.as_deref().unwrap();
+            assert_eq!(&(texels, live.cutoff, live.uv.clone(), live.stage_size), expected, "{change:?}");
+            assert_eq!(live.image == *base, live.stage_size.is_none(), "{change:?}");
+        }
+    }
 }
 
 #[test]
@@ -296,9 +538,6 @@ fn a_lit_mesh_over_a_switch_keeps_its_fades_whichever_choice_it_loads_with() {
     use crate::world::mesh_light::{DynamicLit, MeshLitMaterial};
     use crate::world::shader_layers::StageRole;
     use crate::world::view::{AnimatedMaterials, MaterialId, SceneLights, section_standard, vertex_lit};
-    use bevy::ecs::prelude::{Commands, World};
-    use bevy::ecs::world::CommandQueue;
-    use bevy::image::Image;
 
     let Statics { mut game, id, .. } = Statics::new("render-statics-switched-fades/System");
     let source = faded_mesh();
@@ -338,12 +577,7 @@ fn a_lit_mesh_over_a_switch_keeps_its_fades_whichever_choice_it_loads_with() {
         world.insert_resource(watched);
 
         for (choice, role) in [("Brick", None), ("Veil", Some(StageRole::Diffuse)), ("Dirt", None), ("Veil", Some(StageRole::Diffuse))] {
-            let mut queue = CommandQueue::default();
-            let mut images = world.remove_resource::<Assets<Image>>().unwrap();
-            let changes = vec![(switch.clone(), Some(format!("Statics.{choice}")))];
-            switch_materials(&mut game, &mut switches, &mut images, &mut Commands::new(&mut queue, &world), changes);
-            world.insert_resource(images);
-            queue.apply(&mut world);
+            choose(&mut world, &mut game, &mut switches, (&switch, &format!("Statics.{choice}")));
 
             let material = world.resource::<Assets<MeshLitMaterial>>().get(&drawn).unwrap();
             assert!(material.extension.layers.switchable(), "{saved} to {choice}");

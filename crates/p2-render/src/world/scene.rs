@@ -1,5 +1,5 @@
 use crate::world::components::{FollowActor, StaticMeshLod};
-use crate::world::level_collision::StaticCollision;
+use crate::world::level_collision::{FixedCut, FixedSwitch, StaticCollision};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -177,6 +177,8 @@ fn blend_cutoff(state: &RenderState, mode: AlphaMode) -> f32 {
     state.final_blend.map_or(state.alpha_ref, |last| last.alpha_ref).map_or(0.0, cutoff)
 }
 
+const HIDDEN: AlphaMode = AlphaMode::Mask(2.0);
+
 pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
     let blending = if blends_solid(state) { Blending::Alpha } else { state.blending.unwrap_or(Blending::Opaque) };
     match blending {
@@ -185,7 +187,16 @@ pub(crate) fn alpha_mode(state: &RenderState) -> AlphaMode {
         Blending::Alpha => AlphaMode::Blend,
         Blending::Additive | Blending::Brighten => AlphaMode::Add,
         Blending::Modulate => AlphaMode::Multiply,
-        Blending::Invisible => AlphaMode::Mask(2.0),
+        Blending::Invisible => HIDDEN,
+    }
+}
+
+pub(crate) fn caster_mode(mode: AlphaMode, tint_alpha: f32) -> AlphaMode {
+    match mode {
+        AlphaMode::Mask(cutoff) if cutoff > 0.0 && cutoff <= 1.0 => {
+            if tint_alpha >= cutoff { AlphaMode::Mask(cutoff / tint_alpha) } else { HIDDEN }
+        }
+        mode => mode,
     }
 }
 
@@ -256,6 +267,34 @@ impl SectionView {
             source: SectionSource::Other,
             terrain_layer: None,
         }
+    }
+
+    pub(crate) fn switch_base(&self) -> Option<&Handle<Image>> {
+        self.texture.as_ref().filter(|_| self.layers.params.switchable())
+    }
+
+    pub(crate) fn caster_cut(&self) -> Option<FixedCut> {
+        let switch = self.switch_base().map(|base| FixedSwitch {
+            base: base.clone(), mode: self.alpha_mode, skin: self.layers.skin_color,
+        });
+        let diffuse = self.layers.diffuse_stages();
+        let [.., alpha] = diffuse.map_or(self.tint, |staged| staged.tint);
+        let AlphaMode::Mask(cutoff @ ..=1.0) = caster_mode(self.alpha_mode, alpha) else {
+            let key = switch?;
+            return Some(FixedCut {
+                image: key.base.clone(), switch: Some(key), uv: Vec::new(), stage_size: None,
+                cutoff: if self.alpha_mode == AlphaMode::Opaque { 0.0 } else { 2.0 },
+            });
+        };
+        let opacity = diffuse.zip(self.layers.params.opacity_stage()).and_then(|(staged, (stage, texture))| {
+            let slot = staged.images.program.stages.get(stage)?.texture.as_ref()?;
+            let image = staged.images.textures.get(texture)?.clone();
+            Some(FixedCut { image, cutoff, uv: staged.modifiers(slot), stage_size: Some(slot.size), switch: switch.clone() })
+        });
+        opacity.or_else(|| {
+            let uv = diffuse.map_or(&self.uv, |staged| &staged.outer_uv).clone();
+            Some(FixedCut { image: self.texture.clone()?, cutoff, uv, stage_size: None, switch })
+        })
     }
 
     pub fn for_decoration(&self, color: [u8; 4], fadeout_radius: [f32; 2]) -> Self {

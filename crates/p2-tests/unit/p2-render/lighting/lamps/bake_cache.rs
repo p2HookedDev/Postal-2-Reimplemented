@@ -7,7 +7,7 @@ use super::super::atlas::lamp_bake;
 use super::super::book::{BookData, BookHeader, LampRecord};
 use super::super::sky::SkyBake;
 use super::*;
-use crate::world::level_collision::MaskedCaster;
+use crate::world::level_collision::{FixedCut, MaskedCaster};
 
 const TRIANGLES: [[[f32; 3]; 3]; 2] = [[[0.0; 3], [64.0, 0.0, 0.0], [0.0, 64.0, 0.0]], [[0.0, 0.0, 32.0], [64.0, 0.0, 32.0], [0.0, 64.0, 32.0]]];
 
@@ -123,7 +123,11 @@ impl Setup {
             solid_meshes: Vec::new(),
             solid_set: p2_collision::MeshSet::default(),
             lamp_casters: Vec::new(),
-            lamp_masked: vec![MaskedCaster { image: Handle::default(), cutoff: 0.5, triangles: vec![[[0.0; 5], [1.0; 5], [2.0; 5]]] }],
+            bsp_opaque: Default::default(),
+            lamp_masked: vec![MaskedCaster {
+                cut: FixedCut { switch: None, image: Handle::default(), cutoff: 0.5, uv: Vec::new(), stage_size: None },
+                triangles: vec![[[0.0; 5], [1.0; 5], [2.0; 5]]],
+            }],
             fixtures: Vec::new(),
         };
         let surface = ShadowSurface { origin: [0.0; 3], u: [1.0, 0.0, 0.0], v: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], size: [16, 8], sides: Sides::One };
@@ -154,7 +158,7 @@ fn every_input_changes_the_key() {
         |setup| setup.environment.level_brightness = 0.5,
         |setup| setup.environment.zone_ambients[1][2] = 0.2,
         |setup| setup.environment.suns.push(MeshLight::default()),
-        |setup| setup.collision.lamp_masked[0].cutoff = 0.25,
+        |setup| setup.collision.lamp_masked[0].cut.cutoff = 0.25,
         |setup| setup.collision.lamp_masked[0].triangles[0][1][3] = 9.0,
         |setup| setup.collision.model.points.push([1.0; 3]),
         |setup| setup.world[1][2][0] = 5.0,

@@ -50,6 +50,7 @@ fn emitter_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId
     package.property(emitter, "GlobalOffset", PropertyType::Struct(vector), 0);
     let other = package.class("Other", None);
     package.property(other, "Disabled", PropertyType::Bool, 0);
+    package.property(other, "ParticleIndex", PropertyType::Int, 0);
     let particles = package.class("ParticleEmitter", None);
     let disabled = package.property(particles, "Disabled", PropertyType::Bool, 0);
     let enable = package.function(particles, "EnableAgain", FUNC_EVENT);
@@ -58,7 +59,11 @@ fn emitter_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId
         package.property(particles, name, PropertyType::Bool, 0);
     }
     package.property(particles, "Owner", PropertyType::Object, 0);
-    for name in ["ActiveParticles", "ParticleIndex", "MaxParticles", "MaxActiveParticles", "KillPending"] {
+    let index = package.property(particles, "ParticleIndex", PropertyType::Int, 0);
+    let hold = package.function(particles, "HoldIndex", FUNC_EVENT);
+    let script = Script::new().token(Token::Let).token(Token::InstanceVariable).object(index).token(Token::InstanceVariable).object(index);
+    package.script(hold, script.return_void());
+    for name in ["ActiveParticles", "MaxParticles", "MaxActiveParticles", "KillPending"] {
         package.property(particles, name, PropertyType::Int, 0);
     }
     for name in ["InactiveTime", "InitialDelay", "TimeTillReset"] {
@@ -107,13 +112,17 @@ fn report(actor: ObjectId, emitter: ObjectId, inactive_time: f32) -> EmitterRepo
     EmitterReport { actor, finished: false, cylinder: None, bounding_box: None, global_offset, time_till_reset: 4.0, emitters: vec![p] }
 }
 
-fn hosted_tick(vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor: ObjectId, particles: ObjectId, active: i32) -> i32 {
+fn hosted_counts(vm: &mut TestVm, actor: ObjectId, particles: ObjectId, [active, index]: [i32; 2]) -> [i32; 2] {
     vm.store.next_stamp();
     let mut sent = report(actor, particles, 0.5);
-    (sent.emitters[0].active_particles, sent.emitters[0].particle_index) = (active, active % 4);
+    (sent.emitters[0].active_particles, sent.emitters[0].particle_index) = (active, index);
     vm.set_emitter_reports(vec![sent]);
     vm.emitter_tick(actor, 0.0).unwrap();
-    vm.store.read_or(particles, classes::ParticleEmitter::ActiveParticles, 0)
+    [classes::ParticleEmitter::ActiveParticles, classes::ParticleEmitter::ParticleIndex].map(|count| vm.store.read_or(particles, count, 0))
+}
+
+fn edit_offset(vm: &mut TestVm, particles: ObjectId, x: i32) {
+    vm.store.set_vector(particles, classes::ParticleEmitter::StartLocationOffset, Vector::new(x as f32, 0.0, 0.0));
 }
 
 fn finished_report(actor: ObjectId, children: &[ObjectId]) -> EmitterReport {
@@ -307,16 +316,66 @@ fn an_inherited_script_assignment_marks_only_the_child_it_restarts() {
         assert_eq!(vm.store.read_or(beam, P::ActiveParticles, -1), 3);
         assert_eq!(vm.store.read_or(beam, P::ParticleIndex, -1), 2);
     }
-    assert_eq!(hosted_tick(&mut vm, actor, beam, 1), 1);
+    assert_eq!(hosted_counts(&mut vm, actor, beam, [1, 1]), [1, 1]);
+}
+
+#[test]
+fn a_script_reassigning_an_inherited_particle_index_keeps_it_private_to_the_vm() {
+    let (mut vm, _, _) = emitter_vm("counts-script-assignment");
+    let [beam, other] = ["BeamEmitter", "Other"].map(|name| {
+        let class = vm.find_class("Fixture", name).unwrap();
+        vm.new_object(class, None)
+    });
+    let old = vm.store.object(beam).drawn();
+    for revision in 1..=2 {
+        vm.store.next_stamp();
+        vm.event(beam, "HoldIndex", []).unwrap();
+        assert_eq!(vm.store.particle_count_revision(beam), revision);
+        assert_eq!(vm.store.object(beam).written(), vm.store.stamp());
+        assert_eq!(vm.store.object(beam).drawn(), old);
+        assert_eq!(vm.store.particle_disable_revision(beam), 0);
+    }
+    assert!(vm.store.set(other, "ParticleIndex", Value::Int(1)));
+    assert_eq!(vm.store.particle_count_revision(other), 0);
 }
 
 #[test]
 fn active_particles_come_from_the_host_once_no_vm_write_is_newer_than_the_report() {
     let (mut vm, actor, particles) = emitter_vm("emitter-tick-active-particles");
-    assert_eq!([3, 4, 5].map(|active| hosted_tick(&mut vm, actor, particles, active)), [0, 0, 5], "a newly reported emitter waits out the report's lag");
+    let counts = [[3, 3], [4, 0], [5, 1]].map(|pair| hosted_counts(&mut vm, actor, particles, pair));
+    assert_eq!(counts, [[0, 0], [0, 0], [5, 1]], "a newly reported emitter waits out the report's lag");
     assert!(vm.store.set(particles, classes::ParticleEmitter::ActiveParticles, Value::Int(9)));
-    assert_eq!([6, 7, 10].map(|active| hosted_tick(&mut vm, actor, particles, active)), [9, 9, 10], "a spawn the host has not stepped yet keeps the VM's count");
-    assert_eq!(vm.store.read_or(particles, classes::ParticleEmitter::ParticleIndex, -1), 2, "the slot comes back with the count");
+    let counts = [[6, 2], [7, 3], [10, 2]].map(|pair| hosted_counts(&mut vm, actor, particles, pair));
+    assert_eq!(counts, [[9, 1], [9, 1], [10, 2]], "a pending spawn keeps the VM's count and slot together");
+}
+
+#[test]
+fn particle_counts_arrive_while_a_script_edits_another_field_every_tick() {
+    let (mut vm, actor, particles) = emitter_vm("counts-during-unrelated-edits");
+    let seen = [[7, 2], [8, 3], [9, 1], [10, 4]].map(|sent| {
+        edit_offset(&mut vm, particles, sent[0]);
+        hosted_counts(&mut vm, actor, particles, sent)
+    });
+    assert_eq!(seen, [[0, 0], [0, 0], [9, 1], [10, 4]]);
+}
+
+#[test]
+fn assigning_either_count_its_own_value_restarts_the_hold_and_other_edits_do_not() {
+    use classes::ParticleEmitter as P;
+    let (mut vm, actor, particles) = emitter_vm("counts-assigned-again");
+    for count in [P::ActiveParticles, P::ParticleIndex] {
+        let settled = [[5, 2]; 3].map(|sent| hosted_counts(&mut vm, actor, particles, sent));
+        assert_eq!(settled[2], [5, 2], "{count:?}: setup");
+        let seen = [([6, 3], true), ([7, 1], true), ([8, 4], false), ([9, 6], false)].map(|(sent, assigned)| {
+            if assigned {
+                let same = vm.store.read_or(particles, count, -1);
+                assert!(vm.store.set(particles, count, Value::Int(same)));
+            }
+            edit_offset(&mut vm, particles, sent[0]);
+            hosted_counts(&mut vm, actor, particles, sent)
+        });
+        assert_eq!(seen, [[5, 2], [5, 2], [5, 2], [9, 6]], "{count:?}");
+    }
 }
 
 #[test]

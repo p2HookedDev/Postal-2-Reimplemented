@@ -1,6 +1,6 @@
 use super::*;
 use p2_assets::combiner::Input;
-use p2_assets::{FrameBufferBlending, GlowMask, MaterialClass, MaterialSize, OpacityOverride, StopKind, SurfaceClass, read_material_size};
+use p2_assets::{FrameBufferBlending, GlowMask, MaterialClass, MaterialSize, OpacityOverride, StopKind, SurfaceClass, SwitchTrace, read_material_size};
 use p2_package::NAME_CLASS;
 use p2_script::{Layouts, StoredValue, read_properties};
 use rustc_hash::FxHashSet;
@@ -276,7 +276,7 @@ impl Game {
         if !plain {
             return None;
         }
-        if let (Some(color), Some(mask)) = (self.still_texture(owner, layer.material), self.still_texture(owner, layer.mask)) {
+        if let (Some(color), Some(mask)) = (self.still_texture(owner, layer.material, None), self.still_texture(owner, layer.mask, None)) {
             return Some(GlowSource::Baked([color, mask]));
         }
         let (moving, uv) = self.moving_glow(walk, state)?;
@@ -296,7 +296,7 @@ impl Game {
             return None;
         }
         let mut own = RenderState::default();
-        let glow = self.base_texture_export(owner, layer.material, &mut own, MaterialWalk::ModifiersOnly)?;
+        let glow = self.base_texture_export(owner, layer.material, &mut own, MaterialWalk::ModifiersOnly, None)?;
         let color = glow.texture?;
         let altered = glow.wet.is_some() || self.untracked_switch(&glow) || own.opacity_override.is_some() || own.final_blend.is_some() || own.color.is_some();
         let other_coords = own.uv.is_empty() || !own.plain_coords() || own.uv_stream.is_some_and(|stream| stream != 0);
@@ -312,7 +312,7 @@ impl Game {
             return None;
         }
         let mut own = RenderState::default();
-        let shine = self.base_texture_export(holder, specular.material, &mut own, MaterialWalk::ModifiersOnly)?;
+        let shine = self.base_texture_export(holder, specular.material, &mut own, MaterialWalk::ModifiersOnly, None)?;
         let altered = shine.wet.is_some() || self.untracked_switch(&shine) || own.opacity_override.is_some() || own.final_blend.is_some() || own.color.is_some();
         if altered || own.env_map.is_none() || !own.uv.is_empty() || shine.texture.or(shine.cube).is_none() {
             return None;
@@ -368,7 +368,7 @@ impl Game {
 
     pub(super) fn resolve(&mut self, id: PackageId, material: i32) -> (Option<Walk>, RenderState) {
         let mut state = RenderState::default();
-        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::Through);
+        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::Through, None);
         (walk, state)
     }
 
@@ -444,7 +444,7 @@ impl Game {
 
     pub(super) fn alpha_source(&mut self, id: PackageId, material: i32) -> Option<(Opacity, RenderState)> {
         let mut state = RenderState::default();
-        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly)?;
+        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::ModifiersOnly, None)?;
         let alpha = match (walk.texture, walk.stop) {
             (Some(texture), _) => Opacity::Texture(texture),
             (None, Some((.., StopKind::Constant(color)))) => Opacity::Constant(color[3]),
@@ -687,14 +687,20 @@ impl Game {
     fn combine_source(&mut self, id: PackageId, export: usize) -> Option<CombineSource> {
         let combiner = self.combiner_at(id, export)?;
         let sides = [combiner.material1, combiner.material2].map(|input| (id, input));
-        self.bitmap_pair(sides, (combiner.mask != 0).then_some((id, combiner.mask)), combiner.ops)
+        self.bitmap_pair(sides, (combiner.mask != 0).then_some((id, combiner.mask)), combiner.ops, Some((id, export)))
     }
 
-    fn bitmap_pair(&mut self, sides: [(PackageId, i32); 2], mask: Option<(PackageId, i32)>, ops: CombineOps) -> Option<CombineSource> {
+    fn bitmap_pair(
+        &mut self,
+        sides: [(PackageId, i32); 2],
+        mask: Option<(PackageId, i32)>,
+        ops: CombineOps,
+        enclosing: Option<MaterialId>,
+    ) -> Option<CombineSource> {
         let [a, b] = sides;
-        let material1 = self.still_texture(a.0, a.1)?;
-        let material2 = self.still_texture(b.0, b.1)?;
-        let mask = MaskInput::of(sides, mask).try_map(|&(id, input)| self.still_texture(id, input))?;
+        let material1 = self.still_texture(a.0, a.1, enclosing)?;
+        let material2 = self.still_texture(b.0, b.1, enclosing)?;
+        let mask = MaskInput::of(sides, mask).try_map(|&(id, input)| self.still_texture(id, input, enclosing))?;
         Some(CombineSource { ops, material1, material2, mask })
     }
 
@@ -705,14 +711,15 @@ impl Game {
         ops: CombineOps,
     ) -> Option<(TextureSource, RenderState)> {
         let reference = |(id, export)| (id, export_reference(export));
-        let combine = self.bitmap_pair(sides.map(reference), mask.map(reference), ops)?;
+        let combine = self.bitmap_pair(sides.map(reference), mask.map(reference), ops, None)?;
         let state = RenderState { blending: Some(Blending::Opaque), ..RenderState::default() };
         Some((TextureSource { texture: Some(combine.material1), combine: Some(combine), ..TextureSource::default() }, state))
     }
 
-    fn still_texture(&mut self, id: PackageId, material: i32) -> Option<(PackageId, usize)> {
-        let (walk, state) = self.resolve(id, material);
-        walk?.texture.filter(|_| state.uv.is_empty())
+    fn still_texture(&mut self, id: PackageId, material: i32, enclosing: Option<MaterialId>) -> Option<(PackageId, usize)> {
+        let mut state = RenderState::default();
+        let walk = self.base_texture_export(id, material, &mut state, MaterialWalk::Through, enclosing)?;
+        walk.texture.filter(|_| state.uv.is_empty())
     }
 
     fn combined_image(&mut self, combine: CombineSource, opacity: Option<Opacity>) -> Option<Image> {
@@ -827,6 +834,7 @@ impl Game {
         mut material: i32,
         state: &mut RenderState,
         mode: MaterialWalk,
+        enclosing: Option<MaterialId>,
     ) -> Option<Walk> {
         let (mut opacity, mut opacity_owner) = (None, id);
         let mut wet = None;
@@ -839,7 +847,14 @@ impl Game {
         let mut hops = 0;
         // A chain can cross packages and return to the same switch through a modifier.
         for _ in 0..MAX_HOPS * p2_assets::MAX_MATERIAL_DEPTH {
-            let found = self.with_objects(id, |objects, source| material_segment(objects, source, material, &mut *state, mode, true)).ok()?;
+            // Only a loop that passes a switch can open again.
+            let above = enclosing.filter(|&(package, _)| package == id && switch.is_some());
+            let mut trace = SwitchTrace { enclosing: above.map(|(_, export)| export_reference(export)), returned: false };
+            let found = self.with_objects(id, |objects, source| material_segment(objects, source, material, &mut *state, mode, Some(&mut trace)));
+            if trace.returned && let Some(reads) = &mut self.switches.reads {
+                reads.cycle = true;
+            }
+            let found = found.ok()?;
             let export = |reference: Option<i32>| reference.and_then(export_index).map(|export| (id, export));
             match state.opacity_override {
                 Some(OpacityOverride { material, outer: true, color_input, .. }) => {

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::book::{BookHeader, LampRecord};
 use super::cells::{BOOK_WIDTH, cell_word};
-use crate::world::level_collision::{MaskedCaster, StaticCollision};
+use crate::world::level_collision::{FixedCut, MaskedCaster, NO_BSP_SHADOW, StaticCollision};
 pub(crate) use crate::lighting::lamps::states::eye_fade;
 
 pub(super) const ATLAS_UNITS: u32 = 128;
@@ -136,7 +136,7 @@ pub(super) struct LampBake {
     #[serde(with = "differences")]
     masked_triangles: Vec<u32>,
     #[serde(skip)]
-    pub(super) masked_images: Vec<Handle<Image>>,
+    pub(super) masks: Vec<FixedCut>,
     #[serde(skip)]
     header: BookHeader,
     #[serde(skip)]
@@ -152,14 +152,14 @@ impl LampBake {
         self.vertices = triangles.as_flattened().to_vec();
         let sun: Vec<[Vec3; 3]> = triangles[..sunlit].iter().map(|triangle| triangle.map(Vec3::from)).collect();
         self.sun_solid = sun_columns(&sun, 0).collect();
-        self.masked_images = masked.iter().map(|caster| caster.image.clone()).collect();
+        self.masks = masked.iter().map(|caster| caster.cut.clone()).collect();
         let mut taken = self.masked_triangles.iter();
         self.masked_vertices.clear();
         for range in &self.masked_ranges {
             let Some(caster) = masked.get(range.group) else { continue };
             for &triangle in taken.by_ref().take(range.count as usize / 3) {
                 let corners = caster.triangles.get(triangle as usize).into_iter().flatten();
-                self.masked_vertices.extend(corners.map(|&[x, y, z, u, v]| [x, y, z, u, v, caster.cutoff]));
+                self.masked_vertices.extend(corners.map(|&[x, y, z, u, v]| [x, y, z, u, v, range.group as f32]));
             }
         }
         let corners: Vec<[Vec3; 3]> = self.masked_vertices.as_chunks::<3>().0.iter().map(|triangle| triangle.map(|[x, y, z, ..]| Vec3::new(x, y, z))).collect();
@@ -359,7 +359,7 @@ pub(super) fn lamp_bake(triangles: &[[[f32; 3]; 3]], sunlit: usize, masked: &[Ma
         sun_masked_groups: Vec::new(),
         masked_ranges,
         masked_triangles,
-        masked_images: Vec::new(),
+        masks: Vec::new(),
         header: BookHeader::default(),
         places: Vec::new(),
         cells: Vec::new(),
@@ -373,8 +373,12 @@ pub(crate) fn world_triangles(collision: &StaticCollision, origin: Vec3, sky_zon
     let moved = |point: [f32; 3]| -> [f32; 3] { (Vec3::from(p2_bevy_assets::to_bevy(Vector::from(point))) + origin).into() };
     let model = &collision.model;
     let in_sky = |zone: u8| sky_zone == Some(zone);
-    let polygons = model.polygons().into_iter().filter(|polygon| polygon.poly_flags & poly_flags::OPEN == 0);
-    let (sky, open): (Vec<_>, Vec<_>) = polygons.partition(|polygon| model.nodes.get(polygon.node).is_some_and(|node| in_sky(node.zones[1])));
+    let sky_face = |polygon: &ModelPolygon| model.nodes.get(polygon.node).is_some_and(|node| in_sky(node.zones[1]));
+    let polygons = model.polygons().into_iter().filter(|polygon| {
+        let opaque = collision.bsp_opaque.get(&(polygon.material, sky_face(polygon))).copied().unwrap_or(polygon.poly_flags & poly_flags::OPEN == 0);
+        polygon.poly_flags & NO_BSP_SHADOW == 0 && opaque
+    });
+    let (sky, open): (Vec<_>, Vec<_>) = polygons.partition(sky_face);
     let (sky_terrains, terrains): (Vec<_>, Vec<_>) = collision.terrains.iter().partition(|terrain| in_sky(p2_collision::point_zone(model, terrain.location)));
     let fans = |polygons: Vec<ModelPolygon>| {
         polygons.into_iter().flat_map(|polygon| fan_triangles(polygon.positions.len()).map(|[a, b, c]| [polygon.positions[a], polygon.positions[b], polygon.positions[c]]).collect::<Vec<_>>())
@@ -394,8 +398,7 @@ pub(super) fn world_masked(collision: &StaticCollision, origin: Vec3) -> Vec<Mas
         .lamp_masked
         .iter()
         .map(|caster| MaskedCaster {
-            image: caster.image.clone(),
-            cutoff: caster.cutoff,
+            cut: caster.cut.clone(),
             triangles: caster.triangles.iter().map(|triangle| triangle.map(moved)).collect(),
         })
         .collect()
