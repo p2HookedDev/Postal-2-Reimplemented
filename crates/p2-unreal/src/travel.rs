@@ -158,7 +158,10 @@ fn array_needs_text(ty: &Type, value: &Value) -> bool {
 impl<L: LoaderRef> Vm<L> {
     pub fn travel_failed(&mut self, error: &str) -> Result<(), Error> {
         let failed = self.localize(ERRORS, URL_FAILED, CORE);
-        self.set_progress("", &failed, error)?;
+        let progress = self.set_progress("", &failed, error);
+        // An empty URL cancels a client request but leaves a server one.
+        self.queue_travel("", TravelSource::Client(ETravelType::Absolute), TravelItems::Nothing);
+        progress?;
         let Some(player) = self.player() else { return Ok(()) };
         self.event(player, crate::states::Event::ClientTravelFailed, [Value::Str(error.into())])
     }
@@ -293,7 +296,8 @@ impl<L: LoaderRef> Vm<L> {
         self.media.subtitle_sounds = crate::util_natives::SubtitleSounds::default();
         self.world = crate::world::World::default();
         self.hash = crate::hash::CollisionHash::default();
-        self.host.commands.retain(|command| !matches!(command, HostCommand::Projector(_) | HostCommand::Particle(_)));
+        self.host.commands.retain(|command| !matches!(command, HostCommand::Projector(_) | HostCommand::Particle(_) | HostCommand::Travel(_)));
+        self.host.pending_travel = None;
         self.host.input.forget_player();
         Ok(())
     }

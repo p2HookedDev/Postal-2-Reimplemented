@@ -157,7 +157,6 @@ pub(super) struct Job {
 pub(super) struct Simulation {
     pub(super) vm: Vm<Arc<Loader>>,
     pub(super) player: Option<ObjectId>,
-    pub(super) player_pawn: Option<ObjectId>,
     pub(super) view: Option<p2_unreal::PlayerView>,
     pub(super) seen: usize,
     pub(super) recent: [Vec<ObjectId>; 2],
@@ -281,7 +280,6 @@ impl Simulation {
     pub(super) fn new(vm: Vm<Arc<Loader>>, player: Option<(ObjectId, Option<ObjectId>)>, music_dir: PathBuf) -> Self {
         let mut sim = Self {
             player: player.map(|(controller, _)| controller),
-            player_pawn: player.and_then(|(_, pawn)| pawn),
             view: None,
             seen: vm.object_ids().count(),
             recent: Default::default(),

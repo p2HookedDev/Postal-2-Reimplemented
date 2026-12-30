@@ -27,7 +27,11 @@ pub(crate) fn save_fixture(p: PackageBuilder, tag: &str) -> Vm<Arc<Loader>> {
 
 pub(crate) fn saved_copy(vm: &mut Vm<Arc<Loader>>, setup: impl FnOnce(&mut Vm<Arc<Loader>>)) -> Vm<Arc<Loader>> {
     assert!(vm.save_game(3).unwrap());
-    let Some(HostCommand::SaveGame { slot: 3, save }) = vm.host.commands.pop() else { panic!() };
+    load_queued_save(vm, setup)
+}
+
+fn load_queued_save(vm: &mut Vm<Arc<Loader>>, setup: impl FnOnce(&mut Vm<Arc<Loader>>)) -> Vm<Arc<Loader>> {
+    let Some(HostCommand::SaveGame { slot: 3, save, .. }) = vm.host.commands.pop() else { panic!() };
     let decoded = SaveGame::decode(&save.encode().unwrap()).unwrap();
     let mut restored = Vm::new(vm.loader.clone());
     restored.intern("LoadOnly");
@@ -142,5 +146,28 @@ fn restore_resumes_an_inherited_sleep_and_dispatches_to_the_child_state() {
     assert_eq!(restored.script.states.of(id).unwrap().code, None);
 }
 
+#[test]
+fn a_pending_save_is_seen_only_in_the_folder_it_was_made_for() {
+    const PENDING: i32 = 3;
+    const WRITTEN: i32 = 7;
+    let mut p = PackageBuilder::new(PACKAGE);
+    let actor = p.class(ACTOR, None);
+    let level = p.class(LEVEL, Some(actor));
+    p.object(level, "MapLevel");
+    let mut vm = save_fixture(p, "save-pending-folder");
+    let [first, second] = ["save-first-folder", "save-second-folder"].map(crate::test_dir::TestDir::new);
+    std::fs::write(second.join(save_file_name(WRITTEN)), []).unwrap();
+    vm.set_save_dir(first.to_path_buf());
+    assert!(vm.save_game(PENDING).unwrap());
+    for (folder, seen) in [(&first, [true, false]), (&second, [false, true])] {
+        vm.set_save_dir(folder.to_path_buf());
+        assert!(!folder.join(save_file_name(PENDING)).exists());
+        assert_eq!([PENDING, WRITTEN].map(|slot| vm.save_exists(slot)), seen);
+    }
+    let Some(HostCommand::SaveGame { slot: PENDING, dir, .. }) = vm.host.commands.pop() else { panic!() };
+    assert_eq!(dir, Some(first.to_path_buf()));
+}
+
 mod collision;
+mod position;
 mod waits;

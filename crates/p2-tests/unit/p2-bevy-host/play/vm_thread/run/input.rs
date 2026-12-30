@@ -94,7 +94,6 @@ fn input_level(tag: &str) -> (PlayWorld, ObjectId, ObjectId) {
     assert!(vm.store.set(player, PlayerController::PlayerInput, Value::Object(Some(input))));
     assert!(vm.store.set(player, Controller::Pawn, Value::Object(Some(pawn))));
     sim.player = Some(player);
-    sim.player_pawn = Some(pawn);
     (play, player, master)
 }
 
@@ -232,4 +231,71 @@ fn a_reveal_hold_discards_motion_on_both_sides_of_a_queued_release() {
     assert_eq!(world.resource::<Play>().backlog.total_motion(), [0.0; 2]);
     frame(&mut world, 7);
     check(&mut world, player, master, "FR", "", [0.0; 3]);
+}
+
+fn rebuild_without_a_pawn(world: &mut World, player: ObjectId) -> ObjectId {
+    let mut play = world.resource_mut::<Play>();
+    let loader = Arc::clone(play.world().unwrap().loader());
+    let mut vm = play.take_vm().unwrap();
+    let pawn = vm.store.read_or(player, Controller::Pawn, None).unwrap();
+    assert!(vm.store.set(player, Controller::Pawn, Value::Object(None)));
+    let login = vm.player().map(|controller| (controller, vm.store.read_or(controller, Controller::Pawn, None)));
+    assert_eq!(login, Some((player, None)));
+    play.set(Some(PlayWorld::new(vm, loader, Vec3::ZERO, login, PathBuf::new())));
+    pawn
+}
+
+#[test]
+fn a_rebuilt_world_without_a_pawn_opens_and_closes_a_menu_only_while_input_is_enabled() {
+    let (mut world, player, master) = input_world("input-pawnless-menu");
+    rebuild_without_a_pawn(&mut world, player);
+    {
+        let mut input = world.resource_mut::<PlayerInput>();
+        input.playing = false;
+        input.held.push("W");
+        input.key_events.extend([("W", true), ("Escape", true), ("Escape", false)]);
+        input.mouse = [2.0, -1.0];
+    }
+    frame(&mut world, 17);
+    check(&mut world, player, master, "", "", [0.0; 3]);
+    assert!(!world.resource::<Play>().world().unwrap().shows_mouse());
+    {
+        let mut input = world.resource_mut::<PlayerInput>();
+        input.playing = true;
+        input.held.clear();
+    }
+    frame(&mut world, 17);
+    check(&mut world, player, master, "", "", [0.0; 3]);
+    world.resource_mut::<PlayerInput>().key_events.extend([("Escape", true), ("Escape", false)]);
+    frame(&mut world, 17);
+    check(&mut world, player, master, "M", "", [0.0; 3]);
+    assert!(world.resource::<Play>().world().unwrap().shows_mouse());
+    world.resource_mut::<PlayerInput>().key_events.extend([("Tab", true), ("Tab", false)]);
+    frame(&mut world, 17);
+    check(&mut world, player, master, "MC", "", [0.0; 3]);
+    assert!(!world.resource::<Play>().world().unwrap().shows_mouse());
+}
+
+#[test]
+fn keys_held_without_a_pawn_carry_through_a_later_possession() {
+    let (mut world, player, master) = input_world("input-pawnless-possess");
+    let pawn = rebuild_without_a_pawn(&mut world, player);
+    {
+        let mut input = world.resource_mut::<PlayerInput>();
+        input.held.extend(["W", "LeftMouse"]);
+        input.key_events.extend([("W", true), ("LeftMouse", true)]);
+    }
+    frame(&mut world, 17);
+    check(&mut world, player, master, "F", "", [20.0, 0.0, 0.0]);
+    world.resource_mut::<Play>().world_mut().unwrap().with_vm(|vm| assert!(vm.store.set(player, Controller::Pawn, Value::Object(Some(pawn))))).unwrap();
+    frame(&mut world, 17);
+    check(&mut world, player, master, "F", "", [40.0, 0.0, 0.0]);
+    {
+        let mut input = world.resource_mut::<PlayerInput>();
+        input.held.clear();
+        input.key_events.extend([("LeftMouse", false), ("W", false)]);
+        input.mouse = [2.0, 3.0];
+    }
+    frame(&mut world, 17);
+    check(&mut world, player, master, "FR", "", [40.0, 24.0, 36.0]);
 }

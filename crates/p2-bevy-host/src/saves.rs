@@ -10,8 +10,8 @@ pub fn save_dir() -> Option<PathBuf> {
     Some(p2_host::game_dir::game_folder()?.join("Save"))
 }
 
-fn save_file(slot: i32) -> std::io::Result<PathBuf> {
-    Ok(save_dir().ok_or_else(|| std::io::Error::other("no game folder"))?.join(save_file_name(slot)))
+fn save_file(dir: Option<PathBuf>, slot: i32) -> std::io::Result<PathBuf> {
+    Ok(dir.ok_or_else(|| std::io::Error::other("no game folder"))?.join(save_file_name(slot)))
 }
 
 pub fn load_slot(url: &str) -> Option<i32> {
@@ -23,26 +23,26 @@ pub fn load_slot(url: &str) -> Option<i32> {
 
 pub fn read(slot: i32) -> std::io::Result<Vec<u8>> {
     finish_writes();
-    std::fs::read(save_file(slot)?)
+    std::fs::read(save_file(save_dir(), slot)?)
 }
 
 pub fn saved_map(slot: i32) -> Option<String> {
     finish_writes();
     let mut start = Vec::new();
-    std::fs::File::open(save_file(slot).ok()?).ok()?.take(4096).read_to_end(&mut start).ok()?;
+    std::fs::File::open(save_file(save_dir(), slot).ok()?).ok()?.take(4096).read_to_end(&mut start).ok()?;
     p2_unreal::save_map(&start).ok()
 }
 
 static LAST_WRITE: Mutex<Option<Task<()>>> = Mutex::new(None);
 
-pub fn write(slot: i32, save: Box<SaveGame>) {
+pub fn write(slot: i32, dir: Option<PathBuf>, save: Box<SaveGame>) {
     let mut last = LAST_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let before = last.take();
     *last = Some(IoTaskPool::get().spawn(async move {
         if let Some(before) = before {
             before.await;
         }
-        if catch_unwind(AssertUnwindSafe(|| write_now(slot, &save))).is_err() {
+        if catch_unwind(AssertUnwindSafe(|| write_now(slot, dir, &save))).is_err() {
             bevy::log::warn!("save game: slot {slot} not written: the writer panicked");
         }
     }));
@@ -55,9 +55,9 @@ pub fn finish_writes() {
     }
 }
 
-fn write_now(slot: i32, save: &SaveGame) {
+fn write_now(slot: i32, dir: Option<PathBuf>, save: &SaveGame) {
     let started = std::time::Instant::now();
-    let written = save_file(slot).and_then(|file| {
+    let written = save_file(dir, slot).and_then(|file| {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }

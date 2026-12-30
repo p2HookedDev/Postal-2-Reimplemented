@@ -87,6 +87,39 @@ fn a_level_handed_back_after_a_failed_travel_still_watches_its_actors() {
 }
 
 #[test]
+fn a_failed_travel_returns_to_the_game_folder_of_the_level_it_keeps() {
+    use super::{LeftLevel, LoadError, Play, PlayWorld, SceneTargets, Session};
+    use bevy::ecs::prelude::Res;
+    use bevy::ecs::system::RunSystemOnce;
+    use p2_bevy_assets::library::{PARADISE_LOST_FOLDER, SYSTEM_FOLDER, game_folder_of};
+    use p2_host::game_dir::{enter_game, game_folder, user_data};
+
+    if !crate::isolated::game_folder(module_path!(), "a_failed_travel_returns_to_the_game_folder_of_the_level_it_keeps") {
+        return;
+    }
+
+    let mut app = super::load::tests::host();
+    let world = app.world_mut();
+    let root = world.resource::<Session>().root().to_path_buf();
+    assert!(!root.exists(), "a real system folder would have its inis started");
+    let [base, expansion] = [root.clone(), root.join(PARADISE_LOST_FOLDER)].map(|game| game.join(SYSTEM_FOLDER));
+    let kept = game_folder_of(&user_data().unwrap(), &root, &expansion);
+    world.resource_mut::<Session>().map_system = Some(expansion.clone());
+    for target in [base, expansion] {
+        world.resource_mut::<Play>().set(Some(PlayWorld::with_actors([])));
+        enter_game(&root, &target);
+        world
+            .run_system_once(|session: Res<Session>, mut t: SceneTargets| {
+                let left = LeftLevel::leave(&mut t.play).unwrap();
+                session.take_back(Box::new(left), &LoadError::NotOnSearchPaths { name: "Broken".into() }, &mut t);
+            })
+            .unwrap();
+        assert!(world.resource::<Play>().world().is_some());
+        assert_eq!(game_folder().as_ref(), Some(&kept));
+    }
+}
+
+#[test]
 fn startup_resolves_game_options_and_expansion_ini_before_loading() {
     use super::{LoadMap, Loader, Vm};
     use p2_package::{Ini, LaunchOptions};

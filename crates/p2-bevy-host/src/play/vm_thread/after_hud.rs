@@ -219,7 +219,7 @@ impl Simulation {
                 HostCommand::Window(request) => frame.kept.window = Some(request),
                 HostCommand::Quit => self.quit = true,
                 HostCommand::SetMouse([x, y]) => frame.kept.set_mouse = Some([x as f32, y as f32]),
-                HostCommand::SaveGame { slot, save } => crate::saves::write(slot, save),
+                HostCommand::SaveGame { slot, dir, save } => crate::saves::write(slot, dir, save),
                 HostCommand::OpenUrl(url) => open_url(&url),
                 HostCommand::Screenshot => frame.kept.screenshot = true,
                 _ => {}

@@ -30,7 +30,7 @@ fn church_saves_and_loads() {
     assert_eq!(answer, Some(Value::Str("1".into())));
     let save = vm
         .take_commands(|command| matches!(command, HostCommand::SaveGame { .. }))
-        .find_map(|command| if let HostCommand::SaveGame { slot: 5, save } = command { Some(save) } else { None })
+        .find_map(|command| if let HostCommand::SaveGame { slot: 5, save, .. } = command { Some(save) } else { None })
         .expect("save queued");
     let bytes = save.encode().unwrap();
     let save = SaveGame::decode(&bytes).unwrap();

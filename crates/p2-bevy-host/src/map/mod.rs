@@ -726,6 +726,9 @@ impl Session {
             world.watch(actor);
         }
         t.play.set(Some(world));
+        if let Some(system) = &self.map_system {
+            p2_host::game_dir::enter_game(&self.root, system);
+        }
         load::keep_level(t, error);
         error.to_string()
     }

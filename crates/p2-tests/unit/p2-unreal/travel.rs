@@ -67,3 +67,101 @@ fn a_package_no_search_path_holds_reads_as_retails_error() {
     let mut vm = Vm::new(Arc::new(loader));
     assert_eq!(vm.package_not_found_text("Extras"), "Can't find file for package 'Extras'");
 }
+
+const SELECTED: &str = "Suburbs-1";
+const STALE: &str = "Estates";
+const FRESH: &str = "Suburbs-2";
+const CLIENT: TravelSource = TravelSource::Client(ETravelType::Relative);
+
+fn select_travel<L: LoaderRef>(vm: &mut Vm<L>, items: TravelItems) {
+    vm.queue_travel(SELECTED, CLIENT, items);
+    let taken: Vec<_> = vm.take_commands(|command| matches!(command, HostCommand::Travel(_))).collect();
+    assert_eq!(taken, [HostCommand::Travel(SELECTED.to_owned())]);
+}
+
+#[test]
+fn a_request_from_the_level_being_left_neither_follows_nor_changes_the_selected_travel() {
+    let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    for (selected, stale, kept) in [(TravelItems::Carried, TravelItems::Nothing, 1), (TravelItems::Nothing, TravelItems::Carried, 0)] {
+        let mut vm = Vm::new(&loader);
+        let name = vm.intern("Carried");
+        vm.travelling = vec![TravelActor { name, class: ClassId(0), properties: Vec::new() }];
+        select_travel(&mut vm, selected);
+        vm.host.commands.push(HostCommand::Screenshot);
+        vm.queue_travel(STALE, CLIENT, stale);
+        assert_eq!(vm.travel_items, selected);
+        vm.leave_level(SELECTED).unwrap();
+        assert_eq!(vm.travelling.len(), kept);
+        assert_eq!(vm.take_commands(|_| true).collect::<Vec<_>>(), [HostCommand::Screenshot]);
+        assert!(vm.host.pending_travel.is_none());
+    }
+}
+
+fn requesting_vm(tag: &str, event: &str, url: &str, finish: fn(p2_test_package::Script) -> p2_test_package::Script) -> (Vm<Arc<p2_package::Loader>>, ObjectId, ObjectId) {
+    use p2_script::flags::CPF_PARM;
+    use p2_test_package::token::Token;
+    use p2_test_package::{PackageBuilder, PropertyType, Script};
+    let mut package = PackageBuilder::new("Fixture");
+    package.class("Player", None);
+    let controller = package.class(PLAYER_CONTROLLER, None);
+    package.property(controller, "Player", PropertyType::Object, 0);
+    let travel = package.native_function(controller, "ClientTravel", 0);
+    for (name, ty) in [("URL", PropertyType::Str), ("TravelType", PropertyType::Byte), ("bItems", PropertyType::Bool)] {
+        package.property(travel, name, ty, CPF_PARM);
+    }
+    let function = package.function(controller, event, 0);
+    package.script(function, finish(Script::new().token(Token::FinalFunction).object(travel).ascii(url).token(Token::ByteConst).byte(ETravelType::Relative as u8).token(Token::False).token(Token::EndFunctionParms)));
+    let dir = package.write_to_temp(tag).unwrap();
+    let mut loader = p2_package::Loader::new(&dir, &["*.u".into()]).unwrap();
+    loader.load_scripts().unwrap();
+    let mut vm = Vm::new(Arc::new(loader));
+    let [player, viewport] = [PLAYER_CONTROLLER, "Player"].map(|name| {
+        let class = vm.find_class("Fixture", name).unwrap();
+        vm.new_object(class, None)
+    });
+    vm.host.client.viewport = Some(viewport);
+    vm.set_player(player).unwrap();
+    (vm, player, viewport)
+}
+
+#[test]
+fn a_failed_travel_drops_an_older_request_but_delivers_one_made_by_its_failure_event() {
+    let (mut vm, player, viewport) = requesting_vm("travel-failed-requests", "ClientTravelFailed", FRESH, p2_test_package::Script::return_void);
+    let name = vm.intern("Carried");
+    vm.travelling = vec![TravelActor { name, class: ClassId(0), properties: Vec::new() }];
+    for (viewport, stale, expected) in [
+        (None, CLIENT, vec![HostCommand::Screenshot]),
+        (None, TravelSource::Verbatim, vec![HostCommand::Screenshot]),
+        (Some(viewport), CLIENT, vec![HostCommand::Screenshot, HostCommand::Travel(FRESH.to_owned())]),
+    ] {
+        assert!(vm.store.set(player, classes::PlayerController::Player, Value::Object(viewport)));
+        select_travel(&mut vm, TravelItems::Carried);
+        vm.host.commands.push(HostCommand::Screenshot);
+        vm.queue_travel(STALE, stale, TravelItems::Carried);
+        vm.travel_failed("Suburbs-1 not found").unwrap();
+        assert_eq!(vm.take_commands(|_| true).collect::<Vec<_>>(), expected);
+        assert!(vm.host.pending_travel.is_none());
+        assert_eq!(vm.travelling.iter().map(|travel| travel.name).collect::<Vec<_>>(), [name]);
+    }
+    assert_eq!(vm.travel_items, TravelItems::Nothing);
+}
+
+#[test]
+fn a_failed_travel_drops_a_request_made_by_progress_that_then_fails() {
+    use p2_test_package::token::Token;
+    let (mut vm, ..) = requesting_vm("travel-failed-progress", "SetProgressTime", STALE, |script| script.token(Token::Assert).word(1).token(Token::False).return_void());
+    assert!(matches!(vm.travel_failed("Suburbs-1 not found"), Err(Error::AssertFailed { .. })));
+    assert_eq!(vm.take_commands(|_| true).count(), 0);
+    assert!(vm.host.pending_travel.is_none());
+}
+
+#[test]
+fn a_failed_travel_keeps_a_server_request_of_the_level_that_stays() {
+    let loader = p2_package::Loader::new(&std::env::temp_dir(), &[]).unwrap();
+    let mut vm = Vm::new(&loader);
+    select_travel(&mut vm, TravelItems::Nothing);
+    vm.queue_travel(FRESH, TravelSource::Server, TravelItems::Carried);
+    vm.travel_failed("Suburbs-1 not found").unwrap();
+    assert_eq!(vm.take_commands(|_| true).collect::<Vec<_>>(), [HostCommand::Travel(FRESH.to_owned())]);
+    assert_eq!(vm.travel_items, TravelItems::Carried);
+}

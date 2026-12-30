@@ -238,10 +238,9 @@ impl<L: LoaderRef> Vm<L> {
                 if self.store.read_or(controller, classes::ScriptedController::CurrentAnimation, None).is_some() {
                     return None;
                 }
-                // A sequence parked on an action has already called PlayWaiting. ChangeAnimation would also start locomotion.
-                if state.code.is_none() && matches!(state.latent, Latent::Idle)
-                    && self.store.read_or(controller, classes::ScriptedController::CurrentAction, None).is_some()
-                {
+                let waiting = matches!(state.latent, Latent::Move(crate::ai_move::LatentMove::FinishRotation))
+                    || (state.code.is_none() && state.latent == Latent::Idle);
+                if waiting && self.store.read_or(controller, classes::ScriptedController::CurrentAction, None).is_some() {
                     return Some(Event::PlayWaiting);
                 }
             }

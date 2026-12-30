@@ -81,6 +81,7 @@ struct Arg {
 }
 
 struct Site {
+    link: Option<u32>,
     args: Vec<Arg>,
     skip: bool,
 }
@@ -668,7 +669,7 @@ impl<L: LoaderRef> Code<L> {
 
     fn call(&mut self, callee: Callee, args: &[Expr], link: Option<u32>) -> ExprFn<L> {
         let (args, skip) = self.arguments(args);
-        let site = Site { args, skip };
+        let site = Site { link, args, skip };
         match callee {
             Callee::Delegate { property, name } => Box::new(move |code, vm, frame, context| {
                 let (receiver, function) = vm.delegate_target(frame, context, property, name)?;
@@ -762,6 +763,10 @@ pub(super) struct SiteArgs<'a, L> {
 }
 
 impl<L: LoaderRef> SiteArgs<'_, L> {
+    pub(super) fn link(&self) -> Option<u32> {
+        self.site.link
+    }
+
     pub(super) fn len(&self) -> usize {
         self.site.args.len()
     }

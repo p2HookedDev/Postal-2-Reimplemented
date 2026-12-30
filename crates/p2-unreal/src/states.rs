@@ -144,6 +144,7 @@ pub(crate) struct States {
     framed: FxHashSet<ObjectId>,
     pub fresh: FxHashSet<ObjectId>,
     generations: u32,
+    pub(crate) running: Option<(ObjectId, u32, usize)>,
     rested: Vec<u64>,
 }
 
@@ -567,7 +568,7 @@ impl<L: LoaderRef> Vm<L> {
                     return Err(Error::Unsupported("state code never sleeps".to_owned()));
                 };
                 budget = left;
-                let flow = self.exec_statement(&mut frame, &compiled, pc)?;
+                let flow = self.exec_statement(&mut frame, &compiled, pc, generation)?;
                 let Some(entry) = self.script.states.of_mut(object) else { break true };
                 if entry.state != observed {
                     observed = entry.state;

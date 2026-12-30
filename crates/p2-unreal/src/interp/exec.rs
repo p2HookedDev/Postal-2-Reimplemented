@@ -4,8 +4,13 @@ use super::{Flow, Frame, Function, Iteration, ListWalk, StepResult, compile, sta
 use crate::classes;
 
 impl<L: LoaderRef> Vm<L> {
-    pub(crate) fn exec_statement(&mut self, frame: &mut Frame, compiled: &compile::Code<L>, pc: usize) -> Result<StepResult, Error> {
-        let flow = compiled.run(self, frame, pc)?;
+    pub(crate) fn exec_statement(&mut self, frame: &mut Frame, compiled: &compile::Code<L>, pc: usize, generation: u32) -> Result<StepResult, Error> {
+        // A save can resume an executing state, but it cannot restore a live iterator.
+        let running = frame.this.filter(|_| frame.iterators.is_empty()).map(|actor| (actor, generation, pc));
+        let outer = std::mem::replace(&mut self.script.states.running, running);
+        let flow = compiled.run(self, frame, pc);
+        self.script.states.running = outer;
+        let flow = flow?;
         Ok(match flow {
             Flow::Next => StepResult::Next,
             Flow::Goto(index) => StepResult::Goto(index),

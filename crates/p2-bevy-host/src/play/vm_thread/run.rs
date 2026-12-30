@@ -3,7 +3,7 @@ use super::*;
 impl Simulation {
     pub(in crate::play) fn run(&mut self, mut job: Job) -> VmFrame {
         let mut frame = std::mem::take(&mut job.frame).recycle(job.batch.step);
-        let playing = job.playing && self.player_pawn.is_some();
+        let playing = job.playing && self.player.is_some();
         self.vm.options.player_physics = playing;
         self.diagnostics.set_vm_profile(&mut self.vm, job.vm_profile);
         let started = Instant::now();

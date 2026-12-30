@@ -165,7 +165,7 @@ impl<L: LoaderRef> Vm<L> {
         }
         let statements = &frame.function.statements;
         let offset = statements.get(frame.pc + 1).or_else(|| statements.get(frame.pc)).map_or(0, |statement| statement.offset);
-        let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset };
+        let caller = Caller { this: frame.this, package: frame.function.package, export: frame.function.export, offset, link: args.link() };
         let outer = self.script_caller.replace(caller);
         let live = match function.native_id {
             Some(Native::GetCameraLocation | Native::KGetDampingProps | Native::HurtRadiusEX | Native::FindBestInventoryPath | Native::PickAnyTarget) => true,

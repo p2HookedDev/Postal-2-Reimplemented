@@ -1,10 +1,14 @@
 use super::super::{Playback, SavedReplay};
 use super::*;
+use crate::ai_move::LatentMove;
 use crate::classes::{FPSPawn, ScriptedController};
 use crate::save::callbacks::{save_fixture, saved_copy};
+use crate::states::Latent;
+use p2_math::Rotator;
 use p2_script::flags::{CPF_OUT_PARM, CPF_TRANSIENT, FUNC_EVENT};
 use Value::{Bool, Byte, Int, Name, Object, Vector};
 
+const ACTOR: &str = "Actor";
 const FAMILY: &str = "AnimalPawn";
 const DERIVED: &str = "GrazingPawn";
 const MOVING: &str = "ChangeAnimation";
@@ -12,6 +16,8 @@ const WAITING: &str = "PlayWaiting";
 const SCRIPTED: &str = "ScriptedController";
 const SCRIPTING: &str = "Scripting";
 const WAIT_ACTION: &str = "WaitForSignal";
+const TURNING: &str = "Turning";
+const APPROACHING: &str = "Approaching";
 const PLAYED: &str = "Played";
 const NEXT: &str = "NextAction";
 const STAGE: i32 = 2;
@@ -24,10 +30,13 @@ fn movement_fixture(tag: &str, script: LoadScript) -> Vm<Arc<Loader>> {
     for axis in ["X", "Y", "Z"] {
         p.property(vector, axis, Ty::Float, 0);
     }
-    let actor = p.class("Actor", None);
+    let actor = p.class(ACTOR, None);
     p.property(actor, Actor::Mesh.declared().name, Ty::Object, 0);
     p.property(actor, Actor::DrawType.declared().name, Ty::Byte, 0);
-    p.property(actor, Actor::Velocity.declared().name, Ty::Struct(vector), 0);
+    for field in [Actor::Velocity, Actor::Acceleration, Actor::Location] {
+        p.property(actor, field.declared().name, Ty::Struct(vector), 0);
+    }
+    p.post_increment(actor);
     let level = p.class("LevelInfo", Some(actor));
     p.object(level, "MapLevel");
     let controller = p.class(CONTROLLER, Some(actor));
@@ -37,13 +46,33 @@ fn movement_fixture(tag: &str, script: LoadScript) -> Vm<Arc<Loader>> {
     for field in [ScriptedController::CurrentAction, ScriptedController::CurrentAnimation] {
         p.property(scripted, field.declared().name, Ty::Object, 0);
     }
+    let target = p.property(controller, Controller::MoveTarget.declared().name, Ty::Object, 0);
+    p.property(controller, Controller::MoveTimer.declared().name, Ty::Float, 0);
+    p.native_function(controller, "FinishRotation", 508);
+    let toward = p.native_function(controller, "MoveToward", 502);
+    p.property(toward, "NewTarget", Ty::Object, CPF_PARM);
+    let resumed = p.int_property(scripted, RESUMED, 0);
+    let resume = |code: Script| code.native(165).token(Token::InstanceVariable).object(resumed)
+        .token(Token::EndFunctionParms).token(Token::Stop);
+    let approach = resume(Script::new().token(Token::FinalFunction).object(toward)
+        .token(Token::InstanceVariable).object(target).token(Token::EndFunctionParms));
+    let turn = approach.offset();
+    let labels = [(p.name(APPROACHING), 0), (p.name(TURNING), turn)];
     let scripting = p.state(scripted, SCRIPTING);
-    p.script(scripting, Script::new().token(Token::Stop));
+    p.script(scripting, resume(approach.native(508).token(Token::EndFunctionParms)).label_table(&labels));
     p.class(WAIT_ACTION, None);
     let pawn = p.class(PAWN, Some(actor));
     p.property(pawn, CONTROLLER, Ty::Object, 0);
     p.int_property(pawn, Pawn::Health.declared().name, 0);
     p.property(pawn, Pawn::bPhysicsAnimUpdate.declared().name, Ty::Bool, 0);
+    p.property(pawn, Pawn::AccelRate.declared().name, Ty::Float, 0);
+    let rotation = p.struct_type("Rotator");
+    for axis in ["Pitch", "Yaw", "Roll"] {
+        p.int_property(rotation, axis, 0);
+    }
+    for angle in [Actor::Rotation, Actor::DesiredRotation] {
+        p.property(pawn, angle.declared().name, Ty::Struct(rotation), 0);
+    }
     let fps = p.class("FPSPawn", Some(pawn));
     let called = p.property(fps, FPSPawn::bPostLoadCalled.declared().name, Ty::Bool, CPF_TRANSIENT);
     let animal = p.class(FAMILY, Some(fps));
@@ -252,6 +281,110 @@ fn an_event_wait_restores_the_scripts_waiting_loop_without_advancing_its_action(
     }
 }
 
+#[track_caller]
+fn assert_scripted_wait(vm: &Vm<Arc<Loader>>, controller: ObjectId, wait: LatentMove) {
+    let state = vm.script.states.of(controller).unwrap();
+    assert_eq!((vm.store.name(state.name), state.code.is_some(), state.latent), (SCRIPTING, true, Latent::Move(wait)));
+    let action = vm.store.read_or(controller, ScriptedController::CurrentAction, None).unwrap();
+    assert!(vm.store.is_a(action, WAIT_ACTION));
+    assert_eq!(vm.store.get(controller, RESUMED), Some(Int(0)));
+}
+
+#[track_caller]
+fn assert_moving_layer(vm: &mut Vm<Arc<Loader>>, pawn: ObjectId, clip: &str) {
+    let mut frames = [0.0; 2];
+    for frame in &mut frames {
+        vm.update_animation(pawn, 0.2).unwrap();
+        let pose = vm.pose_sample(pawn).unwrap();
+        assert!(pose.base.is_none());
+        let [(layer, weight, _)] = pose.blends.as_slice() else { panic!() };
+        assert_eq!((vm.store.name(layer.sequence), layer.looping, *weight), (clip, true, 1.0));
+        *frame = layer.frame;
+    }
+    assert!(0.0 < frames[0] && frames[0] < frames[1], "{frames:?}");
+}
+
+fn load_scripted_wait(
+    label: &str, wait: LatentMove, setup: impl FnOnce(&mut Vm<Arc<Loader>>, ObjectId, ObjectId),
+) -> (Vm<Arc<Loader>>, ObjectId, ObjectId) {
+    let mut vm = movement_fixture("save-scripted-latent", LoadScript::Movement);
+    let pawn = make_pawn(&mut vm);
+    let controller = add_controller(&mut vm, pawn, SCRIPTED);
+    let class = vm.find_class(PACKAGE, WAIT_ACTION).unwrap();
+    let action = vm.new_object(class, None);
+    assert!(vm.store.set(controller, ScriptedController::CurrentAction, Object(Some(action))));
+    setup(&mut vm, pawn, controller);
+    let [state, label] = [SCRIPTING, label].map(|name| vm.intern(name));
+    vm.goto_state(controller, state, label).unwrap();
+    vm.event(pawn, WAITING, []).unwrap();
+    vm.tick(controller, 0.125).unwrap();
+    assert_scripted_wait(&vm, controller, wait);
+    assert!(vm.store.set(pawn, PLAYED, Int(0)));
+    let mut vm = saved_copy(&mut vm, |loading| { animated_body(loading); });
+    let pawn = vm.actors().find(|&id| vm.store.is_a(id, DERIVED)).unwrap();
+    let controller = vm.store.read_or(pawn, Pawn::Controller, None).unwrap();
+    assert!(vm.finish_load().is_empty());
+    assert_scripted_wait(&vm, controller, wait);
+    (vm, pawn, controller)
+}
+
+#[test]
+fn a_scripted_turn_restores_the_waiting_loop_and_resumes_once_facing_its_goal() {
+    for (yaw, speed) in [(0, 0.0), (8192, 0.0), (8192, 20.0)] {
+        let facing = Value::Rotator(Rotator::new(0, yaw, 0));
+        let (mut vm, pawn, controller) = load_scripted_wait(TURNING, LatentMove::FinishRotation, |vm, pawn, _| {
+            assert!(vm.store.set(pawn, Actor::DesiredRotation, facing.clone()));
+            assert!(vm.store.set(pawn, Actor::Velocity, Vector([speed, 0.0, 0.0].into())));
+        });
+        assert_eq!(vm.store.get(pawn, PLAYED), Some(Int(2)), "yaw {yaw}, speed {speed}");
+        assert_moving_layer(&mut vm, pawn, REST);
+        if yaw != 0 {
+            vm.tick(controller, 0.125).unwrap();
+            assert_scripted_wait(&vm, controller, LatentMove::FinishRotation);
+            assert!(vm.store.set(pawn, Actor::Rotation, facing));
+        }
+        for _ in 0..2 {
+            vm.tick(controller, 0.125).unwrap();
+            let state = vm.script.states.of(controller).unwrap();
+            assert_eq!((vm.store.name(state.name), state.code, state.latent), (SCRIPTING, None, Latent::Idle));
+            assert_eq!(vm.store.get(controller, RESUMED), Some(Int(1)));
+        }
+        assert!(vm.store.read_or(controller, ScriptedController::CurrentAction, None).is_some());
+        assert_eq!(vm.store.get(pawn, PLAYED), Some(Int(2)));
+        assert_eq!(vm.store.name(vm.channel(pawn, STAGE).unwrap().sequence), REST);
+    }
+}
+
+#[test]
+fn a_scripted_approach_restores_movement_and_keeps_heading_for_its_target() {
+    let (mut vm, pawn, controller) = load_scripted_wait(APPROACHING, LatentMove::MoveToward, |vm, pawn, controller| {
+        let class = vm.find_class(PACKAGE, ACTOR).unwrap();
+        let goal = vm.new_object(class, None);
+        vm.store.set_vector(goal, Actor::Location, [0.0, 128.0, 0.0].into());
+        assert!(vm.store.set(controller, Controller::MoveTarget, Object(Some(goal))));
+        assert!(vm.store.set(pawn, Pawn::AccelRate, Value::Float(96.0)));
+    });
+    assert_eq!(vm.store.get(pawn, PLAYED), Some(Int(1)));
+    assert_moving_layer(&mut vm, pawn, FOLLOW_UP);
+    vm.store.set_vector(pawn, Actor::Acceleration, [0.0; 3].into());
+    vm.tick(controller, 0.125).unwrap();
+    assert_scripted_wait(&vm, controller, LatentMove::MoveToward);
+    assert_eq!(vm.store.vector(pawn, Actor::Acceleration), [0.0, 96.0, 0.0].into());
+    assert_eq!(vm.store.get(pawn, PLAYED), Some(Int(1)));
+}
+
+#[test]
+fn a_scripted_turn_leaves_an_action_animation_to_its_owner() {
+    let (mut vm, pawn, controller) = load_scripted_wait(TURNING, LatentMove::FinishRotation, |vm, _, controller| {
+        let owner = vm.store.read_or(controller, ScriptedController::CurrentAction, None);
+        assert!(vm.store.set(controller, ScriptedController::CurrentAnimation, Object(owner)));
+    });
+    vm.tick(controller, 0.125).unwrap();
+    assert_eq!(vm.store.get(controller, RESUMED), Some(Int(1)));
+    assert_eq!(vm.store.get(pawn, PLAYED), Some(Int(0)));
+    assert!(vm.pose_sample(pawn).is_none());
+}
+
 #[test]
 fn recovery_respects_saved_actions_controller_ownership_death_and_existing_poses() {
     enum Case { Saved, Controlled, Physics, Dead, Posed(i32) }
@@ -430,7 +563,7 @@ fn state_code_waiting_for_the_replay_keeps_control_after_it_ends() {
         let controller = add_controller(&mut vm, pawn, CONTROLLER);
         let waiter = if controlled { controller } else { pawn };
         vm.finish_anim(waiter, 0);
-        let wait = crate::states::Latent::Animation(waiter, 0);
+        let wait = Latent::Animation(waiter, 0);
         assert_eq!(vm.script.states.latent(waiter), wait);
         end_replay(&mut vm, pawn);
         for _ in 0..4 {

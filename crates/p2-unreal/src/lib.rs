@@ -364,7 +364,7 @@ pub enum HostCommand {
     Window(WindowRequest),
     Quit,
     SetMouse([i32; 2]),
-    SaveGame { slot: i32, save: Box<SaveGame> },
+    SaveGame { slot: i32, dir: Option<std::path::PathBuf>, save: Box<SaveGame> },
     OpenUrl(String),
     Screenshot,
     StopSounds(SoundStop),

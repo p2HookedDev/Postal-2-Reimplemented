@@ -93,7 +93,10 @@ impl SaveGame {
 
 impl<L: LoaderRef> Vm<L> {
     pub fn set_save_dir(&mut self, dir: std::path::PathBuf) {
-        self.host.save_dir = Some(dir);
+        if self.host.save_dir.as_ref() != Some(&dir) {
+            self.host.saved_slots.clear();
+            self.host.save_dir = Some(dir);
+        }
     }
 
     pub(crate) fn save_exists(&self, slot: i32) -> bool {
@@ -142,7 +145,7 @@ impl<L: LoaderRef> Vm<L> {
         let save = self.snapshot();
         self.each_live_actor(crate::states::Event::PostSaveGame)?;
         self.host.saved_slots.insert(slot);
-        self.host.commands.push(HostCommand::SaveGame { slot, save: Box::new(save) });
+        self.host.commands.push(HostCommand::SaveGame { slot, dir: self.host.save_dir.clone(), save: Box::new(save) });
         Ok(true)
     }
 
@@ -208,6 +211,27 @@ impl<L: LoaderRef> Vm<L> {
             }
         }
         kept
+    }
+
+    fn saved_state_code(&self, actor: ObjectId, state: &crate::states::ObjectState) -> Option<usize> {
+        let Some((running, generation, pc)) = self.script.states.running else { return state.code };
+        if running != actor || generation != state.generation {
+            return state.code;
+        }
+        let direct = self.script_caller.is_some_and(|caller| {
+            if caller.this != Some(actor) || (caller.package, caller.export) != state.code_state {
+                return false;
+            }
+            let Some(link) = caller.link else { return false };
+            let Some(statement) = self.script.functions.get(&state.code_state).and_then(|code| code.statements.get(pc)) else { return false };
+            let mut expr = &statement.expr;
+            use p2_script::Expr;
+            while let Expr::EatString(value) | Expr::Context { member: value, .. } | Expr::ClassContext { member: value, .. } = expr {
+                expr = value;
+            }
+            matches!(expr, Expr::Linked { link: site, .. } if *site == link)
+        });
+        Some(pc + usize::from(direct))
     }
 
     fn snapshot(&mut self) -> SaveGame {
@@ -286,7 +310,7 @@ impl<L: LoaderRef> Vm<L> {
             let package = |vm: &Self, (id, export): (p2_package::PackageId, usize)| (vm.loader.package(id).name.clone(), export as u32);
             let action = self.script.states.latent(o);
             let (state, name, code_state, code) = match self.script.states.of(o) {
-                Some(s) => (s.state, s.name, s.code_state, s.code),
+                Some(s) => (s.state, s.name, s.code_state, self.saved_state_code(o, s)),
                 None if action == Latent::Idle => continue,
                 None => {
                     let owner = self.store.class(class);

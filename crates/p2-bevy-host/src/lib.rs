@@ -6,6 +6,10 @@ pub mod map;
 pub mod play;
 pub mod saves;
 
+#[cfg(test)]
+#[path = "../../p2-tests/unit/p2-bevy-host/isolated.rs"]
+mod isolated;
+
 pub struct P2EnginePlugins;
 
 impl bevy::app::PluginGroup for P2EnginePlugins {
