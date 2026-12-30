@@ -201,8 +201,30 @@ impl Emitter {
 
     pub fn reinitialize(&mut self, index: usize, props: EmitterProperties) {
         if let Some(slot) = self.emitters.get_mut(index) {
-            *slot = ParticleEmitter::new(props, &mut self.rng);
+            *slot = ParticleEmitter { spawned: slot.spawned, ..ParticleEmitter::new(props, &mut self.rng) };
         }
+    }
+
+    /// Use the previous index to keep a child alive across moves, or `None` to initialize a new child.
+    pub fn reconcile_emitters(&mut self, layout: Vec<(Option<usize>, EmitterProperties)>) {
+        let mut previous: Vec<_> = std::mem::take(&mut self.emitters).into_iter().map(Some).collect();
+        self.emitters = layout
+            .into_iter()
+            .map(|(index, props)| match index.and_then(|index| previous.get_mut(index)?.take()) {
+                Some(mut e) => {
+                    e.set_properties(props);
+                    e
+                }
+                None => ParticleEmitter::new(props, &mut self.rng),
+            })
+            .collect();
+        self.hits.spawns.clear();
+        self.hits.sounds.clear();
+        self.destroyed = false;
+        self.bounding_box = (self.emitters.iter())
+            .filter(|e| !e.props.disabled && e.initial_delay <= 0.0)
+            .fold(None, |bounds, e| union_box(bounds, e.bounding_box));
+        self.cylinder.collide &= self.emitters.iter().any(|e| !e.props.disabled && e.props.use_actor_forces);
     }
 
     pub fn spawn_one(&mut self, index: usize, offset: Vector, first_update: FirstUpdate) {
@@ -274,3 +296,7 @@ pub(super) fn union_box(a: Option<(Vector, Vector)>, b: Option<(Vector, Vector)>
         (a, b) => a.or(b),
     }
 }
+
+#[cfg(test)]
+#[path = "../../../p2-tests/unit/p2-particles/sim/emitter.rs"]
+mod tests;

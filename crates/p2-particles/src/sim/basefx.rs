@@ -59,7 +59,6 @@ pub(super) fn strip_spawns(props: &EmitterProperties) -> bool {
     props.allow_particle_spawn && props.max_particles != 0
 }
 
-/// The draw order follows retail; a strip's polar shape counts as box (unverified).
 pub(super) fn start_location(props: &EmitterProperties, rng: &mut Rng) -> Option<Vector> {
     let offset = props.start_location_offset;
     match (props.kind, props.location_shape_extend) {
@@ -80,7 +79,8 @@ pub(super) fn start_location(props: &EmitterProperties, rng: &mut Rng) -> Option
                 let direction = vrand(rng);
                 offset + (direction * props.sphere_radius_range.rand(rng))
             }
-            _ => offset + props.start_location_range.rand(rng),
+            StartLocationShape::Box => offset + props.start_location_range.rand(rng),
+            StartLocationShape::Polar => offset,
         }),
         _ => None,
     }
@@ -95,6 +95,14 @@ pub(super) fn independent_origin(props: &EmitterProperties, owner: &Owner, time:
 }
 
 impl ParticleEmitter {
+    pub(super) fn set_properties(&mut self, props: EmitterProperties) {
+        self.sprite_bounds = None;
+        let disabled = self.props.disabled;
+        let real_projection_normal =
+            if props.real_projection_normal == Vector::ZERO { self.props.real_projection_normal } else { props.real_projection_normal };
+        self.props = EmitterProperties { disabled, real_projection_normal, ..props };
+    }
+
     pub fn bounds(&self, owner: Owner, reach: f32) -> Option<(Vector, Vector)> {
         if self.props.disabled {
             return None;
@@ -135,12 +143,9 @@ impl ParticleEmitter {
 
 impl Emitter {
     pub fn set_properties(&mut self, index: usize, props: EmitterProperties) {
-        let Some(e) = self.emitters.get_mut(index) else { return };
-        e.sprite_bounds = None;
-        let disabled = e.props.disabled;
-        let real_projection_normal =
-            if props.real_projection_normal == Vector::ZERO { e.props.real_projection_normal } else { props.real_projection_normal };
-        e.props = EmitterProperties { disabled, real_projection_normal, ..props };
+        if let Some(e) = self.emitters.get_mut(index) {
+            e.set_properties(props);
+        }
     }
 
     pub fn set_line(&mut self, index: usize, start: Vector, end: Vector) {

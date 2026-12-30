@@ -16,6 +16,7 @@ pub const OCCLUSION_MARGIN: f32 = 8.0;
 pub struct DrawnParticles {
     pub actors: Vec<DrawnActor>,
     pub repeats: Vec<DrawnRepeat>,
+    pub cleared: Vec<(Entity, u32)>,
     pub born: Vec<EmitterLook>,
     pub born_meshes: Vec<MeshEmitterLook>,
     pub blasts: Vec<Blast>,
@@ -134,6 +135,8 @@ pub struct EmitterShape {
 pub struct EmitterLook {
     pub parent: Entity,
     pub order: u32,
+    /// Only sprites born after this serial can start new effects with this look.
+    pub after_serial: u32,
     pub image: Handle<Image>,
     pub props: EmitterProperties,
     pub name: String,
@@ -161,6 +164,7 @@ impl DrawnParticles {
     pub fn leave_level(&mut self) {
         self.actors.clear();
         self.repeats.clear();
+        self.cleared.clear();
         self.born.clear();
         self.born_meshes.clear();
         self.blasts.clear();

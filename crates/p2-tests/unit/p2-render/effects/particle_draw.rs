@@ -11,7 +11,7 @@ fn the_born_are_made_once_and_their_draw_state_goes_with_their_parent() {
     init_drawing_resources(&mut app);
     app.add_systems(Update, draw_particles);
     let parent = app.world_mut().spawn(Transform::default()).id();
-    let look = EmitterLook { parent, order: 0, image: Handle::default(), props: Default::default(), name: String::new(), fogless: false };
+    let look = EmitterLook { after_serial: 0, parent, order: 0, image: Handle::default(), props: Default::default(), name: String::new(), fogless: false };
     let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
     drawn.born.push(look);
     drawn.actors.push(DrawnActor { parent, ..DrawnActor::default() });
@@ -40,7 +40,7 @@ fn stationary_strips_lose_a_distant_siblings_bounds_in_the_same_frame() {
     let strip = [0.0, 10.0, 20.0].map(|x| StripPoint { location: [x, 0.0, 0.0].into(), size: 2.0, color: [255; 4] }).to_vec();
     let shape = EmitterShape { kind, facing: Some(Vec3::Y), ..Default::default() };
     let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
-    drawn.born.push(EmitterLook { parent, order: 0, image: Handle::default(), props, name: String::new(), fogless: false });
+    drawn.born.push(EmitterLook { after_serial: 0, parent, order: 0, image: Handle::default(), props, name: String::new(), fogless: false });
     drawn.actors.push(DrawnActor { parent, seen: true, mesh_reach: Some((Vec3::splat(900.0), Vec3::splat(950.0))),
         emitters: vec![DrawnEmitter { strip, shape, ..Default::default() }], ..Default::default() });
     let state = |app: &App| {
@@ -73,7 +73,7 @@ fn a_second_look_for_an_emitter_swaps_its_texture_on_the_same_mesh() {
     let parent = app.world_mut().spawn(Transform::default()).id();
     let mut images = app.world_mut().resource_mut::<Assets<bevy::image::Image>>();
     let (first, second) = (images.add(bevy::image::Image::default()), images.add(bevy::image::Image::default()));
-    let look = |image| EmitterLook { parent, order: 0, image, props: Default::default(), name: String::new(), fogless: false };
+    let look = |image| EmitterLook { after_serial: 0, parent, order: 0, image, props: Default::default(), name: String::new(), fogless: false };
     let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
     drawn.born.push(look(first));
     drawn.actors.push(DrawnActor { parent, ..DrawnActor::default() });
@@ -98,7 +98,7 @@ fn only_an_emitter_born_on_an_overlay_starts_with_its_slot_and_both_return_to_th
     app.add_systems(Update, draw_particles);
     let parent = app.world_mut().spawn(Transform::default()).id();
     let retexture = app.world_mut().resource_mut::<Assets<bevy::image::Image>>().add(bevy::image::Image::default());
-    let look = |order, image| EmitterLook { parent, order, image, props: Default::default(), name: String::new(), fogless: false };
+    let look = |order, image| EmitterLook { after_serial: 0, parent, order, image, props: Default::default(), name: String::new(), fogless: false };
     let meshes = |app: &App| -> Vec<Entity> {
         let emitters = &app.world().resource::<ParticleDraws>().actors[&parent].emitters;
         emitters.iter().filter_map(|draw| draw.mesh.as_ref()).map(|mesh| mesh.entity).collect()
@@ -229,7 +229,7 @@ fn a_repeat_takes_its_sources_looks_onto_its_own_overlay() {
     let [source, repeat] = [(); 2].map(|()| app.world_mut().spawn(Transform::default()).id());
     let mut images = app.world_mut().resource_mut::<Assets<bevy::image::Image>>();
     let [first, second] = [(); 2].map(|()| images.add(bevy::image::Image::default()));
-    let look = |order, image| EmitterLook { parent: source, order, image, props: Default::default(), name: String::new(), fogless: false };
+    let look = |order, image| EmitterLook { after_serial: 0, parent: source, order, image, props: Default::default(), name: String::new(), fogless: false };
     let shown = |parent, overlay, x| DrawnActor { parent, seen: true, drawn: true, overlay: Some(overlay), emitters: vec![sprites_at(x), sprites_at(x)], ..Default::default() };
     let parts = |app: &App, parent: Entity| -> Vec<_> {
         let world = app.world();
@@ -312,6 +312,122 @@ fn a_repeat_places_its_own_mesh_particles() {
 }
 
 #[test]
+fn live_projector_changes_reach_the_same_sprite_and_its_repeat_without_a_texture_change() {
+    let mut app = App::new();
+    init_drawing_resources(&mut app);
+    app.add_systems(Update, draw_particles);
+    let [source, repeat] = [(); 2].map(|()| app.world_mut().spawn(Transform::default()).id());
+    let shown = |parent| DrawnActor { parent, seen: true, drawn: true, emitters: vec![sprites_at(0.0)], ..Default::default() };
+    let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
+    drawn.actors.push(shown(source));
+    drawn.repeats.push(DrawnRepeat { source, shown: shown(repeat) });
+    let mut previous = None;
+    for accepts_projectors in [false, true, false] {
+        let props = p2_particles::EmitterProperties { accepts_projectors, ..Default::default() };
+        let look = EmitterLook { after_serial: 0, parent: source, order: 0, image: Handle::default(), props, name: String::new(), fogless: false };
+        app.world_mut().resource_mut::<DrawnParticles>().born.push(look);
+        app.update();
+        let draws = app.world().resource::<ParticleDraws>();
+        let entities = [source, repeat].map(|parent| {
+            let mesh = draws.actors[&parent].emitters[0].mesh.as_ref().unwrap();
+            assert_eq!(mesh.look.accepts_projectors, accepts_projectors);
+            mesh.entity
+        });
+        if let Some(old) = previous.replace(entities) {
+            assert_eq!(old, entities);
+        }
+    }
+}
+
+#[test]
+fn replacing_and_clearing_a_mesh_retires_all_pool_slots_in_both_views() {
+    let mut burst = MeshBurst::new(true, glowing_and_plain);
+    let source = burst.parent;
+    let repeat = burst.app.world_mut().spawn(Transform::default()).id();
+    let slots = |app: &mut App| {
+        let world = app.world_mut();
+        let mut slots = world.query_filtered::<(Entity, &ChildOf, &Mesh3d), With<PoolSlot>>();
+        slots.iter(world).map(|(id, parent, mesh)| (id, parent.parent(), mesh.0.id())).collect::<Vec<_>>()
+    };
+    let mut drawn = burst.app.world_mut().resource_mut::<DrawnParticles>();
+    drawn.repeats.push(DrawnRepeat { source, shown: burst_actor(repeat, &[WHITE, WHITE]) });
+    burst.show(&[WHITE, WHITE]);
+    let old = slots(&mut burst.app);
+    assert_eq!(old.len(), 8);
+    let mesh = burst.app.world_mut().resource_mut::<Assets<Mesh>>().add(sprite_grid(MIN_QUADS));
+    let sections = vec![SectionView { mesh: mesh.clone(), ..burst.sections[0].clone() }];
+    let mut drawn = burst.app.world_mut().resource_mut::<DrawnParticles>();
+    drawn.repeats[0].shown = burst_actor(repeat, &[WHITE]);
+    drawn.born_meshes.push(MeshEmitterLook { parent: source, order: 0, sections, props: Default::default() });
+    burst.show(&[WHITE]);
+    let new = slots(&mut burst.app);
+    assert_eq!(new.len(), 2);
+    assert!(old.iter().all(|(id, ..)| burst.app.world().get_entity(*id).is_err()));
+    for parent in [source, repeat] {
+        assert!(new.iter().any(|&(_, of, handle)| of == parent && handle == mesh.id()));
+    }
+    burst.app.update();
+    assert_eq!(slots(&mut burst.app), new);
+    burst.app.world_mut().resource_mut::<DrawnParticles>().cleared.push((source, 0));
+    burst.app.update();
+    assert!(slots(&mut burst.app).is_empty());
+}
+
+#[test]
+fn resending_a_mesh_look_to_restore_modern_effects_keeps_the_existing_pool() {
+    let mut burst = MeshBurst::new(true, glowing_and_plain);
+    burst.show(&[WHITE, ORANGE]);
+    let pool = |burst: &MeshBurst| {
+        let draws = burst.app.world().resource::<ParticleDraws>();
+        let slots = draws.actors[&burst.parent].emitters[0].pool.as_ref().unwrap().slots().collect::<Vec<_>>();
+        (slots, burst.ids(burst.parent))
+    };
+    let previous = pool(&burst);
+    let props = p2_particles::EmitterProperties { use_particle_color: true, ..Default::default() };
+    let look = MeshEmitterLook { parent: burst.parent, order: 0, sections: burst.sections.clone(), props };
+    burst.app.world_mut().resource_mut::<DrawnParticles>().born_meshes.push(look);
+    burst.show(&[ORANGE, WHITE]);
+    assert_eq!(pool(&burst), previous);
+}
+
+#[test]
+fn a_slot_can_change_geometry_kind_and_clear_without_disturbing_its_sibling() {
+    let mut burst = MeshBurst::new(false, glowing_and_plain);
+    let parent = burst.parent;
+    let sprite = |order| EmitterLook { after_serial: 0, parent, order, image: burst.texture.clone(), props: Default::default(), name: String::new(), fogless: false };
+    let mut drawn = burst.app.world_mut().resource_mut::<DrawnParticles>();
+    drawn.born.push(sprite(1));
+    let mut actor = burst_actor(parent, &[WHITE]);
+    actor.emitters.push(sprites_at(1.0));
+    drawn.actors.push(actor);
+    burst.app.update();
+    let parts = |app: &App| {
+        let draws = app.world().resource::<ParticleDraws>();
+        let actor = &draws.actors[&parent];
+        let first = &actor.emitters[0];
+        let slots = first.pool.iter().flat_map(MeshPool::slots).collect::<Vec<_>>();
+        (slots, first.mesh.as_ref().map(|mesh| mesh.entity), actor.emitters[1].mesh.as_ref().unwrap().entity)
+    };
+    let (old, first, sibling) = parts(&burst.app);
+    assert_eq!(old.len(), 2);
+    assert_eq!(first, None);
+    let mut drawn = burst.app.world_mut().resource_mut::<DrawnParticles>();
+    drawn.born.push(sprite(0));
+    drawn.actors[0].emitters[0] = sprites_at(2.0);
+    burst.app.update();
+    let (slots, first, kept) = parts(&burst.app);
+    assert!(slots.is_empty());
+    assert_eq!(kept, sibling);
+    assert!(old.iter().all(|id| burst.app.world().get_entity(*id).is_err()));
+    let mut drawn = burst.app.world_mut().resource_mut::<DrawnParticles>();
+    drawn.cleared.push((parent, 0));
+    drawn.actors[0].emitters[0] = DrawnEmitter::default();
+    burst.app.update();
+    assert_eq!(parts(&burst.app), (vec![], None, sibling));
+    assert!(burst.app.world().get_entity(first.unwrap()).is_err());
+}
+
+#[test]
 fn a_strip_turns_to_the_eye_of_its_own_draw() {
     let mut app = App::new();
     init_drawing_resources(&mut app);
@@ -325,7 +441,7 @@ fn a_strip_turns_to_the_eye_of_its_own_draw() {
     let above = Vec3::new(10.0, 0.0, 100.0);
     let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
     drawn.eye = above;
-    drawn.born.push(EmitterLook { parent: source, order: 0, image: Handle::default(), props: p2_particles::EmitterProperties { kind, ..Default::default() }, name: String::new(), fogless: false });
+    drawn.born.push(EmitterLook { after_serial: 0, parent: source, order: 0, image: Handle::default(), props: p2_particles::EmitterProperties { kind, ..Default::default() }, name: String::new(), fogless: false });
     drawn.actors.push(shown(source, None));
     drawn.repeats.push(DrawnRepeat { source, shown: shown(repeat, Some(Vec3::new(10.0, 100.0, 0.0))) });
     let corners = |app: &App, parent: Entity| {
@@ -590,6 +706,64 @@ fn mesh_blend_mode_takes_its_sides_from_the_present_choice_and_never_from_the_em
             assert_eq!(sides, [(two_sided, two_sided); 2], "born at {born}, step {step}");
         }
     }
+}
+
+#[test]
+fn a_fogless_mesh_emitter_leaves_fog_on_another_emitter_of_the_same_sections() {
+    for use_particle_color in [false, true] {
+        let mut burst = MeshBurst::new(use_particle_color, glowing_and_plain);
+        let fogless = burst.add_emitter(p2_particles::EmitterProperties { use_particle_color, disable_fogging: true, ..Default::default() });
+        let parents = [burst.parent, fogless];
+        burst.app.world_mut().resource_mut::<DrawnParticles>().actors = parents.map(|parent| burst_actor(parent, &[WHITE])).into();
+        burst.app.update();
+        let fogged = parents.map(|parent| burst.drawn(parent).iter().map(|material| burst.standard(material).fog_enabled).collect::<Vec<_>>());
+        assert_eq!(fogged, [vec![true; 2], vec![false; 2]], "particle colour {use_particle_color}");
+    }
+}
+
+#[test]
+fn mesh_particles_keep_their_emitters_fog_through_switches_and_in_retained_slots() {
+    for (use_particle_color, born) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let mut burst = MeshBurst::new(use_particle_color, switched_section);
+        let [fogless, neighbour] = [true, false].map(|disable_fogging| burst.add_emitter(p2_particles::EmitterProperties { use_particle_color, disable_fogging, ..Default::default() }));
+        let parents = [burst.parent, fogless, neighbour];
+        let glow = burst.sections[0].glow.clone();
+        let mut slots = 0;
+        for (step, count) in [2, 1, 3].into_iter().enumerate() {
+            if step > 0 {
+                let now = SectionView { glow: glow.clone().filter(|_| step % 2 == 0), ..burst.sections[0].clone() };
+                burst.switch(now);
+            }
+            if step < born {
+                continue;
+            }
+            slots = slots.max(count);
+            burst.app.world_mut().resource_mut::<DrawnParticles>().actors = parents.map(|parent| burst_actor(parent, &vec![ORANGE; count])).into();
+            burst.app.update();
+            for (parent, fogged) in parents.into_iter().zip([true, false, true]) {
+                let looks: Vec<_> = burst.drawn(parent).iter().map(|material| burst.standard(material)).map(|drawn| (drawn.fog_enabled, drawn.emissive_texture.clone())).collect();
+                assert_eq!(looks, vec![(fogged, burst.sections[0].glow.clone()); slots], "particle colour {use_particle_color}, born at {born}, step {step}");
+            }
+            if !use_particle_color {
+                assert_eq!(burst.ids(burst.parent), burst.ids(neighbour), "equal emitters share a material");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fogless_mesh_emitter_off_its_mesh_blend_mode_leaves_fog_on_its_neighbours() {
+    let mut burst = MeshBurst::new(false, glowing_and_plain);
+    let parents = [false, true, false].map(|disable_fogging| burst.add_emitter(p2_particles::EmitterProperties { use_mesh_blend_mode: false, disable_fogging, ..Default::default() }));
+    burst.app.world_mut().resource_mut::<DrawnParticles>().actors = parents.map(|parent| burst_actor(parent, &[WHITE])).into();
+    burst.app.update();
+    let world = burst.app.world();
+    let (draws, materials) = (world.resource::<ParticleDraws>(), world.resource::<Assets<ParticleMaterial>>());
+    let fogged = parents.map(|parent| {
+        let pool = draws.actors[&parent].emitters[0].pool.as_ref().unwrap();
+        pool.slots().map(|slot| materials.get(&world.get::<MeshMaterial3d<ParticleMaterial>>(slot).unwrap().0).unwrap().params.fogged).collect::<Vec<_>>()
+    });
+    assert_eq!(fogged, [vec![1; 2], vec![0; 2], vec![1; 2]]);
 }
 
 #[test]

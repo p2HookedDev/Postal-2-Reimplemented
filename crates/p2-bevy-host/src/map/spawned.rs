@@ -405,7 +405,6 @@ fn latest_actor_looks(spawned: &mut [crate::play::Spawned]) -> FxHashSet<ObjectI
 
 impl Session {
     pub(super) fn update_spawned(&mut self, t: &mut SpawnTargets) {
-        self.retexture_particles(t);
         let Some(world) = t.play.world_mut() else { return };
         let budget = if world.presented() { MODEL_TAKE_IN_BUDGET } else { std::time::Duration::from_millis(16) };
         let mut spawned = world.take_spawned();
@@ -427,14 +426,17 @@ impl Session {
             t.particles.waiting_sprites.retain(|sprite| !restyled.contains(&sprite.object));
             t.particles.waiting_coronas.retain(|corona| !restyled.contains(&corona.object));
         }
+        let origin = world.origin();
+        if !spawned.is_empty() {
+            let emitters = spawned.iter_mut().filter_map(|s| s.emitter.take().map(|emitter| (s.actor, emitter))).collect();
+            let started = std::time::Instant::now();
+            particles::add_particles(emitters, origin, t);
+            t.times.add("spawned: emitters added", started);
+        }
+        self.refresh_particle_looks(t);
         if spawned.is_empty() && t.spawned.pending() == 0 && t.particles.waiting_sprites.is_empty() && t.particles.waiting_coronas.is_empty() {
             return;
         }
-        let origin = world.origin();
-        let emitters = spawned.iter_mut().filter_map(|s| s.emitter.take().map(|emitter| (s.actor, emitter))).collect();
-        let started = std::time::Instant::now();
-        self.add_particles(emitters, origin, t);
-        t.times.add("spawned: emitters added", started);
         let started = std::time::Instant::now();
         t.particles.waiting_sprites.extend(spawned.iter_mut().filter_map(|s| s.sprite.take()));
         t.particles.waiting_coronas.extend(spawned.iter_mut().filter_map(|s| s.corona.take()));
@@ -541,6 +543,7 @@ pub(super) struct SpawnTargets<'a, 'w, 's> {
 
 #[derive(SystemParam)]
 pub(super) struct SpawnParams<'w, 's> {
+    settings: Option<Res<'w, p2_host::settings::Settings>>,
     assets: AssetStores<'w>,
     spawned: ResMut<'w, SpawnedActors>,
     particles: ResMut<'w, Particles>,
@@ -556,6 +559,7 @@ pub(super) struct SpawnParams<'w, 's> {
 
 pub(super) fn present_spawned(mut session: ResMut<Session>, mut t: SpawnParams) {
     let started = std::time::Instant::now();
+    t.particles.follow_gpu_particles(t.settings.as_deref());
     session.update_spawned(&mut SpawnTargets {
         assets: &mut t.assets,
         spawned: &mut t.spawned,

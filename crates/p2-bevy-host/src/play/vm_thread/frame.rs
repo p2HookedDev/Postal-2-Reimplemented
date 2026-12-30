@@ -106,7 +106,7 @@ pub(in crate::play) struct ParticleFrame {
     pub(in crate::play) commands: Vec<ParticleCommand<EmitterProperties>>,
     pub(in crate::play) plings: Vec<p2_unreal::FluidPling>,
     pub(in crate::play) fluid_inits: Vec<crate::actors::FluidActor>,
-    pub(in crate::play) emitter_changes: Vec<(ObjectId, (EmitterProperties, Option<String>))>,
+    pub(in crate::play) emitter_changes: Vec<crate::emitter_changes::EmitterBatch>,
     pub(in crate::play) emitter_settings: Vec<(ObjectId, p2_particles::EmitterSettings)>,
     pub(in crate::play) level_lines: Option<Arc<p2_collision::LineOverlay>>,
 }

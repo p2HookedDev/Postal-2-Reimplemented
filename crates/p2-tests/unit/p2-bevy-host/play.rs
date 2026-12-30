@@ -41,7 +41,7 @@ fn a_newer_frame_keeps_what_each_part_left_untaken_and_its_recycle_clears_it() {
     old.kept.travel = Some("Next".into());
     old.scene.material_switches.push(("Older".into(), None));
     old.render.projector_actors = Some(FxHashSet::from_iter([id]));
-    old.particles.emitter_changes.push((id, (EmitterProperties::default(), None)));
+    old.particles.emitter_changes.push(crate::emitter_changes::EmitterBatch { actor: id, slots: Some(crate::emitter_changes::EmitterSlots::default()), children: vec![] });
     old.lights.corona_shown.push((id, p2_math::Vector::ZERO, [0; 3].into()));
     let mut new = VmFrame::default().recycle(0.5);
     new.scene.material_switches.push(("Newer".into(), None));

@@ -2,6 +2,9 @@ use super::*;
 use super::repeats::place_repeats;
 use super::sprites::drawn_location;
 
+#[path = "particles/looks.rs"]
+mod look_tests;
+
 #[test]
 fn scene_targets_queries_do_not_conflict() {
     fn uses_scene_targets(_: SceneTargets) {}
@@ -114,6 +117,7 @@ fn particle_actor(actor: ObjectId, parent: Entity, simulation: Emitter, draws: V
         parent,
         draws,
         objects: Vec::new(),
+        slots: EmitterSlots::default(),
         cached_live: None,
         bounds: None,
         zone_box: None,
@@ -146,7 +150,7 @@ impl Particles {
             ..Default::default()
         };
         let simulation = Emitter::new(Default::default(), vec![props], 1);
-        let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new(), texture: None };
+        let draw = EmitterDraw::default();
         self.actors.push(particle_actor(flash, parent, simulation, vec![draw]));
     }
 
@@ -171,7 +175,7 @@ fn sprite_emitter_app() -> bevy::app::App {
     app.insert_resource(play);
     let parent = app.world_mut().spawn(Transform::default()).id();
     app.world_mut().spawn((Transform::default(), SceneView::default()));
-    let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new(), texture: None };
+    let draw = EmitterDraw::default();
     let props = EmitterProperties {
         max_particles: 4,
         automatic_initial_spawning: false,
@@ -180,7 +184,7 @@ fn sprite_emitter_app() -> bevy::app::App {
         acceleration: [0.0, 0.0, -300.0].into(),
         ..EmitterProperties::default()
     };
-    let look = EmitterLook { parent, order: 0, image: Handle::default(), props: props.clone(), name: String::new(), fogless: false };
+    let look = EmitterLook { after_serial: 0, parent, order: 0, image: Handle::default(), props: props.clone(), name: String::new(), fogless: false };
     let simulation = Emitter::new(EmitterSettings::default(), vec![props], 1);
     app.insert_resource(Particles { actors: vec![particle_actor(actor, parent, simulation, vec![draw])], born: vec![look], ..Particles::default() });
     p2_render::effects::particle_draw::init_drawing_resources(&mut app);
@@ -413,7 +417,7 @@ fn trail_probe(timeout: f32) {
         for _ in 0..17 {
             simulation.spawn_one(0, Vector::ZERO, p2_particles::FirstUpdate::Skip);
         }
-        let draw = EmitterDraw { disabled: false, mesh_reach: None, pending_model: None, name: String::new(), texture: None };
+        let draw = EmitterDraw::default();
         let mut actor = particle_actor(id, parent, simulation, vec![draw]);
         actor.objects.push(id);
         actor.liquid = Some(LiquidRole::Trail);
@@ -469,7 +473,7 @@ fn actor_of_every_kind(coordinate_system: CoordinateSystem, at: Vector, parent: 
             simulation.spawn_one(index, [10.0 * f32::from(step), 4.0, 2.0].into(), FirstUpdate::Skip);
         }
     }
-    let draws = EVERY_KIND.map(|kind| EmitterDraw { disabled: false, mesh_reach: (kind == EmitterKind::Mesh).then_some(1.0), pending_model: None, name: String::new(), texture: None });
+    let draws = EVERY_KIND.map(|kind| EmitterDraw { mesh_reach: (kind == EmitterKind::Mesh).then_some(1.0), ..Default::default() });
     let mut actor = particle_actor(ObjectId::from_index(1), parent, simulation, draws.into());
     (actor.turn.owner, actor.turn.shown, actor.turn.seen) = (*actor.simulation.owner(), 1.0, true);
     actor

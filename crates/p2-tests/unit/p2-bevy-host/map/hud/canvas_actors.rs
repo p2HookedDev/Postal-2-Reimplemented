@@ -409,7 +409,7 @@ fn one_emitter_shows_at_every_canvas_occurrence_from_one_simulation() {
     world.spawn((Transform::IDENTITY, SceneView::default()));
     let mut particles = world.resource_mut::<Particles>();
     particles.add_flash(flash, parent);
-    particles.born.push(EmitterLook { parent, order: 0, image: Handle::default(), props: Default::default(), name: String::new(), fogless: false });
+    particles.born.push(EmitterLook { after_serial: 0, parent, order: 0, image: Handle::default(), props: Default::default(), name: String::new(), fogless: false });
     let eye = SceneView::look_from([4.0, 0.0, 0.0].into(), [0; 3].into(), Vec3::ZERO);
     let held = Transform::from_translation(eye.position).with_rotation(eye.rotation);
     world.insert_resource(OverlayLook(Some(held)));

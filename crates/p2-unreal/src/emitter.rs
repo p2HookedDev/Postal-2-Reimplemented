@@ -126,16 +126,35 @@ impl<L: LoaderRef> Vm<L> {
         emitters.clear();
         emitters.extend(self.store.objects_of(actor, classes::Emitter::Emitters).flatten());
         own_emitters(&mut self.store, actor, &emitters);
-        let has_emitters = !emitters.is_empty();
+        let applied = self.apply_report(actor, &emitters);
+        self.actor_fx.emitters.spare = emitters;
+        applied
+    }
+
+    fn apply_report(&mut self, actor: ObjectId, emitters: &[ObjectId]) -> Result<(), Error> {
         let host = &mut self.actor_fx.emitters;
-        host.spare = emitters;
         let Some(&at) = host.report_index.get(&actor) else { return Ok(()) };
         let report = &host.reports[at];
+        if !report.emitters.iter().map(|p| p.emitter).eq(emitters.iter().copied()) {
+            return Ok(());
+        }
         write_back(&mut self.store, &mut host.disabled, report);
         write_active_particles(&mut self.store, &mut host.active_holds, host.ticks, report);
         let (finished, cylinder) = (report.finished, report.cylinder);
-        self.actor_force_collision(actor, cylinder)?;
-        if finished && has_emitters && self.store.read_or(actor, classes::Emitter::AutoDestroy, false) {
+        let collide = cylinder.is_some();
+        if collide != self.store.read_or(actor, classes::Emitter::ActorForcesEnabled, false) {
+            let native = group::Placement::SetCollision;
+            crate::natives::call(self, crate::natives::Source::Known(native.into()), Some(actor), &mut [collide, false, false].map(Value::Bool))?;
+            self.store.set_unstamped(actor, classes::Emitter::ActorForcesEnabled, Value::Bool(collide));
+            // Touch events can replace the children or delete the actor, so the rest of the report no longer applies.
+            if self.store.is_deleted(actor) || !self.store.objects_of(actor, classes::Emitter::Emitters).flatten().eq(emitters.iter().copied()) {
+                return Ok(());
+            }
+        }
+        if let Some(size) = cylinder {
+            self.resize_actor_forces(actor, size)?;
+        }
+        if finished && !emitters.is_empty() && self.store.read_or(actor, classes::Emitter::AutoDestroy, false) {
             self.destroy(actor)?;
         }
         Ok(())
@@ -153,14 +172,7 @@ impl<L: LoaderRef> Vm<L> {
         host.settings.insert(actor, (store.stamp(), now));
     }
 
-    fn actor_force_collision(&mut self, actor: ObjectId, cylinder: Option<[f32; 2]>) -> Result<(), Error> {
-        let collide = cylinder.is_some();
-        if collide != self.store.read_or(actor, classes::Emitter::ActorForcesEnabled, false) {
-            let native = group::Placement::SetCollision;
-            crate::natives::call(self, crate::natives::Source::Known(native.into()), Some(actor), &mut [collide, false, false].map(Value::Bool))?;
-            self.store.set_unstamped(actor, classes::Emitter::ActorForcesEnabled, Value::Bool(collide));
-        }
-        let Some([radius, height]) = cylinder else { return Ok(()) };
+    fn resize_actor_forces(&mut self, actor: ObjectId, [radius, height]: [f32; 2]) -> Result<(), Error> {
         if [radius, height] != [classes::Emitter::EmitterRadius, classes::Emitter::EmitterHeight].map(|size| self.store.read_or(actor, size, 0.0)) {
             self.store.set_unstamped(actor, classes::Emitter::EmitterRadius, Value::Float(radius));
             self.store.set_unstamped(actor, classes::Emitter::EmitterHeight, Value::Float(height));

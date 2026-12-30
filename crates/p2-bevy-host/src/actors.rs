@@ -12,6 +12,7 @@ use p2_render::world::scene::ZoneFog;
 use p2_particles::{EmitterKind, EmitterProperties, EmitterSettings, PropertyValue};
 use p2_unreal::{ClassId, ERenderStyle, Kind, LoaderRef, NameId, ObjectId, Prop, PropertyName, Value, Vm};
 use p2_unreal::classes;
+use crate::emitter_changes::EmitterSlots;
 
 mod fluid;
 pub(crate) use fluid::{FluidActor, fluid_actor};
@@ -410,7 +411,7 @@ pub struct EmitterActor {
     pub settings: EmitterSettings,
     pub emitters: Vec<(EmitterProperties, Option<String>)>,
     pub objects: Vec<ObjectId>,
-    pub meshes: Vec<Option<String>>,
+    pub slots: EmitterSlots,
     pub name: String,
     pub liquid: Option<LiquidRole>,
     pub blast: Option<(f32, f32)>,
@@ -419,17 +420,20 @@ pub struct EmitterActor {
 }
 
 pub fn emitter_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<EmitterActor> {
-    let objects = emitter_objects(vm, actor);
-    if objects.is_empty() || vm.store.is_deleted(actor) {
+    if vm.store.is_deleted(actor) || !vm.store.is_a(actor, Kind::Emitter) {
         return None;
     }
-    let meshes = objects.iter().map(|&emitter| object_path(vm, emitter, classes::MeshEmitter::StaticMesh)).collect();
-    let emitters = objects.iter().map(|&emitter| emitter_look(vm, emitter)).collect();
+    let (objects, slots) = EmitterSlots::collect(vm.store.objects_of(actor, classes::Emitter::Emitters));
+    let emitters = objects.iter().map(|&emitter| {
+        let (mut properties, path) = emitter_look(vm, emitter);
+        slots.remap(&mut properties);
+        (properties, path)
+    }).collect();
     let settings = emitter_settings(vm, actor);
     let (radius, force) = (vm.store.read_or(actor, Prop::ExplosionRadius, 0.0), vm.store.read_or(actor, Prop::ExplosionMag, 0.0));
     let blast = (radius > 0.0 && force > 0.0).then_some((radius, force));
     let undeletable = vm.store.read_or(actor, classes::Actor::bStatic, false) || vm.store.read_or(actor, classes::Actor::bNoDelete, false);
-    Some(EmitterActor { settings, emitters, objects, meshes, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE), undeletable })
+    Some(EmitterActor { settings, emitters, objects, slots, name: vm.store.object(actor).path.clone(), liquid: liquid_role(|kind| vm.store.is_a(actor, kind)), blast, tag: vm.store.read_or(actor, classes::Actor::Tag, NameId::NONE), undeletable })
 }
 
 pub fn emitter_settings(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> EmitterSettings {
@@ -462,7 +466,9 @@ pub fn emitter_properties(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> Emitter
 }
 
 pub fn emitter_look(vm: &Vm<impl LoaderRef>, emitter: ObjectId) -> (EmitterProperties, Option<String>) {
-    (emitter_properties(vm, emitter), object_path(vm, emitter, classes::ParticleEmitter::Texture))
+    let properties = emitter_properties(vm, emitter);
+    let resource = if properties.kind == EmitterKind::Mesh { classes::MeshEmitter::StaticMesh } else { classes::ParticleEmitter::Texture };
+    (properties, object_path(vm, emitter, resource))
 }
 
 pub fn emitters_disabled(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Vec<bool> {

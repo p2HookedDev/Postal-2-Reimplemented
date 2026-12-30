@@ -8,11 +8,12 @@ use p2_unreal::{ESoundOcclusion, FluidType, PlayedSound};
 use super::*;
 use super::fluids::camera_view;
 use super::spawned::{ModelBuild, ModelKey, SpawnModel, actor_image, static_model_key};
-use crate::emitter_changes::apply_command;
+use crate::emitter_changes::{EmitterSlots, apply_command};
 use crate::play::ParticleSight;
 use p2_render::effects::particle_frame::{Blast, DrawnActor, DrawnEmitter, DrawnParticles, EmitterLook, EmitterShape, Liquid, LiquidRole, MeshEmitterLook, OCCLUSION_MARGIN, Pour};
 use p2_render::world::components::OverlayLook;
 use p2_collision::{LineOverlay, LineSource, StaticWorld};
+mod looks;
 mod mesh_particles;
 mod sprites;
 mod bounds;
@@ -59,6 +60,7 @@ pub(super) struct ParticleActor {
     pub(super) parent: Entity,
     draws: Vec<EmitterDraw>,
     objects: Vec<ObjectId>,
+    slots: EmitterSlots,
     cached_live: Option<usize>,
     bounds: Option<(Vec3, Vec3)>,
     zone_box: Option<[Vec3; 3]>,
@@ -111,12 +113,12 @@ struct ParticleFrames {
     out_of_view: u32,
 }
 
+#[derive(Default)]
 struct EmitterDraw {
     disabled: bool,
     mesh_reach: Option<f32>,
     pending_model: Option<ModelKey>,
-    name: String,
-    texture: Option<String>,
+    path: Option<String>,
 }
 
 pub(super) fn particle_collision(world: &StaticWorld, lines: &LineOverlay, source: Option<&LineSource>, start: Vector, end: Vector) -> Option<CollisionHit> {
@@ -135,7 +137,9 @@ pub struct Particles {
     pub(super) born_meshes: Vec<MeshEmitterLook>,
     pub(super) blasts: Vec<Blast>,
     pub(super) explosions: Vec<Blast>,
-    retextured: Vec<ObjectId>,
+    look_updates: Vec<(ObjectId, usize)>,
+    cleared: Vec<(Entity, u32)>,
+    gpu_particles: bool,
 }
 
 const SHOT: (f32, f32) = p2_render::effects::particle_frame::SHOT_PUSH;
@@ -164,93 +168,44 @@ fn blast_of(name: &str, explosion: Option<(f32, f32)>, at: Vector) -> Option<Bla
     Some(Blast { at, radius, push, way: Vector::ZERO })
 }
 
-impl Session {
-    pub(super) fn add_particles(&mut self, emitters: Vec<(ObjectId, EmitterActor)>, origin: Vec3, t: &mut SpawnTargets) {
-        if emitters.is_empty() {
-            return;
-        }
-        let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else { return };
-        let start = t.particles.actors.len();
-        for (actor, emitter) in emitters {
-            let (objects, emitter_meshes, name, explosion) = (emitter.objects, emitter.meshes, emitter.name, emitter.blast);
-            let fogless = emitter.settings.disable_fogging;
-            let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
-            let mut draws = Vec::new();
-            let mut props = Vec::new();
-            for (index, ((p, texture), mesh)) in emitter.emitters.into_iter().zip(emitter_meshes).enumerate() {
-                let emitter_name = if p.kind == EmitterKind::Mesh { mesh.clone() } else { texture.clone() }.unwrap_or_else(|| "-".into());
-                let (mut reach, mut pending_model) = (None, None);
-                if p.kind == EmitterKind::Mesh && let Some(path) = mesh {
-                    let key = static_model_key(&path, &[]);
-                    match t.spawned.spawn_models.get(&key) {
-                        Some(Some(SpawnModel::Static { sections, .. })) => {
-                            reach = Some(mesh_reach(sections, &t.assets.meshes));
-                            t.particles.born_meshes.push(MeshEmitterLook { parent, order: index as u32, sections: sections.clone(), props: p.clone() });
-                        }
-                        Some(_) => {}
-                        None => {
-                            if !t.spawned.spawn_builds.contains_key(&key) {
-                                let build = ModelBuild::start(game, t.assets, &self.vm_animations, &self.animations, &key);
-                                t.spawned.spawn_builds.insert(key.clone(), build);
-                            }
-                            pending_model = Some(key);
-                        }
-                    }
-                }
-                let started = std::time::Instant::now();
-                let spawned = &mut *t.spawned;
-                let image = texture.as_deref().filter(|_| p.kind != EmitterKind::Mesh).and_then(|path| actor_image(&spawned.actor_textures, &mut spawned.texture_builds, game, t.assets, path));
-                t.times.add("spawned: emitters: textures", started);
-                if let Some(image) = image {
-                    t.particles.born.push(EmitterLook { parent, order: index as u32, image, props: p.clone(), name: emitter_name.clone(), fogless });
-                }
-                draws.push(EmitterDraw { disabled: p.disabled, mesh_reach: reach, pending_model, name: emitter_name, texture });
-                props.push(p);
-            }
-            let started = std::time::Instant::now();
-            let at = t.play.world().and_then(|world| world.tick_place(actor)).map(|(location, _)| location.map(|c| c.round()));
-            if let Some(at) = at
-                && let Some(blast) = blast_of(&name, explosion, at)
-                && !t.particles.blasts.iter().any(|held| held.at == blast.at)
-            {
-                if explosion.is_some() {
-                    t.particles.explosions.push(blast);
-                }
-                t.particles.blasts.push(blast);
-            }
-            bevy::log::info!(target: "p2_bevy_host::particles", "added {name} at {at:?}: {}", draws.iter().map(|draw| draw.name.as_str()).collect::<Vec<_>>().join("; "));
-            t.times.add("spawned: emitters: log", started);
-            let started = std::time::Instant::now();
-            let seed = t.particles.actors.len() as u32 + 1;
-            t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, cached_live: None, bounds: None, zone_box: None, overlay: None, canvas_view: None, repeats: Vec::new(), name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
-            t.times.add("spawned: emitters: simulation", started);
-            let started = std::time::Instant::now();
-            if let Some(world) = t.play.world_mut() {
-                world.watch(actor);
-            }
-            t.times.add("spawned: emitters: watch", started);
-        }
-        t.particles.index_particle_emitters(start);
+pub(super) fn add_particles(emitters: Vec<(ObjectId, EmitterActor)>, origin: Vec3, t: &mut SpawnTargets) {
+    if emitters.is_empty() {
+        return;
     }
-
-    pub(super) fn retexture_particles(&mut self, t: &mut SpawnTargets) {
-        if t.particles.retextured.is_empty() {
-            return;
+    let start = t.particles.actors.len();
+    for (actor, emitter) in emitters {
+        let (objects, name, explosion) = (emitter.objects, emitter.name, emitter.blast);
+        let parent = t.commands.spawn((MapScoped, Transform::from_translation(origin), Visibility::default())).id();
+        let (props, draws): (Vec<_>, Vec<_>) = emitter.emitters.into_iter().map(|(p, path)| {
+            let draw = EmitterDraw { disabled: p.disabled, path, ..Default::default() };
+            (p, draw)
+        }).unzip();
+        t.particles.look_updates.extend((0..draws.len()).map(|index| (actor, index)));
+        let started = std::time::Instant::now();
+        let at = t.play.world().and_then(|world| world.tick_place(actor)).map(|(location, _)| location.map(|c| c.round()));
+        if !draws.is_empty()
+            && let Some(at) = at
+            && let Some(blast) = blast_of(&name, explosion, at)
+            && !t.particles.blasts.iter().any(|held| held.at == blast.at)
+        {
+            if explosion.is_some() {
+                t.particles.explosions.push(blast);
+            }
+            t.particles.blasts.push(blast);
         }
-        let Some(game) = open_game(&mut self.library, self.map_system.as_deref()) else { return };
-        let particles = &mut *t.particles;
-        let mut looks = Vec::new();
-        for emitter in std::mem::take(&mut particles.retextured) {
-            let Some((p, index)) = particles.particle_emitter(emitter) else { continue };
-            let (Some(draw), Some(simulated)) = (p.draws.get_mut(index), p.simulation.emitters().get(index)) else { continue };
-            let Some(path) = draw.texture.clone() else { continue };
-            let spawned = &mut *t.spawned;
-            let Some(image) = actor_image(&spawned.actor_textures, &mut spawned.texture_builds, game, t.assets, &path) else { continue };
-            draw.name.clone_from(&path);
-            looks.push(EmitterLook { parent: p.parent, order: index as u32, image, props: simulated.props().clone(), name: path, fogless: p.simulation.settings().disable_fogging });
+        bevy::log::info!(target: "p2_bevy_host::particles", "added {name} at {at:?}: {}", draws.iter().map(|draw| draw.path.as_deref().unwrap_or("-")).collect::<Vec<_>>().join("; "));
+        t.times.add("spawned: emitters: log", started);
+        let started = std::time::Instant::now();
+        let seed = t.particles.actors.len() as u32 + 1;
+        t.particles.actors.push(ParticleActor { actor, simulation: Emitter::new(emitter.settings, props, seed), parent, draws, objects, slots: emitter.slots, cached_live: None, bounds: None, zone_box: None, overlay: None, canvas_view: None, repeats: Vec::new(), name, zone_seen: true, drawn: true, born: std::time::Instant::now(), peak: 0, frames: ParticleFrames::default(), turn: Turn::default(), puddle_seed: (emitter.liquid == Some(LiquidRole::Puddle)).then(|| liquid_flow::puddle_seed(seed)), liquid: emitter.liquid, fluid: None, burning: false, tag: emitter.tag, removal: if emitter.undeletable { Removal::Undeletable } else { Removal::Running } });
+        t.times.add("spawned: emitters: simulation", started);
+        let started = std::time::Instant::now();
+        if let Some(world) = t.play.world_mut() {
+            world.watch(actor);
         }
-        particles.born.append(&mut looks);
+        t.times.add("spawned: emitters: watch", started);
     }
+    t.particles.index_particle_emitters(start);
 }
 
 impl Particles {
@@ -343,7 +298,8 @@ impl Particles {
                 }
                 let angle = if distance < 1.0 { 0.0 } else { forward.angle_between(offset) };
                 let emitters = (p.simulation.emitters().iter().zip(&p.draws))
-                    .map(|(e, EmitterDraw { name, .. })| {
+                    .map(|(e, draw)| {
+                        let name = draw.path.as_deref().unwrap_or("-");
                         let limit = e.props().seconds_before_inactive;
                         let paused = if limit > 0.0 && e.inactive_for() > limit { ", paused" } else { "" };
                         format!("{:?} {name}: {} live{paused}", e.props().kind, e.live_particles())
@@ -361,32 +317,12 @@ impl Particles {
         Some((self.actors.get_mut(actor)?, index))
     }
 
-    fn apply_vm_changes(&mut self, world: &mut PlayWorld) {
+    fn apply_commands(&mut self, world: &mut PlayWorld) {
         let endings = if world.fresh_tick() { Endings::Decide } else { Endings::Hold };
         for p in &mut self.actors {
             p.simulation.set_endings(endings);
         }
-        for (emitter, (properties, texture)) in world.take_emitter_changes() {
-            let Some((particles, index)) = self.particle_emitter(emitter) else { continue };
-            let retextured = match particles.draws.get_mut(index) {
-                Some(draw) if properties.kind != EmitterKind::Mesh && draw.texture != texture => {
-                    draw.texture = texture;
-                    true
-                }
-                _ => false,
-            };
-            particles.cached_live = None;
-            particles.simulation.set_properties(index, properties);
-            if retextured {
-                self.retextured.push(emitter);
-            }
-        }
-        for (actor, settings) in world.take_emitter_settings() {
-            if let Some(p) = self.actor_slots.get(&actor).and_then(|&slot| self.actors.get_mut(slot)) {
-                p.simulation.set_settings(settings);
-            }
-        }
-        for command in world.take_particle_commands() {
+        for mut command in world.take_particle_commands() {
             let target = match command {
                 ParticleCommand::Reset(e, _)
                 | ParticleCommand::Spawn { emitter: e, .. }
@@ -398,25 +334,22 @@ impl Particles {
             };
             if let Some((particles, index)) = target {
                 particles.cached_live = None;
+                if let ParticleCommand::Reset(_, props) = &mut command {
+                    particles.slots.remap(props);
+                }
                 apply_command(&mut particles.simulation, index, command);
             }
         }
     }
 
-    pub(super) fn attach_late_meshes(&mut self, model: Option<&SpawnModel>, key: &ModelKey, meshes: &Assets<Mesh>) {
-        for p in &mut self.actors {
-            for (index, draw) in p.draws.iter_mut().enumerate() {
-                if draw.pending_model.as_ref() != Some(key) {
-                    continue;
-                }
-                draw.pending_model = None;
-                if let (Some(SpawnModel::Static { sections, .. }), Some(emitter)) = (model, p.simulation.emitters().get(index)) {
-                    p.cached_live = None;
-                    draw.mesh_reach = Some(mesh_reach(sections, meshes));
-                    self.born_meshes.push(MeshEmitterLook { parent: p.parent, order: index as u32, sections: sections.clone(), props: emitter.props().clone() });
-                }
-            }
-        }
+    fn publish_changes(&mut self, drawn: &mut DrawnParticles) {
+        drawn.cleared.append(&mut self.cleared);
+        drawn.born.append(&mut self.born);
+        drawn.born_meshes.append(&mut self.born_meshes);
+        drawn.blasts.clear();
+        drawn.blasts.append(&mut self.blasts);
+        drawn.explosions.clear();
+        drawn.explosions.append(&mut self.explosions);
     }
 }
 
@@ -503,15 +436,10 @@ fn simulate_particles(
 }
 
 fn update_particles(t: &mut ParticleParams) {
-    t.drawn.born.append(&mut t.particles.born);
-    t.drawn.blasts.clear();
-    t.drawn.blasts.append(&mut t.particles.blasts);
-    t.drawn.explosions.clear();
-    t.drawn.explosions.append(&mut t.particles.explosions);
-    t.drawn.born_meshes.append(&mut t.particles.born_meshes);
+    t.particles.publish_changes(&mut t.drawn);
     let Some(world) = t.play.world_mut() else { return };
     let step = world.take_frame_time();
-    t.particles.apply_vm_changes(world);
+    t.particles.apply_commands(world);
     let Some(camera) = t.view.cameras.iter().next() else { return };
     let view = camera_view(camera, world.origin());
     let collision = t.view.statics.as_deref().map(|statics| Arc::clone(statics.world()));

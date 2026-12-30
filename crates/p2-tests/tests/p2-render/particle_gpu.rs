@@ -187,3 +187,177 @@ fn fire_sprites_on_the_gpu_match_the_engine() {
         }
     }
 }
+
+mod mesh_emitter_fog {
+    use std::time::{Duration, Instant};
+
+    use bevy::app::App;
+    use bevy::asset::{Assets, RenderAssetUsages};
+    use bevy::camera::visibility::Visibility;
+    use bevy::camera::{Camera, Camera3d, ClearColorConfig};
+    use bevy::color::Color;
+    use bevy::ecs::prelude::{Entity, With, World};
+    use bevy::image::Image;
+    use bevy::mesh::Mesh;
+    use bevy::pbr::{DistanceFog, FogFalloff, Material, MeshMaterial3d, StandardMaterial};
+    use bevy::prelude::Transform;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    use bevy::render::view::{DebandDither, Msaa, Tonemapping};
+    use p2_bevy_assets::from_bevy;
+    use p2_host::settings::{MODERN_GRAPHICS, Settings};
+    use p2_particles::{DrawStyle, EmitterKind, EmitterProperties, MeshParticle};
+    use p2_render::effects::particle_draw::ParticleDrawPlugin;
+    use p2_render::effects::particle_frame::{DrawnActor, DrawnEmitter, DrawnParticles, MeshEmitterLook};
+    use p2_render::effects::particle_material::{ParticleMaterial, ParticlePlugin};
+    use p2_render::modern::ModernFlags;
+    use p2_render::world::blended::{BlendedMaterial, BlendedPlugin};
+    use p2_render::world::scene::{MaterialImages, SectionView};
+    use p2_render::world::translucent_order::TranslucentDraw;
+
+    use super::common;
+
+    const SIZE: u32 = 64;
+    const CLEAR: [u8; 3] = [0, 255, 0];
+    const FOG: [u8; 3] = [0, 0, 255];
+    const TEXEL: [u8; 3] = [255, 128, 0];
+    const DEPTH: f32 = 20.0;
+    const ROWS: [f32; 3] = [5.0, 0.0, -5.0];
+    const COLUMNS: [f32; 2] = [-4.0, 4.0];
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Look {
+        Classic,
+        Modern,
+    }
+
+    fn solid(world: &mut World, [r, g, b]: [u8; 3]) -> MaterialImages {
+        let size = Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let image = Image::new_fill(size, TextureDimension::D2, &[r, g, b, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+        MaterialImages { image: world.resource_mut::<Assets<Image>>().add(image), ..Default::default() }
+    }
+
+    fn scene() -> App {
+        let mut app = App::new();
+        common::headless_renderer(&mut app);
+        app.add_plugins((ParticlePlugin, ParticleDrawPlugin, BlendedPlugin));
+        app.finish();
+        app.cleanup();
+        let world = app.world_mut();
+        let target = common::CapturedFrame::target(world, SIZE);
+        let [r, g, b] = CLEAR;
+        world.spawn((
+            Camera3d::default(),
+            Camera { clear_color: ClearColorConfig::Custom(Color::srgb_u8(r, g, b)), ..Default::default() },
+            target,
+            Tonemapping::None,
+            DebandDither::Disabled,
+            Msaa::Off,
+            Transform::default(),
+            DistanceFog { color: Color::srgb_u8(FOG[0], FOG[1], FOG[2]), falloff: FogFalloff::Linear { start: 1.0, end: DEPTH / 2.0 }, ..Default::default() },
+        ));
+        app
+    }
+
+    fn pixel_at(frame: &[u8], x: f32, y: f32) -> [u8; 3] {
+        let half_height = DEPTH * std::f32::consts::FRAC_PI_8.tan();
+        let texel = |along: f32| ((along / half_height + 1.0) * 0.5 * SIZE as f32) as usize;
+        let at = (texel(-y) * SIZE as usize + texel(x)) * 4;
+        [frame[at], frame[at + 1], frame[at + 2]]
+    }
+
+    fn settled(app: &mut App) -> [[[u8; 3]; 2]; 3] {
+        let start = Instant::now();
+        let (mut last, mut same) = (None, 0);
+        while start.elapsed() < Duration::from_secs(60) {
+            app.update();
+            let frame = common::CapturedFrame::take(app.world_mut());
+            if common::compiling(app) {
+                (last, same) = (None, 0);
+                continue;
+            }
+            let Some(frame) = frame else { continue };
+            let now = ROWS.map(|y| COLUMNS.map(|x| pixel_at(&frame, x, y)));
+            same = if last == Some(now) && !now.as_flattened().contains(&CLEAR) { same + 1 } else { 0 };
+            last = Some(now);
+            if same >= 10 {
+                return now;
+            }
+        }
+        panic!("the children never all held still, last {last:?}: {}", common::stuck_pipelines(app));
+    }
+
+    fn drawn_with<M: Material>(world: &mut World) -> usize {
+        world.query_filtered::<&MeshMaterial3d<M>, With<TranslucentDraw>>().iter(world).count()
+    }
+
+    fn drawn_children(world: &mut World, parents: [Entity; 3]) -> [[Entity; 2]; 3] {
+        let drawn: Vec<(Entity, TranslucentDraw)> = world.query::<(Entity, &TranslucentDraw)>().iter(world).map(|(entity, &part)| (entity, part)).collect();
+        assert_eq!(drawn.len(), 6, "one mesh for each child");
+        parents.map(|actor| {
+            [0, 1].map(|order| drawn.iter().find(|(_, part)| *part == TranslucentDraw::Part { actor, order }).expect("a mesh for the child").0)
+        })
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn sibling_mesh_emitters_keep_their_own_fog_as_it_changes() {
+        let mut app = scene();
+        let world = app.world_mut();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(common::quad(2.0, 0.0, [1.0; 4]));
+        let (texture, black) = (solid(world, TEXEL), solid(world, [0; 3]));
+        let plain = SectionView::textured(mesh, Some(texture));
+        let glowing = SectionView { glow: Some(black.image), ..plain.clone() };
+        let rows = [(plain.clone(), true), (glowing, true), (plain, false)];
+        let parents = ROWS.map(|_| world.spawn((Transform::default(), Visibility::default())).id());
+        let child = |x, y| {
+            let particle = MeshParticle { location: from_bevy([x, y, -DEPTH]).into(), spin: [0; 3].into(), frame: [0; 3].into(), size: [1.0; 3].into(), color: [255; 4] };
+            DrawnEmitter { meshes: vec![particle], ..DrawnEmitter::default() }
+        };
+        world.resource_mut::<DrawnParticles>().actors = parents
+            .iter()
+            .zip(ROWS)
+            .map(|(&parent, y)| DrawnActor { parent, seen: true, drawn: true, emitters: COLUMNS.map(|x| child(x, y)).into(), ..DrawnActor::default() })
+            .collect();
+
+        let mut held: Option<([bool; 2], [[Entity; 2]; 3])> = None;
+        for look in [Look::Classic, Look::Modern] {
+            if look == Look::Modern {
+                app.insert_resource(ModernFlags { bits: 1, ..Default::default() });
+                app.insert_resource(Settings::read(|query| if query == MODERN_GRAPHICS { "True".to_owned() } else { String::new() }));
+            }
+            for fogless in [[false, false], [false, true], [true, false], [true, true]] {
+                let kept = |order: usize| held.filter(|(was, _)| was[order] == fogless[order]).map(|(_, children)| children);
+                let mut drawn = app.world_mut().resource_mut::<DrawnParticles>();
+                for (&parent, (section, use_mesh_blend_mode)) in parents.iter().zip(&rows) {
+                    for (order, disable_fogging) in fogless.into_iter().enumerate().filter(|&(order, _)| kept(order).is_none()) {
+                        let props = EmitterProperties {
+                            kind: EmitterKind::Mesh,
+                            draw_style: DrawStyle::Regular,
+                            use_mesh_blend_mode: *use_mesh_blend_mode,
+                            disable_fogging,
+                            ..EmitterProperties::default()
+                        };
+                        drawn.born_meshes.push(MeshEmitterLook { parent, order: order as u32, sections: vec![section.clone()], props });
+                    }
+                }
+
+                let shown = settled(&mut app);
+                let expected = fogless.map(|clear| if clear { TEXEL } else { FOG });
+                for (row, pixels) in ["StandardMaterial", "BlendedMaterial", "ParticleMaterial"].into_iter().zip(shown) {
+                    let near = pixels.as_flattened().iter().zip(expected.as_flattened()).all(|(&a, &b)| a.abs_diff(b) <= 2);
+                    assert!(near, "{look:?}, {row}, DisableFogging {fogless:?}: drawn {pixels:?}, expected {expected:?}");
+                }
+
+                let world = app.world_mut();
+                assert_eq!([drawn_with::<StandardMaterial>(world), drawn_with::<BlendedMaterial>(world), drawn_with::<ParticleMaterial>(world)], [2; 3]);
+                let children = drawn_children(world, parents);
+                for order in 0..2 {
+                    if let Some(before) = kept(order) {
+                        assert_eq!(children.map(|row| row[order]), before.map(|row| row[order]), "{look:?}, {fogless:?}: child {order} did not change");
+                    }
+                }
+                held = Some((fogless, children));
+            }
+        }
+    }
+}

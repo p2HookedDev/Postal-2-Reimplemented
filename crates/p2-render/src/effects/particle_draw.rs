@@ -59,7 +59,7 @@ impl Plugin for ParticleDrawPlugin {
 pub struct ParticleDraws {
     pub(crate) actors: FxHashMap<Entity, ActorDraw>,
     pub records: Vec<[u32; RECORD_WORDS]>,
-    pool_materials: FxHashMap<(String, bool), crate::world::view::SectionMaterial>,
+    pool_materials: FxHashMap<(String, bool, bool), crate::world::view::SectionMaterial>,
     level: u32,
 }
 
@@ -103,11 +103,16 @@ pub fn draw_particles(
         draws.actors.clear();
         draws.pool_materials.clear();
     }
+    for (parent, order) in drawn.cleared.drain(..) {
+        if let Some(draw) = draws.actors.get_mut(&parent).and_then(|actor| actor.emitters.get_mut(order as usize)) {
+            draw.retire(&mut commands);
+        }
+    }
     for look in drawn.born.drain(..).filter(|look| parents.contains(look.parent)) {
         draws.add_emitter(look, &mut assets, &mut commands);
     }
     for look in drawn.born_meshes.drain(..).filter(|look| parents.contains(look.parent)) {
-        draws.add_mesh_emitter(look, &mut assets);
+        draws.add_mesh_emitter(look, &mut assets, &mut commands);
     }
     draws.actors.retain(|parent, _| parents.contains(*parent));
     for DrawnRepeat { source, shown } in drawn.repeats.iter().filter(|repeat| parents.contains(repeat.shown.parent)) {
@@ -172,7 +177,7 @@ impl ParticleDraws {
     }
 
     fn add_emitter(&mut self, look: EmitterLook, assets: &mut ParticleAssets, commands: &mut Commands) {
-        let EmitterLook { parent, order, image, props, name, fogless } = look;
+        let EmitterLook { parent, order, image, props, name, fogless, .. } = look;
         let mut material = ParticleMaterial::new(image, &props);
         material.light = sprite_light(props.draw_style, &name, props.use_direction_as);
         if fogless {
@@ -189,18 +194,31 @@ impl ParticleDraws {
         for (order, held) in (0..).zip(&source.emitters) {
             if let Some(mesh) = &held.mesh {
                 repeat.show_emitter((parent, order), &mesh.look, meshes, commands);
+                continue;
             }
             let draw = repeat.emitter(order);
-            if draw.pool.is_none() {
-                draw.pool = held.pool.as_ref().map(MeshPool::unplaced);
+            if let (Some(pool), Some(source)) = (&draw.pool, &held.pool)
+                && pool.matches(source)
+            {
+                continue;
             }
+            draw.retire(commands);
+            draw.pool = held.pool.as_ref().map(MeshPool::unplaced);
+        }
+        for mut draw in repeat.emitters.drain(source.emitters.len()..) {
+            draw.retire(commands);
         }
     }
 
-    fn add_mesh_emitter(&mut self, look: MeshEmitterLook, assets: &mut ParticleAssets) {
+    fn add_mesh_emitter(&mut self, look: MeshEmitterLook, assets: &mut ParticleAssets, commands: &mut Commands) {
         let MeshEmitterLook { parent, order, sections, props } = look;
         let pool = MeshPool::new(&sections, &props, assets, &mut self.pool_materials);
-        self.actors.entry(parent).or_default().emitter(order).pool = Some(pool);
+        let draw = self.actors.entry(parent).or_default().emitter(order);
+        if draw.pool.as_ref().is_some_and(|held| held.matches(&pool)) {
+            return;
+        }
+        draw.retire(commands);
+        draw.pool = Some(pool);
     }
 }
 
@@ -216,13 +234,15 @@ impl ActorDraw {
     fn show_emitter(&mut self, (parent, order): (Entity, u32), look: &GeometryLook, meshes: &mut Assets<Mesh>, commands: &mut Commands) {
         let overlay = self.overlay;
         let draw = self.emitter(order);
-        if let Some(drawn) = &mut draw.mesh {
+        if let Some(drawn) = &mut draw.mesh && drawn.look.kind == look.kind {
+            drawn.look.accepts_projectors = look.accepts_projectors;
             if drawn.look.material != look.material {
                 drawn.look.material.clone_from(&look.material);
                 commands.entity(drawn.entity).insert(MeshMaterial3d(look.material.clone()));
             }
             return;
         }
+        draw.retire(commands);
         let grid = (!matches!(look.kind, EmitterKind::Strip | EmitterKind::Beam | EmitterKind::Spark)).then_some(SpriteGrid { quads: MIN_QUADS, first: None });
         let mesh = if grid.is_some() {
             sprite_grid(MIN_QUADS)
@@ -244,7 +264,6 @@ impl ActorDraw {
         *draw = EmitterDraw {
             mesh: Some(EmitterMesh { entity, mesh, look: look.clone(), shown: false, strip_key: None, geometry: None, written: false }),
             grid,
-            accepts_projectors: look.accepts_projectors,
             pool: None,
         };
     }
@@ -261,8 +280,21 @@ struct GeometryLook {
 struct EmitterDraw {
     mesh: Option<EmitterMesh>,
     grid: Option<SpriteGrid>,
-    accepts_projectors: bool,
     pool: Option<MeshPool>,
+}
+
+impl EmitterDraw {
+    fn retire(&mut self, commands: &mut Commands) {
+        if let Some(mesh) = self.mesh.take() {
+            commands.entity(mesh.entity).try_despawn();
+        }
+        self.grid = None;
+        if let Some(pool) = self.pool.take() {
+            for entity in pool.slots() {
+                commands.entity(entity).try_despawn();
+            }
+        }
+    }
 }
 
 struct EmitterMesh {

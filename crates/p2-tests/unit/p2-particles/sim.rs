@@ -53,9 +53,13 @@ fn script_commands_spawn_cap_and_reinitialize() {
     emitter.tick(0.5, [0.0; 3].into(), [0; 3].into());
     emitter.cap_time(0, 0.1);
     assert!(emitter.emitters()[0].particles.iter().filter(|p| p.active).all(|p| p.time <= 0.1));
+    let last = emitter.emitters()[0].particles.iter().map(|p| p.serial).max().unwrap();
     emitter.reinitialize(0, EmitterProperties { max_particles: 8, ..quiet });
+    assert_eq!(emitter.emitters()[0].last_serial(), last);
     assert_eq!(emitter.emitters()[0].particles.len(), 8);
     assert_eq!(emitter.emitters()[0].live_particles(), 0);
+    emitter.spawn_one(0, Vector::ZERO, FirstUpdate::Run);
+    assert_eq!(emitter.emitters()[0].particles[0].serial, last + 1);
 }
 
 #[test]

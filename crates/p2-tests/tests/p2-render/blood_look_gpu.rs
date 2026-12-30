@@ -409,7 +409,7 @@ fn droplets_in_sun_and_shade(particle_light: &str) -> (usize, usize) {
     let place = |x: f32| Vector::new(x, -60.0, FLOOR + 200.0);
     let mut drawn = world.resource_mut::<DrawnParticles>();
     for (&parent, x) in parents.iter().zip(sides) {
-        drawn.born.push(EmitterLook { parent, order: 0, image: red.clone(), props: props.clone(), name: "nathans.Skins.concrete1".to_owned(), fogless: false });
+        drawn.born.push(EmitterLook { after_serial: 0, parent, order: 0, image: red.clone(), props: props.clone(), name: "nathans.Skins.concrete1".to_owned(), fogless: false });
         drawn.actors.push(DrawnActor { parent, drawn: true, place: Some(place(x)), emitters: vec![DrawnEmitter::default()], ..DrawnActor::default() });
     }
     let sprite = |at: Vector, serial: u32| SpriteParticle {

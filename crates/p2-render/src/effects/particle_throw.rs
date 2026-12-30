@@ -174,14 +174,20 @@ struct Source {
     throws: Throws,
     slot: u32,
     blood: bool,
-    wet: Wet,
+    seen: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Companion {
+    Brain,
+    Mesh,
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct Spawner {
     map: u32,
     sources: FxHashMap<(Entity, u32), Source>,
-    seen: FxHashMap<(Entity, u32), u32>,
+    companions: FxHashMap<(Entity, u32), Companion>,
     pub(crate) textures: Vec<Handle<Image>>,
     pub(crate) sprays: Vec<LiquidSpray>,
     hits: Vec<RecentHit>,
@@ -375,7 +381,7 @@ impl Spawner {
 
     pub(crate) fn forget(&mut self) {
         self.sources.clear();
-        self.seen.clear();
+        self.companions.clear();
         self.textures.clear();
         self.hits.clear();
     }
@@ -407,22 +413,40 @@ impl Spawner {
             self.map = drawn.level;
             self.forget();
         }
-        let heads: FxHashSet<Entity> = drawn.born.iter().filter(|look| look.name.to_ascii_lowercase().contains(BRAIN_WORD)).map(|look| look.parent).collect();
-        let gibs: FxHashSet<Entity> = drawn.born_meshes.iter().map(|look| look.parent).collect();
+        for key in &drawn.cleared {
+            self.sources.remove(key);
+            self.companions.remove(key);
+        }
         for look in &drawn.born {
+            let key = (look.parent, look.order);
+            let seen = look.after_serial.max(self.sources.remove(&key).map_or(0, |held| held.seen));
+            let name = look.name.to_ascii_lowercase();
+            if name.contains(BRAIN_WORD) {
+                self.companions.insert(key, Companion::Brain);
+            } else {
+                self.companions.remove(&key);
+            }
             if let Some(throws) = detail_of(&look.name, &look.props)
                 && let Some(slot) = self.slot_of(&look.image)
             {
-                let name = look.name.to_ascii_lowercase();
                 let blood = throws == Throws::Droplets && name.contains("blood");
-                let wet = match throws {
-                    Throws::Pieces(PieceKind::Lump) if name.contains(BRAIN_WORD) => Wet::Brain,
-                    Throws::Pieces(PieceKind::Lump) if heads.contains(&look.parent) => Wet::Lump,
-                    Throws::Droplets if blood && gibs.contains(&look.parent) => Wet::Gib,
-                    _ => Wet::Dry,
-                };
-                self.sources.insert((look.parent, look.order), Source { throws, slot, blood, wet });
+                self.sources.insert(key, Source { throws, slot, blood, seen });
             }
+        }
+        for look in &drawn.born_meshes {
+            let key = (look.parent, look.order);
+            self.sources.remove(&key);
+            self.companions.insert(key, Companion::Mesh);
+        }
+    }
+
+    fn wet(&self, parent: Entity, order: u32, orders: u32, source: Source) -> Wet {
+        let beside = |companion| (0..orders).any(|at| self.companions.get(&(parent, at)) == Some(&companion));
+        match source.throws {
+            Throws::Pieces(PieceKind::Lump) if self.companions.get(&(parent, order)) == Some(&Companion::Brain) => Wet::Brain,
+            Throws::Pieces(PieceKind::Lump) if beside(Companion::Brain) => Wet::Lump,
+            Throws::Droplets if source.blood && beside(Companion::Mesh) => Wet::Gib,
+            _ => Wet::Dry,
         }
     }
 
@@ -491,13 +515,14 @@ impl Spawner {
             let eligible = slot.drawn && slot.overlay.is_none() && slot.puddle_seed.is_none();
             for (order, emitter) in slot.emitters.iter().enumerate() {
                 let key = (slot.parent, order as u32);
-                let Some(&source) = self.sources.get(&key) else { continue };
-                let before = self.seen.get(&key).copied().unwrap_or(0);
+                let Some(source) = self.sources.get_mut(&key) else { continue };
+                let before = source.seen;
                 let Some(newest) = emitter.sprites.iter().map(|sprite| sprite.serial).max().filter(|&newest| newest > before) else { continue };
-                self.seen.insert(key, newest);
+                source.seen = newest;
+                let source = *source;
                 let Some(origin) = origin.filter(|_| eligible) else { continue };
                 let count = droplets_per_sprite(level, source.throws);
-                let wet = if gore == Gore::Extra { source.wet } else { Wet::Dry };
+                let wet = if gore == Gore::Extra { self.wet(slot.parent, key.1, slot.emitters.len() as u32, source) } else { Wet::Dry };
                 let fresh: Vec<&SpriteParticle> = emitter.sprites.iter().filter(|sprite| sprite.serial > before).collect();
                 let centre = fresh.iter().map(|sprite| Vec3::from(to_bevy(sprite.location))).sum::<Vec3>() / fresh.len().max(1) as f32;
                 let light = light_at(slot.parent);
@@ -550,10 +575,10 @@ impl Spawner {
                 }
             }
         }
-        if self.sources.len() > SOURCES_KEPT {
+        if self.sources.len() + self.companions.len() > SOURCES_KEPT {
             let live: FxHashSet<Entity> = drawn.actors.iter().map(|slot| slot.parent).collect();
             self.sources.retain(|(parent, _), _| live.contains(parent));
-            self.seen.retain(|(parent, _), _| live.contains(parent));
+            self.companions.retain(|(parent, _), _| live.contains(parent));
         }
         newborn
     }

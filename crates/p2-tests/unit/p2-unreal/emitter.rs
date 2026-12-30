@@ -1,5 +1,9 @@
 use super::*;
-use p2_test_package::{PackageBuilder, PropertyType};
+use p2_script::flags::{CPF_PARM, FUNC_EVENT};
+use p2_test_package::{PackageBuilder, PropertyType, Script, token::Token};
+
+const REPLACEMENT: &str = "Replacement";
+const DELETE_ON_TOUCH: &str = "DeleteOnTouch";
 
 fn emitter_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId, ObjectId) {
     let mut package = PackageBuilder::new("Fixture");
@@ -8,13 +12,33 @@ fn emitter_vm(folder: &str) -> (Vm<std::sync::Arc<p2_package::Loader>>, ObjectId
         package.property(vector, member, PropertyType::Float, 0);
     }
     let actor = package.class("Actor", None);
+    let [deleted, ..] = ["bDeleteMe", "bCollideActors", "bBlockNonZeroExtentTraces"].map(|name| package.property(actor, name, PropertyType::Bool, 0));
+    package.property(actor, "Location", PropertyType::Struct(vector), 0);
+    package.array_property(actor, "Touching", PropertyType::Object, 0);
+    for name in ["CollisionRadius", "CollisionHeight"] {
+        package.property(actor, name, PropertyType::Float, 0);
+    }
     let emitter = package.class("Emitter", Some(actor));
-    package.array_property(emitter, "Emitters", PropertyType::Object, 0);
-    for name in ["AutoDestroy", "AutoReset", "DisableFogging", "UseParticleProjectors"] {
+    let children = package.array_property(emitter, "Emitters", PropertyType::Object, 0);
+    let replacement = package.property(emitter, REPLACEMENT, PropertyType::Object, 0);
+    let deletes = package.property(emitter, DELETE_ON_TOUCH, PropertyType::Bool, 0);
+    for event in ["Touch", "UnTouch"] {
+        package.probe(emitter, crate::states::probe_bit(event).unwrap());
+        let function = package.function(emitter, event, FUNC_EVENT);
+        package.property(function, "Other", PropertyType::Object, CPF_PARM);
+        let code = Script::new()
+            .token(Token::Let).token(Token::DynArrayElement).token(Token::IntZero).token(Token::InstanceVariable).object(children)
+            .token(Token::InstanceVariable).object(replacement)
+            .token(Token::LetBool).token(Token::InstanceVariable).object(deleted).token(Token::InstanceVariable).object(deletes);
+        package.script(function, code.return_void());
+    }
+    for name in ["AutoDestroy", "AutoReset", "DisableFogging", "UseParticleProjectors", "ActorForcesEnabled"] {
         package.property(emitter, name, PropertyType::Bool, 0);
     }
     package.property(emitter, "Initialized", PropertyType::Int, 0);
-    package.property(emitter, "TimeTillReset", PropertyType::Float, 0);
+    for name in ["TimeTillReset", "EmitterRadius", "EmitterHeight"] {
+        package.property(emitter, name, PropertyType::Float, 0);
+    }
     package.property(emitter, "GlobalOffset", PropertyType::Struct(vector), 0);
     let particles = package.class("ParticleEmitter", None);
     for name in ["Disabled", "DisableFogging", "AcceptsProjectors", "Initialized", "Inactive", "RealDisableFogging", "WarmedUp", "AllParticlesDead"] {
@@ -52,6 +76,31 @@ fn hosted_tick(vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor: ObjectId,
     vm.set_emitter_reports(vec![sent]);
     vm.emitter_tick(actor).unwrap();
     vm.store.read_or(particles, classes::ParticleEmitter::ActiveParticles, 0)
+}
+
+fn finished_report(actor: ObjectId, children: &[ObjectId]) -> EmitterReport {
+    let one = auto_disabled(report(actor, children[0], 0.5));
+    let emitters = children.iter().map(|&emitter| ParticleReport { emitter, ..one.emitters[0] }).collect();
+    EmitterReport { finished: true, cylinder: Some([30.0, 40.0]), emitters, ..one }
+}
+
+fn set_children(vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor: ObjectId, children: &[Option<ObjectId>]) {
+    let children = children.iter().map(|&child| Value::Object(child)).collect();
+    assert!(vm.store.set(actor, classes::Emitter::Emitters, Value::Array(children)));
+}
+
+fn touching_peer(vm: &mut Vm<std::sync::Arc<p2_package::Loader>>, actor: ObjectId) -> ObjectId {
+    use classes::Actor as A;
+    let class = vm.find_class("Fixture", "Actor").unwrap();
+    let peer = vm.new_object(class, None);
+    for blocks in [actor, peer] {
+        assert!(vm.store.set(blocks, A::bBlockNonZeroExtentTraces, Value::Bool(true)));
+    }
+    assert!(vm.store.set(peer, A::bCollideActors, Value::Bool(true)));
+    for size in [A::CollisionRadius, A::CollisionHeight] {
+        assert!(vm.store.set(peer, size, Value::Float(10.0)));
+    }
+    peer
 }
 
 fn auto_disabled(mut report: EmitterReport) -> EmitterReport {
@@ -152,4 +201,114 @@ fn emitter_settings_reach_the_host_on_the_first_tick_and_after_a_script_changes_
     assert_eq!(vm.take_changed_emitter_settings(), [actor]);
     vm.store.set(actor, classes::Emitter::AutoDestroy, Value::Bool(true));
     assert_eq!(vm.take_changed_emitter_settings(), [actor], "a write after the emitter's tick reaches the host the same frame");
+}
+
+#[test]
+fn a_report_from_before_a_child_list_change_is_not_applied() {
+    use classes::{Emitter as E, ParticleEmitter as P};
+
+    let changes: [(&str, &[usize]); 5] = [("removed", &[0]), ("reordered", &[1, 0]), ("replaced", &[0, 2]), ("added", &[0, 1, 2]), ("emptied", &[])];
+    for (change, now) in changes {
+        let (mut vm, actor, first) = emitter_vm(&format!("emitter-tick-stale-{change}"));
+        let class = vm.find_class("Fixture", "ParticleEmitter").unwrap();
+        let children = [first, vm.new_object(class, None), vm.new_object(class, None)];
+        for child in children {
+            vm.store.set(child, P::MaxParticles, Value::Int(6));
+        }
+        vm.store.set(actor, E::AutoDestroy, Value::Bool(true));
+        set_children(&mut vm, actor, &now.iter().map(|&at| Some(children[at])).collect::<Vec<_>>());
+        vm.set_emitter_reports(vec![finished_report(actor, &children[..2])]);
+        vm.emitter_tick(actor).unwrap();
+
+        assert!(!vm.store.is_deleted(actor), "{change}");
+        assert!(!vm.store.read_or(actor, E::ActorForcesEnabled, false), "{change}");
+        assert_eq!(vm.store.read_or(actor, classes::Actor::CollisionRadius, 0.0), 0.0, "{change}");
+        assert_eq!(vm.store.read_or(actor, E::TimeTillReset, 0.0), 0.0, "{change}");
+        for (at, child) in children.into_iter().enumerate() {
+            assert!(!vm.store.read_or(child, P::Disabled, false), "{change} {at}");
+            assert_eq!(vm.store.read_or(child, P::InactiveTime, 0.0), 0.0, "{change} {at}");
+            let (owner, slots) = if now.contains(&at) { (Some(actor), 6) } else { (None, 0) };
+            assert_eq!(vm.store.read_or(child, P::Owner, None), owner, "{change} {at}");
+            assert_eq!(vm.store.read_or(child, P::MaxActiveParticles, 0), slots, "{change} {at}");
+        }
+        assert_eq!(vm.take_changed_emitter_settings(), [actor], "{change}");
+    }
+}
+
+#[test]
+fn a_report_applies_again_once_it_names_the_current_children() {
+    use classes::{Emitter as E, ParticleEmitter as P};
+
+    let (mut vm, actor, first) = emitter_vm("emitter-tick-current-list");
+    let class = vm.find_class("Fixture", "ParticleEmitter").unwrap();
+    let [second, removed] = [(); 2].map(|()| vm.new_object(class, None));
+    set_children(&mut vm, actor, &[Some(first), None, Some(second)]);
+    vm.set_emitter_reports(vec![finished_report(actor, &[first, removed, second])]);
+    vm.emitter_tick(actor).unwrap();
+    assert!(!vm.store.read_or(first, P::Disabled, false));
+
+    vm.set_emitter_reports(vec![finished_report(actor, &[first, second])]);
+    vm.emitter_tick(actor).unwrap();
+    for child in [first, second] {
+        assert!(vm.store.read_or(child, P::Disabled, false), "an auto-disable skipped as stale is written later");
+        assert_eq!(vm.store.read_or(child, P::InactiveTime, 0.0), 0.5);
+    }
+    assert!(!vm.store.read_or(removed, P::Disabled, false));
+    assert!(vm.store.read_or(actor, E::ActorForcesEnabled, false));
+    assert_eq!([classes::Actor::CollisionRadius, classes::Actor::CollisionHeight].map(|size| vm.store.read_or(actor, size, 0.0)), [30.0, 40.0]);
+    assert!(!vm.store.is_deleted(actor), "the actor does not destroy itself");
+
+    vm.store.set(actor, E::AutoDestroy, Value::Bool(true));
+    vm.emitter_tick(actor).unwrap();
+    assert!(vm.store.is_deleted(actor));
+}
+
+#[test]
+fn a_touch_event_that_replaces_the_children_ends_the_report() {
+    use classes::{Actor as A, Emitter as E};
+
+    for enters in [true, false] {
+        let (mut vm, actor, old) = emitter_vm(&format!("emitter-tick-touch-replaces-{enters}"));
+        let class = vm.find_class("Fixture", "ParticleEmitter").unwrap();
+        let new = vm.new_object(class, None);
+        let peer = touching_peer(&mut vm, actor);
+        assert!(vm.store.set(actor, REPLACEMENT, Value::Object(Some(new))));
+        assert!(vm.store.set(actor, E::AutoDestroy, Value::Bool(true)));
+        let mut stale = finished_report(actor, &[old]);
+        if !enters {
+            stale.cylinder = None;
+            assert!(vm.store.set(actor, E::ActorForcesEnabled, Value::Bool(true)));
+            assert!(vm.store.set(actor, A::bCollideActors, Value::Bool(true)));
+            assert!(vm.link_touching(actor, peer));
+        }
+        vm.set_emitter_reports(vec![stale]);
+        vm.emitter_tick(actor).unwrap();
+
+        assert_eq!(vm.store.object_list(actor, E::Emitters), [new], "the event ran");
+        assert!(!vm.store.is_deleted(actor), "enters: {enters}");
+        assert_eq!(vm.store.read_or(actor, E::ActorForcesEnabled, !enters), enters);
+        assert_eq!(vm.store.read_or(actor, A::bCollideActors, !enters), enters);
+        assert_eq!([E::EmitterRadius, E::EmitterHeight].map(|size| vm.store.read_or(actor, size, -1.0)), [0.0; 2]);
+        assert_eq!([A::CollisionRadius, A::CollisionHeight].map(|size| vm.store.read_or(actor, size, -1.0)), [0.0; 2]);
+
+        vm.set_emitter_reports(vec![EmitterReport { finished: false, ..finished_report(actor, &[new]) }]);
+        vm.emitter_tick(actor).unwrap();
+        assert!(vm.store.read_or(actor, E::ActorForcesEnabled, false));
+        assert_eq!([A::CollisionRadius, A::CollisionHeight].map(|size| vm.store.read_or(actor, size, -1.0)), [30.0, 40.0]);
+    }
+}
+
+#[test]
+fn an_actor_deleted_by_its_touch_event_is_not_resized() {
+    use classes::{Actor as A, Emitter as E};
+
+    let (mut vm, actor, child) = emitter_vm("emitter-tick-touch-deletes");
+    touching_peer(&mut vm, actor);
+    assert!(vm.store.set(actor, REPLACEMENT, Value::Object(Some(child))));
+    assert!(vm.store.set(actor, DELETE_ON_TOUCH, Value::Bool(true)));
+    vm.set_emitter_reports(vec![finished_report(actor, &[child])]);
+    vm.emitter_tick(actor).unwrap();
+    assert!(vm.store.is_deleted(actor), "the event ran");
+    assert_eq!(vm.store.read_or(actor, E::EmitterRadius, -1.0), 0.0);
+    assert_eq!(vm.store.read_or(actor, A::CollisionRadius, -1.0), 0.0);
 }

@@ -4,7 +4,7 @@ use common::game_dir;
 use std::collections::HashMap;
 
 use p2_bevy_host::actors::{emitter_actor, location_rotation};
-use p2_bevy_host::emitter_changes::{EmitterValues, apply_command};
+use p2_bevy_host::emitter_changes::{EmitterSlots, EmitterValues, apply_command};
 use p2_package::Loader;
 use p2_particles::{DirectionUsage, Emitter, EmitterKind};
 use p2_unreal::{HostCommand, ObjectId, ParticleCommand, Value, Vm};
@@ -13,7 +13,7 @@ const DT: f32 = 1.0 / 30.0;
 
 #[derive(Default)]
 struct Host {
-    emitters: HashMap<ObjectId, (Emitter, Vec<ObjectId>)>,
+    emitters: HashMap<ObjectId, (Emitter, Vec<ObjectId>, EmitterSlots)>,
     values: EmitterValues,
     seen: usize,
 }
@@ -25,17 +25,16 @@ impl Host {
         for actor in new {
             if let Some(e) = emitter_actor(vm, actor) {
                 let props = e.emitters.into_iter().map(|(p, _)| p).collect();
-                self.emitters.insert(actor, (Emitter::new(e.settings, props, 1), e.objects));
+                self.emitters.insert(actor, (Emitter::new(e.settings, props, 1), e.objects, e.slots));
             }
         }
         self.emitters.retain(|&actor, _| !vm.store.is_deleted(actor));
         let watched: Vec<ObjectId> = self.emitters.keys().copied().collect();
         let mark = vm.store.stamp();
         vm.store.next_stamp();
-        for (object, (props, _)) in self.values.changes(vm, &watched, mark) {
-            if let Some((sim, index)) = self.emitter_of(object) {
-                sim.set_properties(index, props);
-            }
+        for batch in self.values.changes(vm, &watched, mark) {
+            let (sim, objects, slots) = self.emitters.get_mut(&batch.actor).unwrap();
+            batch.apply(sim, objects, slots, |_, _, _, _| {});
         }
         let commands: Vec<_> = vm
             .take_commands(|command| matches!(command, HostCommand::Particle(_)))
@@ -49,12 +48,16 @@ impl Host {
             else {
                 continue;
             };
-            let command = command.with_properties(|emitter| p2_bevy_host::actors::emitter_properties(vm, emitter));
-            if let Some((sim, index)) = self.emitter_of(object) {
+            if let Some((sim, index, slots)) = self.emitter_of(object) {
+                let command = command.with_properties(|emitter| {
+                    let mut props = p2_bevy_host::actors::emitter_properties(vm, emitter);
+                    slots.remap(&mut props);
+                    props
+                });
                 apply_command(sim, index, command);
             }
         }
-        for (&actor, (sim, objects)) in &mut self.emitters {
+        for (&actor, (sim, objects, _)) in &mut self.emitters {
             for (index, &object) in objects.iter().enumerate() {
                 let disabled = vm.store.get(object, "Disabled") == Some(Value::Bool(true));
                 if let Some(e) = sim.emitters_mut().get_mut(index)
@@ -68,8 +71,8 @@ impl Host {
         }
     }
 
-    fn emitter_of(&mut self, object: ObjectId) -> Option<(&mut Emitter, usize)> {
-        self.emitters.values_mut().find_map(|(sim, objects)| objects.iter().position(|&o| o == object).map(|i| (sim, i)))
+    fn emitter_of(&mut self, object: ObjectId) -> Option<(&mut Emitter, usize, &EmitterSlots)> {
+        self.emitters.values_mut().find_map(|(sim, objects, slots)| objects.iter().position(|&o| o == object).map(|i| (sim, i, &*slots)))
     }
 }
 
@@ -134,7 +137,7 @@ fn stream_at(loader: &Loader, dir: &std::path::Path, id: p2_package::PackageId, 
         frame(&mut vm, &mut host, controller, &["LeftMouse"]);
     }
     let feeder = vm.actors().find(|&a| vm.store.is_a(a, "UrinePourFeeder") && !vm.store.is_deleted(a)).expect("no urine stream");
-    let (sim, _) = &host.emitters[&feeder];
+    let (sim, ..) = &host.emitters[&feeder];
     sim.strip(0)
 }
 
@@ -173,7 +176,7 @@ fn urine_stream_puddle_and_trail_as_drawn() {
     let actors_of = |vm: &Vm<&Loader>, class: &str| -> Vec<ObjectId> { vm.actors().filter(|&a| vm.store.is_a(a, class) && !vm.store.is_deleted(a)).collect() };
     let feeder = *actors_of(&vm, "UrinePourFeeder").first().expect("no urine stream");
     let (nozzle, hit) = (vector(&vm, feeder, "Location"), vector(&vm, feeder, "LastHitLocation"));
-    let (sim, _) = &host.emitters[&feeder];
+    let (sim, ..) = &host.emitters[&feeder];
     assert_eq!(sim.emitters()[0].props().kind, EmitterKind::Strip);
     let strip = sim.strip(0);
     let far = strip.len().checked_sub(2).map(|i| strip[i].location).expect("an empty stream");
@@ -187,7 +190,7 @@ fn urine_stream_puddle_and_trail_as_drawn() {
 
     let puddle = *actors_of(&vm, "UrinePuddle").first().expect("no puddle");
     let radius = float(&vm, puddle, "UseColRadius");
-    let (sim, _) = &host.emitters[&puddle];
+    let (sim, ..) = &host.emitters[&puddle];
     assert_eq!(sim.emitters()[0].props().use_direction_as, DirectionUsage::Normal);
     let sprites: Vec<_> = sim.sprites(0, p2_particles::View::default()).collect();
     assert!(radius > 25.0 && !sprites.is_empty(), "radius {radius}, {} sprites", sprites.len());

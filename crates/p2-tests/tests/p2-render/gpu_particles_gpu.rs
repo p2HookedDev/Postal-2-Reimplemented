@@ -142,7 +142,7 @@ fn thrown(under: Under, source: Source) -> (App, Arc<Mutex<Vec<u8>>>) {
     let red = Image::new_fill(Extent3d { width: 2, height: 2, depth_or_array_layers: 1 }, TextureDimension::D2, &[255, 0, 0, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     let image = world.resource_mut::<Assets<Image>>().add(red);
     let props = EmitterProperties { draw_style: DrawStyle::AlphaBlend, ..EmitterProperties::default() };
-    let look = EmitterLook { parent, order: 0, image, props, name: source.texture.to_owned(), fogless: false };
+    let look = EmitterLook { after_serial: 0, parent, order: 0, image, props, name: source.texture.to_owned(), fogless: false };
     let mut drawn = world.resource_mut::<DrawnParticles>();
     drawn.born.push(look);
     drawn.actors.push(DrawnActor { parent, drawn: true, emitters: vec![DrawnEmitter::default()], ..DrawnActor::default() });

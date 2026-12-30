@@ -76,6 +76,10 @@ impl ParticleEmitter {
         &self.props
     }
 
+    pub fn last_serial(&self) -> u32 {
+        self.spawned
+    }
+
     pub fn set_disabled(&mut self, disabled: bool) {
         self.props.disabled = disabled;
         self.auto_disabled &= disabled;

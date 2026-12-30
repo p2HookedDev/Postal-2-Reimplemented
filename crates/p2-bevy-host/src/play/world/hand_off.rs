@@ -124,7 +124,7 @@ impl PlayWorld {
         std::mem::take(&mut self.frame.scene.material_switches)
     }
 
-    pub fn take_emitter_changes(&mut self) -> Vec<(ObjectId, (EmitterProperties, Option<String>))> {
+    pub fn take_emitter_changes(&mut self) -> Vec<crate::emitter_changes::EmitterBatch> {
         std::mem::take(&mut self.frame.particles.emitter_changes)
     }
 

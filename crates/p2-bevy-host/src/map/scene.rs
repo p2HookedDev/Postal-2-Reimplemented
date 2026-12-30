@@ -206,7 +206,7 @@ impl Session {
         t.play.set(Some(PlayWorld::new(vm, loader, center, player, self.root.join("Music"))));
         t.commands.insert_resource(statics);
         let spawn = &mut t.spawn_targets();
-        self.add_particles(emitters, -center, spawn);
+        particles::add_particles(emitters, -center, spawn);
         self.add_sprites(sprites, -center, spawn);
         self.add_coronas(coronas, -center, spawn);
         fluids::add_fluids(fluids, -center, t);
@@ -341,7 +341,7 @@ impl PreparedScene {
         }
         let placed_sprites = emitters.iter().flat_map(|(_, emitter)| &emitter.emitters).map(|(properties, _)| properties).filter(|properties| properties.kind != p2_particles::EmitterKind::Mesh);
         p2_render::effects::particle_material::want_particles(placed_sprites.chain(&spawnables.particles));
-        let emitter_meshes = emitters.iter().flat_map(|(_, emitter)| emitter.emitters.iter().zip(&emitter.meshes)).filter(|((p, _), _)| p.kind == p2_particles::EmitterKind::Mesh).filter_map(|(_, mesh)| mesh.as_deref());
+        let emitter_meshes = emitters.iter().flat_map(|(_, emitter)| &emitter.emitters).filter(|(p, _)| p.kind == p2_particles::EmitterKind::Mesh).filter_map(|(_, mesh)| mesh.as_deref());
         let mut spawn_models = HashMap::new();
         let spawnable_statics = spawnables.statics.iter().map(|(path, skins)| (path.as_str(), skins.as_slice()));
         for (path, skins) in emitter_meshes.map(|path| (path, &[][..])).chain(spawnable_statics) {

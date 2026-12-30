@@ -6,6 +6,7 @@ use bevy::ecs::entity::Entity;
 use bevy::ecs::prelude::{ChildOf, Commands, Component, Query, With, Without};
 use bevy::math::{Mat4, Vec3};
 use bevy::mesh::{Mesh, Mesh3d};
+use bevy::pbr::StandardMaterial;
 use bevy::transform::components::Transform;
 use p2_bevy_assets::{rotator_matrix, unreal_to_bevy};
 use p2_particles::{EmitterProperties, MeshParticle};
@@ -76,7 +77,7 @@ fn mesh_transform(particle: &MeshParticle) -> Transform {
 }
 
 impl MeshPool {
-    pub(super) fn new(sections: &[SectionView], props: &EmitterProperties, assets: &mut ParticleAssets, own: &mut FxHashMap<(String, bool), SectionMaterial>) -> Self {
+    pub(super) fn new(sections: &[SectionView], props: &EmitterProperties, assets: &mut ParticleAssets, own: &mut FxHashMap<(String, bool, bool), SectionMaterial>) -> Self {
         let sections = sections
             .iter()
             .map(|section| {
@@ -84,11 +85,11 @@ impl MeshPool {
                     return (section.mesh.clone(), assets.shared.section(&mut assets.materials, &mut assets.animated, section, props));
                 }
                 // The saved section identifies the pool. The switch may already show another pass.
-                let material = own.entry((section.material_key(), props.use_particle_color)).or_insert_with(|| {
+                let material = own.entry((section.material_key(), props.use_particle_color, props.disable_fogging)).or_insert_with(|| {
                     let current = assets.animated.switched_section(section);
                     let modifier = props.use_particle_color.then_some(SkinColor::DEFAULT_MODIFIER);
                     let section = current.as_ref().unwrap_or(section).under_skin(modifier);
-                    let standard = section_standard(&section, SceneLights::Ignored);
+                    let standard = StandardMaterial { fog_enabled: !props.disable_fogging, ..section_standard(&section, SceneLights::Ignored) };
                     let material = flat_material(&section, standard, &mut assets.standard_materials, &mut assets.blended);
                     assets.animated.watch(&material, &section, section.texture.as_ref());
                     material
@@ -97,6 +98,10 @@ impl MeshPool {
             })
             .collect();
         Self { sections, slots: Vec::new(), shown: 0, tints: (props.use_mesh_blend_mode && props.use_particle_color).then(Vec::new) }
+    }
+
+    pub(super) fn matches(&self, source: &Self) -> bool {
+        self.tints.is_some() == source.tints.is_some() && self.sections == source.sections
     }
 
     pub(super) fn unplaced(&self) -> Self {

@@ -193,12 +193,13 @@ fn start_offset(props: &EmitterProperties, rng: &mut Rng) -> Vector {
         StartLocationShape::Polar => {
             let Vector { x: around, y: from_z, z: radius } = props.start_location_polar_range.rand(rng);
             let (around, from_z) = (around.to_radians(), from_z.to_radians());
-            [
+            let polar = Vector::new(
                 from_z.sin() * around.cos() * radius,
                 from_z.sin() * around.sin() * radius,
                 from_z.cos() * radius,
-            ]
-            .into()
+            );
+            // A polar SuperSprite applies the offset again inside its shape calculation.
+            if props.kind == EmitterKind::SuperSprite { props.start_location_offset + polar } else { polar }
         }
     }
 }
@@ -207,7 +208,7 @@ fn directed_velocity(props: &EmitterProperties, velocity: Vector, location: Vect
     if props.get_velocity_direction_from == VelocityDirection::None {
         return velocity;
     }
-    let towards = if props.coordinate_system == CoordinateSystem::Relative {
+    let towards = if props.coordinate_system == CoordinateSystem::Relative && props.kind != EmitterKind::Strip {
         location
     } else {
         owner.location - location

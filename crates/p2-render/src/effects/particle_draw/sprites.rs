@@ -97,12 +97,13 @@ pub(super) fn write_sprite_records(writes: &mut MeshWrites, actor: &mut ActorDra
     let [light, lamps_alone] = actor.light.header();
     let lamps = if slot.overlay.is_some() { UNLIT } else { light };
     let seed = slot.puddle_seed.filter(|_| writes.liquid_flow).unwrap_or(0) & SEED_BITS;
-    let projected = if actor.emitters.iter().any(|draw| draw.accepts_projectors) { picked_projectors(projectors, slot, drawn) } else { 0 };
+    let accepts = actor.emitters.iter().filter_map(|draw| draw.mesh.as_ref()).any(|mesh| mesh.look.accepts_projectors);
+    let projected = if accepts { picked_projectors(projectors, slot, drawn) } else { 0 };
     for (draw, DrawnEmitter { sprites, .. }) in actor.emitters.iter_mut().zip(&slot.emitters) {
-        let (Some(EmitterMesh { entity, shown: true, .. }), Some(grid)) = (&draw.mesh, &mut draw.grid) else { continue };
+        let (Some(EmitterMesh { entity, shown: true, look, .. }), Some(grid)) = (&draw.mesh, &mut draw.grid) else { continue };
         let first = u32::try_from(writes.records.len()).unwrap_or(u32::MAX);
         let mut header = header_record(sprites.len(), lamps, lamps_alone);
-        if draw.accepts_projectors {
+        if look.accepts_projectors {
             header[PROJECTOR_WORD] = projected;
         }
         writes.records.push(header);

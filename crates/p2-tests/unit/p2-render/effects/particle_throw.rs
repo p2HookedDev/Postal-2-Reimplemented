@@ -125,8 +125,8 @@ fn a_shard_throws_pieces_and_a_chunk_droplets() {
     let mut images = bevy::asset::Assets::<Image>::default();
     spawner.textures.push(images.add(Image::default()));
     let parent = Entity::PLACEHOLDER;
-    spawner.sources.insert((parent, 0), Source { throws: SHARD, slot: 0, blood: false, wet: Wet::Dry });
-    spawner.sources.insert((parent, 1), Source { throws: Throws::Droplets, slot: 0, blood: false, wet: Wet::Dry });
+    spawner.sources.insert((parent, 0), Source { throws: SHARD, slot: 0, blood: false, seen: 0 });
+    spawner.sources.insert((parent, 1), Source { throws: Throws::Droplets, slot: 0, blood: false, seen: 0 });
     let emitter = || DrawnEmitter { sprites: vec![rising_sprite()], ..DrawnEmitter::default() };
     let actor = DrawnActor { parent, drawn: true, emitters: vec![emitter(), emitter()], ..DrawnActor::default() };
     let drawn = DrawnParticles { actors: vec![actor], ..DrawnParticles::default() };
@@ -144,7 +144,7 @@ fn sparks_throw_pieces_and_no_droplets() {
     let mut spawner = Spawner::default();
     let mut images = bevy::asset::Assets::<Image>::default();
     spawner.textures.push(images.add(Image::default()));
-    spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: SPARK, slot: 0, blood: false, wet: Wet::Dry });
+    spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: SPARK, slot: 0, blood: false, seen: 0 });
     let emitter = DrawnEmitter { sprites: vec![rising_sprite()], ..DrawnEmitter::default() };
     let actor = DrawnActor { parent: Entity::PLACEHOLDER, drawn: true, emitters: vec![emitter], ..DrawnActor::default() };
     let drawn = DrawnParticles { actors: vec![actor], ..DrawnParticles::default() };
@@ -168,6 +168,7 @@ fn a_heads_skull_and_brain_throw_lumps_and_its_blood_droplets() {
         props: drawn_as(DrawStyle::AlphaBlend, DirectionUsage::None),
         name: name.to_owned(),
         fogless: false,
+        after_serial: 0,
     };
     let born = vec![look(0, "nathans.Skins.skullchunks"), look(1, "nathans.Skins.brainchunks"), look(2, "nathans.Skins.bloodchunks1")];
     let mut spawner = Spawner::default();
@@ -185,7 +186,11 @@ fn a_heads_skull_and_brain_throw_lumps_and_its_blood_droplets() {
 }
 
 fn look_of(parent: Entity, order: u32, name: &str, image: &Handle<Image>) -> EmitterLook {
-    EmitterLook { parent, order, image: image.clone(), props: drawn_as(DrawStyle::AlphaBlend, DirectionUsage::None), name: name.to_owned(), fogless: false }
+    EmitterLook { parent, order, image: image.clone(), props: drawn_as(DrawStyle::AlphaBlend, DirectionUsage::None), name: name.to_owned(), fogless: false, after_serial: 0 }
+}
+
+fn meat_of(parent: Entity, order: u32) -> MeshEmitterLook {
+    MeshEmitterLook { parent, order, sections: Vec::new(), props: EmitterProperties::default() }
 }
 
 fn carriers(spawner: &Spawner) -> Vec<(Vec3, Vec3)> {
@@ -232,11 +237,10 @@ fn a_blown_up_bodys_chunks_lie_as_lumps_and_carry_blood_with_the_extra_gore_only
     let mut images = bevy::asset::Assets::<Image>::default();
     let image = images.add(Image::default());
     let thrown_with = |gore| {
-        let meat = MeshEmitterLook { parent: body, order: 1, sections: Vec::new(), props: EmitterProperties::default() };
         let mut spawner = Spawner::default();
-        spawner.note(&DrawnParticles { born: vec![look_of(body, 0, "nathans.Skins.bloodchunks1", &image)], born_meshes: vec![meat], ..DrawnParticles::default() });
+        spawner.note(&DrawnParticles { born: vec![look_of(body, 0, "nathans.Skins.bloodchunks1", &image)], born_meshes: vec![meat_of(body, 1)], ..DrawnParticles::default() });
         let emitter = DrawnEmitter { sprites: vec![rising_sprite()], ..DrawnEmitter::default() };
-        let drawn = DrawnParticles { actors: vec![DrawnActor { parent: body, drawn: true, emitters: vec![emitter], ..DrawnActor::default() }], ..DrawnParticles::default() };
+        let drawn = DrawnParticles { actors: vec![DrawnActor { parent: body, drawn: true, emitters: vec![emitter, DrawnEmitter::default()], ..DrawnActor::default() }], ..DrawnParticles::default() };
         let mut births = PieceBirths::default();
         spawner.throw(&drawn, 5, gore, Some(Vec3::ZERO), 0.02, &[], |_| UNLIT, &mut births);
         (births, carriers(&spawner).len(), bursts(&spawner))
@@ -246,6 +250,152 @@ fn a_blown_up_bodys_chunks_lie_as_lumps_and_carry_blood_with_the_extra_gore_only
     let (births, carried, burst) = thrown_with(Gore::Extra);
     assert!(births.0.len() as u32 == droplets_per_sprite(5, HEAD) && births.0.iter().all(|birth| birth.kind == PieceKind::Lump && birth.seconds == throw_of(HEAD).seconds));
     assert_eq!((carried, burst), (1, GIB_BLOWOUT.sheets as usize));
+}
+
+fn throw_serials(spawner: &mut Spawner, parent: Entity, serials: &[u32]) -> (Vec<Droplet>, PieceBirths) {
+    let emitters = serials.iter().map(|&serial| DrawnEmitter { sprites: vec![SpriteParticle { serial, ..rising_sprite() }], ..DrawnEmitter::default() }).chain([DrawnEmitter::default()]).collect();
+    let drawn = DrawnParticles { actors: vec![DrawnActor { parent, drawn: true, emitters, ..DrawnActor::default() }], ..DrawnParticles::default() };
+    let mut births = PieceBirths::default();
+    let droplets = spawner.throw(&drawn, 5, Gore::Extra, Some(Vec3::ZERO), 0.02, &[], |_| UNLIT, &mut births);
+    (droplets, births)
+}
+
+#[test]
+fn a_cleared_or_replaced_source_stops_and_its_sibling_throws_on() {
+    const CHUNK_NAME: &str = "nathans.Skins.concrete1";
+    let parent = bevy::ecs::world::World::new().spawn_empty().id();
+    let mut images = bevy::asset::Assets::<Image>::default();
+    let [image, ninth] = [(); 2].map(|()| images.add(Image::default()));
+    let ends = [
+        ("cleared", DrawnParticles { cleared: vec![(parent, 0)], ..DrawnParticles::default() }),
+        ("a plain sprite", DrawnParticles { born: vec![look_of(parent, 0, "nathans.Skins.smoke5", &image)], ..DrawnParticles::default() }),
+        ("a texture past the last slot", DrawnParticles { born: vec![look_of(parent, 0, CHUNK_NAME, &ninth)], ..DrawnParticles::default() }),
+        ("a mesh", DrawnParticles { born_meshes: vec![meat_of(parent, 0)], ..DrawnParticles::default() }),
+    ];
+    let per_sprite = droplets_per_sprite(5, Throws::Droplets) as usize;
+    for (end, ending) in ends {
+        let mut spawner = Spawner::default();
+        spawner.note(&DrawnParticles { born: [0, 1].map(|order| look_of(parent, order, CHUNK_NAME, &image)).into(), ..DrawnParticles::default() });
+        spawner.textures.resize_with(TEXTURE_SLOTS, || images.add(Image::default()));
+        let thrown = |spawner: &mut Spawner, serials: &[u32]| throw_serials(spawner, parent, serials).0.len() / per_sprite;
+        assert_eq!(thrown(&mut spawner, &[1, 1]), 2);
+        spawner.note(&ending);
+        assert_eq!(thrown(&mut spawner, &[2, 2]), 1, "{end}: only the sibling");
+        spawner.note(&DrawnParticles { born: vec![EmitterLook { after_serial: 2, ..look_of(parent, 0, CHUNK_NAME, &image) }], ..DrawnParticles::default() });
+        assert_eq!(thrown(&mut spawner, &[2, 2]), 0, "{end}: the sprites of the pause stay as they are");
+        assert_eq!(thrown(&mut spawner, &[3, 2]), 1, "{end}: thrown again once back");
+    }
+}
+
+#[test]
+fn a_refreshed_sprite_keeps_its_wet_class_and_never_bursts_again() {
+    let parent = bevy::ecs::world::World::new().spawn_empty().id();
+    let mut images = bevy::asset::Assets::<Image>::default();
+    let image = images.add(Image::default());
+    let body: &[&str] = &["nathans.Skins.bloodchunks1"];
+    let head: &[&str] = &["nathans.Skins.skullchunks", "nathans.Skins.brainchunks"];
+    for (names, meat, sheets) in [(body, true, GIB_BLOWOUT.sheets), (head, false, HEAD_BLOWOUT.sheets)] {
+        for cleared in [vec![], vec![(parent, 0)]] {
+            let born = (0..).zip(names).map(|(order, name)| look_of(parent, order, name, &image)).collect();
+            let born_meshes = meat.then(|| meat_of(parent, 1)).into_iter().collect();
+            let mut spawner = Spawner::default();
+            spawner.note(&DrawnParticles { born, born_meshes, ..DrawnParticles::default() });
+            throw_serials(&mut spawner, parent, &vec![1; names.len()]);
+            assert_eq!((carriers(&spawner).len(), bursts(&spawner)), (names.len(), sheets as usize));
+            spawner.sprays.clear();
+
+            spawner.note(&DrawnParticles { cleared, ..DrawnParticles::default() });
+            spawner.note(&DrawnParticles { born: vec![EmitterLook { after_serial: 1, ..look_of(parent, 0, names[0], &image) }], ..DrawnParticles::default() });
+            let (droplets, births) = throw_serials(&mut spawner, parent, &vec![1; names.len()]);
+            assert!(droplets.is_empty() && births.0.is_empty() && spawner.sprays.is_empty(), "the same sprites throw nothing more");
+            let (droplets, births) = throw_serials(&mut spawner, parent, &vec![2; names.len()]);
+            assert_eq!(births.0.len(), names.len() * droplets_per_sprite(5, HEAD) as usize);
+            assert_eq!((carriers(&spawner).len(), spawner.sprays.len()), (names.len(), names.len()), "still wet, with no second burst");
+            assert!(droplets.iter().all(|droplet| droplet.shape.y == 0.0));
+        }
+    }
+}
+
+#[test]
+fn a_late_first_look_bursts_and_smoke_turned_to_blood_does_not() {
+    let parent = bevy::ecs::world::World::new().spawn_empty().id();
+    let mut images = bevy::asset::Assets::<Image>::default();
+    let image = images.add(Image::default());
+    let look = |name, after_serial| DrawnParticles { born: vec![EmitterLook { after_serial, ..look_of(parent, 0, name, &image) }], ..DrawnParticles::default() };
+    let waiting = DrawnParticles { cleared: vec![(parent, 0)], ..DrawnParticles::default() };
+    for (first, after_serial, mists) in [(waiting, 0, 1), (look("nathans.Skins.smoke5", 0), 1, 0)] {
+        let mut spawner = Spawner::default();
+        spawner.note(&first);
+        assert!(throw_serials(&mut spawner, parent, &[1]).0.is_empty());
+        let blood = look("nathans.Skins.bloodchunks1", after_serial);
+        spawner.note(&blood);
+        let (droplets, _) = throw_serials(&mut spawner, parent, &[1]);
+        assert_eq!(droplets.iter().filter(|droplet| droplet.shape.y == MIST).count(), mists);
+        assert_eq!((droplets.is_empty(), spawner.sprays.is_empty()), (mists == 0, mists == 0));
+        spawner.note(&blood);
+        assert!(throw_serials(&mut spawner, parent, &[1]).0.is_empty(), "the same look read twice throws nothing more");
+        let (droplets, _) = throw_serials(&mut spawner, parent, &[2]);
+        assert_eq!(droplets.len() as u32, droplets_per_sprite(5, Throws::Droplets), "a new sprite throws its chunks alone");
+    }
+}
+
+#[test]
+fn a_sibling_that_comes_or_goes_later_decides_only_the_next_sprites() {
+    let parent = bevy::ecs::world::World::new().spawn_empty().id();
+    let mut images = bevy::asset::Assets::<Image>::default();
+    let image = images.add(Image::default());
+    for (name, brain) in [("nathans.Skins.bloodchunks1", None), ("nathans.Skins.skullchunks", Some("nathans.Skins.brainchunks"))] {
+        let removed = DrawnParticles { cleared: vec![(parent, 1)], ..DrawnParticles::default() };
+        let replaced = DrawnParticles { born: vec![look_of(parent, 1, "nathans.Skins.smoke5", &image)], ..DrawnParticles::default() };
+        for ending in [removed, replaced] {
+            let mut spawner = Spawner::default();
+            let mut carried = |noted: &DrawnParticles, serial| {
+                spawner.sprays.clear();
+                spawner.note(noted);
+                throw_serials(&mut spawner, parent, &[serial]);
+                (carriers(&spawner).len(), bursts(&spawner))
+            };
+            let alone = DrawnParticles { born: vec![look_of(parent, 0, name, &image)], ..DrawnParticles::default() };
+            let born = brain.map(|brain| look_of(parent, 1, brain, &image)).into_iter().collect();
+            let born_meshes = brain.is_none().then(|| meat_of(parent, 1)).into_iter().collect();
+            assert_eq!(carried(&alone, 1), (0, 0), "{name} alone");
+            assert_eq!(carried(&DrawnParticles { born, born_meshes, ..DrawnParticles::default() }, 2), (1, 0), "{name} with its sibling, too late to blow out");
+            assert_eq!(carried(&ending, 3), (0, 0), "{name} left alone");
+        }
+    }
+}
+
+#[test]
+fn turned_off_and_on_again_only_new_sprites_throw_and_none_burst() {
+    let parent = bevy::ecs::world::World::new().spawn_empty().id();
+    let mut images = bevy::asset::Assets::<Image>::default();
+    let image = images.add(Image::default());
+    let looks = |after_serial| DrawnParticles {
+        born: vec![EmitterLook { after_serial, ..look_of(parent, 0, "nathans.Skins.bloodchunks1", &image) }],
+        born_meshes: vec![meat_of(parent, 1)],
+        ..DrawnParticles::default()
+    };
+    let mut spawner = Spawner::default();
+    spawner.note(&looks(0));
+    assert!(!throw_serials(&mut spawner, parent, &[2]).0.is_empty());
+    spawner.forget();
+    spawner.sprays.clear();
+    spawner.note(&looks(5));
+    let (droplets, births) = throw_serials(&mut spawner, parent, &[5]);
+    assert!(droplets.is_empty() && births.0.is_empty() && spawner.sprays.is_empty(), "the living sprites throw nothing");
+    let (droplets, _) = throw_serials(&mut spawner, parent, &[6]);
+    assert_eq!(droplets.len() as u32, droplets_per_sprite(5, Throws::Droplets));
+    assert_eq!((carriers(&spawner).len(), spawner.sprays.len()), (1, 1), "wet, with no burst");
+}
+
+#[test]
+fn actors_of_meshes_alone_are_forgotten_once_gone() {
+    let mut world = bevy::ecs::world::World::new();
+    let parents: Vec<Entity> = (0..=SOURCES_KEPT).map(|_| world.spawn_empty().id()).collect();
+    let mut spawner = Spawner::default();
+    spawner.note(&DrawnParticles { born_meshes: parents.iter().map(|&parent| meat_of(parent, 0)).collect(), ..DrawnParticles::default() });
+    throw_serials(&mut spawner, parents[0], &[]);
+    assert!(spawner.companions.len() == 1 && spawner.companions.contains_key(&(parents[0], 0)));
 }
 
 #[test]
@@ -266,8 +416,8 @@ fn a_blood_bursts_first_frame_sprays_once_along_its_hit() {
     let mut spawner = Spawner::default();
     let mut images = bevy::asset::Assets::<Image>::default();
     spawner.textures.push(images.add(Image::default()));
-    spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: Throws::Droplets, slot: 0, blood: true, wet: Wet::Dry });
-    spawner.sources.insert((Entity::PLACEHOLDER, 1), Source { throws: Throws::Droplets, slot: 0, blood: true, wet: Wet::Dry });
+    spawner.sources.insert((Entity::PLACEHOLDER, 0), Source { throws: Throws::Droplets, slot: 0, blood: true, seen: 0 });
+    spawner.sources.insert((Entity::PLACEHOLDER, 1), Source { throws: Throws::Droplets, slot: 0, blood: true, seen: 0 });
     let drawn_with = |serial| {
         let emitter = || DrawnEmitter { sprites: vec![SpriteParticle { serial, ..rising_sprite() }], ..DrawnEmitter::default() };
         DrawnParticles { actors: vec![DrawnActor { parent: Entity::PLACEHOLDER, drawn: true, emitters: vec![emitter(), emitter()], ..DrawnActor::default() }], ..DrawnParticles::default() }
