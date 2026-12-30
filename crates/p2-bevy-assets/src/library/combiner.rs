@@ -17,6 +17,19 @@ pub struct StageInput {
     pub env_map: Option<u8>,
 }
 
+struct Branch<'a> {
+    combiner: MaterialId,
+    depth: usize,
+    switched: bool,
+    parent: Option<&'a Self>,
+}
+
+impl Branch<'_> {
+    const fn root(combiner: MaterialId) -> Self {
+        Self { combiner, depth: 0, switched: false, parent: None }
+    }
+}
+
 impl TextureSource {
     pub fn coverage_program(self) -> Option<StageProgram<StageInput>> {
         let specular = self.specular.filter(|_| self.base_picture == BasePicture::Coverage)?;
@@ -41,7 +54,7 @@ impl Game {
                 let picture = StagePicture { texture: drawn, cube: true, wet: None };
                 Some(StageProgram::bitmap(StageInput { picture, uv: Vec::new(), uv_stream: None, env_map: None }))
             }
-            _ => self.combiner_node(id, export, 0, &RenderState::default()).and_then(|node| stage_program(&node).ok()),
+            _ => self.combiner_node(&Branch::root(drawn), &RenderState::default()).and_then(|node| stage_program(&node).ok()),
         };
         if self.switches.visits == visits {
             Arc::make_mut(&mut self.stage_programs).insert(drawn, program.clone());
@@ -56,9 +69,9 @@ impl Game {
         let opacity = self.export_of(id, layer.material)?;
         if walk.combiner.is_some() {
             let above = RenderState::default();
-            let Input::Combiner(color) = self.combiner_input(id, layer.color_input, 0, &above) else { return None };
+            let Input::Combiner(color) = self.combiner_input(id, layer.color_input, None, &above) else { return None };
             let mask = if self.material_class(opacity) == Some(MaterialClass::ConstantColor) {
-                self.combiner_input(id, layer.material, 0, &above)
+                self.combiner_input(id, layer.material, None, &above)
             } else {
                 Input::Bitmap(self.plain_input(id, layer.material)?)
             };
@@ -100,7 +113,8 @@ impl Game {
         if combiner.ops.color != ColorOperation::Multiply {
             return None;
         }
-        let inputs = [combiner.material1, combiner.material2].map(|side| self.combiner_input(id, side, 0, &RenderState::default()));
+        let root = Branch::root((id, export));
+        let inputs = [combiner.material1, combiner.material2].map(|side| self.combiner_input(id, side, Some(&root), &RenderState::default()));
         match inputs {
             [Input::Bitmap(input), Input::Constant([r, g, b, _])] | [Input::Constant([r, g, b, _]), Input::Bitmap(input)] => {
                 Some((input, [r, g, b].map(|c| u16::from(c) * u16::from(combiner.ops.modulate))))
@@ -144,18 +158,19 @@ impl Game {
         })
     }
 
-    fn combiner_node(&mut self, id: PackageId, export: usize, depth: usize, above: &RenderState) -> Option<CombinerNode<StageInput>> {
-        if depth > MAX_STAGES {
+    fn combiner_node(&mut self, branch: &Branch<'_>, above: &RenderState) -> Option<CombinerNode<StageInput>> {
+        if branch.depth > MAX_STAGES {
             return None;
         }
+        let (id, export) = branch.combiner;
         let combiner = self.combiner_at(id, export)?;
         let mask = MaskInput::of([combiner.material1, combiner.material2], (combiner.mask != 0).then_some(combiner.mask))
-            .try_map(|&reference| Some(self.combiner_input(id, reference, depth, above)))?;
-        let (material1, material2) = (self.combiner_input(id, combiner.material1, depth, above), self.combiner_input(id, combiner.material2, depth, above));
+            .try_map(|&reference| Some(self.combiner_input(id, reference, Some(branch), above)))?;
+        let [material1, material2] = [combiner.material1, combiner.material2].map(|side| self.combiner_input(id, side, Some(branch), above));
         Some(CombinerNode { material1, material2, mask, ops: combiner.ops })
     }
 
-    fn combiner_input(&mut self, id: PackageId, material: i32, depth: usize, above: &RenderState) -> Input<StageInput> {
+    fn combiner_input(&mut self, id: PackageId, material: i32, parent: Option<&Branch<'_>>, above: &RenderState) -> Input<StageInput> {
         if material == 0 {
             return Input::Missing;
         }
@@ -169,7 +184,22 @@ impl Game {
         }
         if let Some((package, export, kind)) = walk.stop {
             return match kind {
-                StopKind::Combiner => self.combiner_node(package, export, depth + 1, &state).map_or(Input::Unsupported, |node| Input::Combiner(Box::new(node))),
+                StopKind::Combiner => {
+                    let (combiner, switched) = ((package, export), walk.switch.is_some());
+                    // Only a loop that passes a switch can open again.
+                    let mut live = switched;
+                    for passed in std::iter::successors(parent, |branch| branch.parent) {
+                        if passed.combiner == combiner {
+                            if live && let Some(reads) = &mut self.switches.reads {
+                                reads.cycle = true;
+                            }
+                            return Input::Unsupported;
+                        }
+                        live |= passed.switched;
+                    }
+                    let branch = Branch { combiner, depth: parent.map_or(1, |parent| parent.depth + 1), switched, parent };
+                    self.combiner_node(&branch, &state).map_or(Input::Unsupported, |node| Input::Combiner(Box::new(node)))
+                }
                 StopKind::Constant(color) => Input::Constant(color),
                 StopKind::VertexColor => Input::VertexColor,
                 StopKind::Shader | StopKind::Switch => Input::Unsupported,

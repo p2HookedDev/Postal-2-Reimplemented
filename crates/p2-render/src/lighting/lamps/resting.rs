@@ -46,7 +46,20 @@ fn casts_at_rest(level: Option<usize>, hidden: bool, actor_shown: bool) -> bool 
 /// A prop at rest casts from where it was listed, so physics jitter under the wake distance does not redraw every
 /// lamp face it touches each frame.
 fn at_rest(listed: &GlobalTransform, now: &GlobalTransform) -> bool {
-    listed.translation().distance(now.translation()) <= PROP_WAKE_UNITS && listed.rotation().angle_between(now.rotation()) <= PROP_WAKE_RADIANS
+    if listed.translation().distance(now.translation()) > PROP_WAKE_UNITS {
+        return false;
+    }
+    let (a, b) = (listed.affine().matrix3, now.affine().matrix3);
+    if a == b {
+        return true;
+    }
+    if a.determinant() == 0.0 || b.determinant() == 0.0 {
+        return false;
+    }
+    let (scale, rotation, _) = listed.to_scale_rotation_translation();
+    let (next_scale, next_rotation, _) = now.to_scale_rotation_translation();
+    // Recovering scale from slightly rotated axes can change the last few bits.
+    (scale - next_scale).abs().cmple(scale.abs() * (8.0 * f32::EPSILON)).all() && rotation.angle_between(next_rotation) <= PROP_WAKE_RADIANS
 }
 fn drained<T: Component>(removed: &mut RemovedComponents<T>, follower: &impl Fn(Entity) -> bool) -> bool {
     removed.read().fold(false, |any, entity| any | follower(entity))

@@ -393,7 +393,7 @@ impl PickState {
             out.sunlit.push(mover.sunlit);
             self.numbers.insert(root, number);
         }
-        out.lit.sort_unstable_by_key(|lit| (lit.lamp, lit.mover));
+        out.lit.sort_unstable_by_key(MoverLit::key);
     }
 
     fn number_members(&mut self) {

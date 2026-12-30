@@ -2979,6 +2979,55 @@ fn live_material_choices_cross_packages_and_never_enter_the_saved_stage_cache() 
 }
 
 #[test]
+fn a_switch_that_returns_to_its_combiner_is_a_cycle_through_every_input() {
+    let mut p = Paint::new("Loops");
+    let switch = p.mover("MaterialSwitch");
+    let [base, other] = [BASE, OWN].map(|alphas| p.texture("Still", alphas));
+    let select = p.object(switch, "Select", [("Material", other)]);
+    let plain = p.sum([base, other], AlphaOperation::Material1);
+    let shared = p.sum([select, select], AlphaOperation::Material1);
+    let knot = p.package.object(p.combiner, "Knot");
+    for (side, child) in [("Material1", base), ("Material2", knot)] {
+        p.package.default_value(knot, side, DefaultValue::Object(child));
+    }
+    let surfaces = [("Material1", [select, base, 0]), ("Material2", [base, select, 0]), ("Mask", [base, other, select])]
+        .map(|(side, [first, second, mask])| (side, p.object(p.combiner, side, [("Material1", first), ("Material2", second), ("Mask", mask)])));
+    let (mut game, id) = open("combiner-switch-loops", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    for (side, surface) in surfaces {
+        for (choice, cycle) in [(other, false), (plain, false), (knot, false), (surface, true), (other, false)] {
+            let mut choices = MaterialChoices::from_iter([(at(select), Some(at(choice)))]);
+            let (_, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, surface));
+            assert_eq!((reads.inputs.as_slice(), reads.cycle), ([(at(select), Some(at(choice)))].as_slice(), cycle), "{side} selects {choice}");
+        }
+    }
+    let mut choices = MaterialChoices::from_iter([(at(select), Some(at(plain)))]);
+    let (_, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, shared));
+    assert!(!reads.cycle);
+}
+
+#[test]
+fn a_long_combiner_chain_is_a_cycle_when_its_last_switch_returns_to_any_link() {
+    const LINKS: usize = 6;
+    let mut p = Paint::new("Chains");
+    let switch = p.mover("MaterialSwitch");
+    let [base, other] = [BASE, OWN].map(|alphas| p.texture("Still", alphas));
+    let select = p.object(switch, "Select", [("Material", other)]);
+    let mut links = vec![select];
+    for _ in 0..LINKS {
+        links.push(p.sum([base, links[links.len() - 1]], AlphaOperation::Material1));
+    }
+    let root = links[LINKS];
+    let (mut game, id) = open("combiner-chain-loops", &[&p]);
+    let at = |reference| (id, export_index(reference).unwrap());
+    for (choice, cycle) in links[1..].iter().map(|&link| (link, true)).chain([(other, false)]) {
+        let mut choices = MaterialChoices::from_iter([(at(select), Some(at(choice)))]);
+        let (_, reads) = game.with_material_choices(&mut choices, |game| game.material_source(id, root));
+        assert_eq!((reads.inputs.as_slice(), reads.cycle), ([(at(select), Some(at(choice)))].as_slice(), cycle), "selects {choice}");
+    }
+}
+
+#[test]
 fn a_monitor_that_glows_with_its_own_picture_reflects_a_flat_texture() {
     let mut p = Paint::new("Monitor");
     p.declare_glow();

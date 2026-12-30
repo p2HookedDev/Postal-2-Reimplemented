@@ -977,6 +977,25 @@ fn a_switched_reflection_mask_covers_a_cutout_and_leaves_an_opaque_surface_whole
 }
 
 #[test]
+fn a_loop_in_the_second_operand_keeps_the_film_running_until_the_switch_reopens() {
+    let mut wall = Wall::with_setup("switch-loop-stages/System", Setup::Framed);
+    let mix = Surface::new(&mut wall, "Mix");
+    let second = |wall: &Wall| {
+        let stage = mix.drawn(wall).extension.stage_1.as_ref().expect("the second layer must remain bound");
+        let image = wall.world.resource::<Assets<Image>>().get(stage).unwrap();
+        (stage.id(), image.data.as_ref().unwrap()[0])
+    };
+    let (film, byte) = second(&wall);
+    assert_eq!(byte, 10);
+    wall.set(&[Some("Mix")]);
+    assert_eq!(second(&wall), (film, 10));
+    wall.step();
+    assert_eq!(second(&wall), (film, 20));
+    assert!(wall.set(&[Some("Fallback")]));
+    assert_eq!(second(&wall).1, 40);
+}
+
+#[test]
 fn the_first_combiner_operand_can_also_switch_between_a_film_and_a_picture() {
     let mut wall = Wall::with_setup("switch-first-stage/System", Setup::Framed);
     let mix = Surface::new(&mut wall, "MixFront");

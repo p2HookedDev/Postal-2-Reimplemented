@@ -78,6 +78,28 @@ fn placed() -> MeshPlacing<Option<String>> {
 }
 
 #[test]
+fn placed_sections_share_shadow_triangles_only_with_the_same_picture_and_threshold() {
+    let mesh = mesh_with(1);
+    let mut section = static_mesh_to_meshes(&mesh).remove(0);
+    let mut parts = StaticParts::default();
+    let mut images = Assets::default();
+    let [a, b] = [(); 2].map(|()| images.add(bevy::image::Image::default()));
+    for (index, (image, alpha)) in [(&a, 63), (&a, 191), (&b, 63), (&a, 63)].into_iter().enumerate() {
+        let mut found = plain(None);
+        found.image = image.clone();
+        found.state.blending = Some(p2_assets::Blending::Masked);
+        found.state.alpha_ref = Some(alpha);
+        let view = static_section(&mut section, &mesh, Some(found));
+        parts.cast_masked_section(&section, &view, &Transform::from_xyz(index as f32 * 100.0, 0.0, 0.0));
+    }
+    let groups: Vec<_> = parts.lamp_masked.iter().map(|caster| {
+        let origins = caster.triangles.iter().map(|tri| tri[0][0]).collect::<Vec<_>>();
+        (caster.image.id(), caster.cutoff, origins)
+    }).collect();
+    assert_eq!(groups, [(a.id(), 63.5 / 255.0, vec![0.0, 300.0]), (a.id(), 191.5 / 255.0, vec![100.0]), (b.id(), 63.5 / 255.0, vec![200.0])]);
+}
+
+#[test]
 fn placings_group_by_resolved_reference_and_keep_the_skins_a_script_made() {
     let Statics { mut game, id, mesh, brick, .. } = Statics::new("render-statics-grouped/System");
     let made = [FLAT, blend("Statics.Dirt"), tint("Statics.Dirt", TINT)];

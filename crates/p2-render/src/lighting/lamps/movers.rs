@@ -37,6 +37,12 @@ pub(super) struct MoverLit {
     pub(super) half: Vec3,
 }
 
+impl MoverLit {
+    pub(super) fn key(&self) -> (u32, u32) {
+        (self.lamp, self.mover)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct MoverCaster {
     pub(super) mesh: AssetId<Mesh>,
@@ -213,7 +219,7 @@ impl Plugin for MoverCastsPlugin {
         add_shaders(app, [atlas_draw::FILE]);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.init_resource::<MoverCasts>().init_resource::<atlas_draw::CasterShare>().init_resource::<atlas_draw::CubeAtlasState>();
-            render.add_systems(ExtractSchedule, extract_mover_casts);
+            render.add_systems(ExtractSchedule, (extract_mover_casts, atlas_draw::invalidate_changed_masks));
             render.add_systems(Render, atlas_draw::draw_cube_atlas.in_set(LampRenderSystems::Atlas));
         }
     }

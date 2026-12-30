@@ -86,6 +86,15 @@ pub struct StaticParts {
 }
 
 impl StaticParts {
+    fn cast_masked_section(&mut self, section: &Mesh, view: &SectionView, transform: &Transform) {
+        let (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) = (view.alpha_mode, &view.texture) else { return };
+        let index = self.lamp_masked.iter().position(|caster| caster.image.id() == image.id() && caster.cutoff == cutoff).unwrap_or_else(|| {
+            self.lamp_masked.push(MaskedCaster { image: image.clone(), cutoff, triangles: Vec::new() });
+            self.lamp_masked.len() - 1
+        });
+        self.lamp_masked[index].triangles.extend(masked_triangles(section, transform));
+    }
+
     fn batch(&mut self, (section, view, material): (&Mesh, &SectionView, &str), transform: &Transform, colors: Option<&[[f32; 4]]>, culled: Option<&ZoneCulled>) {
         let reach = culled.map_or(([0.0; 3], [0.0; 3]), |zone| (zone.min, zone.max));
         let key = BatchKey {
@@ -188,13 +197,7 @@ fn static_mesh_models(
                 &built
             };
             for (section, view) in base.iter().zip(&views).filter(|_| shadow_cast) {
-                if let (AlphaMode::Mask(cutoff @ ..=1.0), Some(image)) = (view.alpha_mode, &view.texture) {
-                    let index = parts.lamp_masked.iter().position(|caster| caster.image.id() == image.id()).unwrap_or_else(|| {
-                        parts.lamp_masked.push(MaskedCaster { image: image.clone(), cutoff, triangles: Vec::new() });
-                        parts.lamp_masked.len() - 1
-                    });
-                    parts.lamp_masked[index].triangles.extend(masked_triangles(section, &transform));
-                }
+                parts.cast_masked_section(section, view, &transform);
             }
             parts.fixtures.extend(crate::lighting::lamp_size::fixture_box(placed.triangles()));
             let mut solid = Vec::new();

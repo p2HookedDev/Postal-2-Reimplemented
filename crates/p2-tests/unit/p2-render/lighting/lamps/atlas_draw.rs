@@ -80,6 +80,107 @@ fn atlas_restart_drops_square_membership_even_when_the_new_map_is_empty() {
 }
 
 #[test]
+fn rewriting_a_mask_redraws_only_the_tiles_still_using_it() {
+    use bevy::asset::Assets;
+    use bevy::ecs::world::World;
+    use bevy::render::MainWorld;
+    use crate::effects::animated_images::AnimatedImages;
+    use ShadowTile::{Lamp, Movers, Still};
+
+    let mut images = Assets::<Image>::default();
+    let [a, b] = [(); 2].map(|()| images.add(Image::default()));
+    let mut main = MainWorld::default();
+    main.init_resource::<AnimatedImages>();
+    main.init_resource::<Messages<AssetEvent<Image>>>();
+    let tile = Tile { corner: Default::default(), side: SMALLEST_SIDE };
+    let mut cube = CubeAtlasState::default();
+    cube.held.push((7, tile));
+    let view = TileView::Lamp { at: Vec3::ZERO, radius: 100.0 };
+    cube.sun[0] = Some(view);
+    cube.sun[1] = Some(view);
+    cube.sun_movers = 3;
+    let draws = [Lamp(7, 0), Lamp(7, 1), Still(0), Still(1), Movers(0), Movers(1)];
+    cube.record_masks(&draws, (0..6).map(|i| (i, a.id())));
+    cube.record_masks(&[Lamp(7, 1), Still(1), Movers(1)], [(0, b.id()), (2, b.id())].into_iter());
+
+    let mut render = World::new();
+    render.insert_resource(cube);
+    render.insert_resource(main);
+    let extract = render.register_system(invalidate_changed_masks);
+    render.resource_mut::<MainWorld>().resource_mut::<Messages<AssetEvent<Image>>>().write(AssetEvent::Modified { id: a.id() });
+    render.run_system(extract).unwrap();
+    {
+        let mut cube = render.resource_mut::<CubeAtlasState>();
+        assert_eq!(cube.retry, [(7, 0, tile)]);
+        assert_eq!(cube.sun[..2], [None, Some(view)]);
+        assert_eq!(cube.sun_retry, 1);
+        cube.retry.clear();
+        cube.sun_retry = 0;
+        cube.sun[0] = Some(view);
+        cube.record_masks(&[Still(0)], [(0, a.id())].into_iter());
+    }
+    render.resource_mut::<MainWorld>().resource_mut::<AnimatedImages>().stepped.push(b.id());
+    render.run_system(extract).unwrap();
+    let mut cube = render.resource_mut::<CubeAtlasState>();
+    assert_eq!(cube.retry, [(7, 1, tile)]);
+    assert_eq!(cube.sun_retry, 2);
+    assert_eq!(cube.sun[..2], [Some(view), Some(view)]);
+    cube.start(1, (0, 2048, 2048), SMALLEST_SIDE);
+    assert!(cube.masks.is_empty());
+    assert!(cube.mask_images.is_empty());
+}
+
+#[test]
+fn a_stationary_mover_redraws_its_shadow_when_only_the_cutout_changes() {
+    use bevy::asset::Assets;
+    use super::super::atlas::lamp_bake;
+
+    let mut images = Assets::<Image>::default();
+    let [a, b] = [(); 2].map(|()| images.add(Image::default()));
+    let bake = lamp_bake(&[], 0, &[], &[Some(([0.0; 3], 128.0))]);
+    let tile = Tile { corner: Default::default(), side: SMALLEST_SIDE };
+    let mut cube = CubeAtlasState::default();
+    cube.published.insert(0, tile);
+    let mut movers = MoverCasts::default();
+    movers.lit.push(MoverLit { mover: 0, lamp: 0, center: Vec3::X * 32.0, half: Vec3::ONE });
+    movers.casters.push(MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::IDENTITY, joints: None, mover: 0, cut: None });
+    let changed = Changed { movers: true, resting: false };
+    for cut in [None, Some((a.id(), 0.25)), Some((a.id(), 0.75)), Some((b.id(), 0.75)), None] {
+        movers.casters[0].cut = cut;
+        assert_eq!(cube.faces_due(&bake, &movers, &[], changed), [(0, 0, tile)], "{cut:?}");
+        assert!(cube.moved.contains(&0));
+        assert!(cube.faces_due(&bake, &movers, &[], changed).is_empty());
+        assert!(cube.moved.is_empty());
+    }
+}
+
+#[test]
+fn changing_only_the_dominant_lamp_clears_the_old_face_and_draws_the_new_one() {
+    use super::super::atlas::lamp_bake;
+
+    let bake = lamp_bake(&[], 0, &[], &[Some(([0.0; 3], 128.0)), Some(([64.0, 0.0, 0.0], 128.0))]);
+    let [west, east] = [0, 3 * SMALLEST_SIDE].map(|x| Tile { corner: bevy::math::UVec2::new(x, 0), side: SMALLEST_SIDE });
+    let mut cube = CubeAtlasState::default();
+    cube.published.extend([(0, west), (1, east)]);
+    let mut movers = MoverCasts::default();
+    movers.casters.push(MoverCaster { mesh: AssetId::default(), world_from_mesh: Mat4::from_translation(Vec3::X * 32.0), joints: None, mover: 0, cut: None });
+    movers.lit.push(MoverLit { mover: 0, lamp: 0, center: Vec3::X * 32.0, half: Vec3::ONE });
+    let changed = Changed { movers: true, resting: false };
+    assert_eq!(cube.faces_due(&bake, &movers, &[], changed), [(0, 0, west)]);
+    movers.lit[0].lamp = 1;
+    cube.note_changes(changed);
+    cube.note_changes(Changed::default());
+    let pending = std::mem::take(&mut cube.pending);
+    assert_eq!(cube.faces_due(&bake, &movers, &[], pending), [(0, 0, west), (1, 1, east)]);
+    assert!(cube.moved.is_empty(), "the sunlight view has not changed");
+    assert!(cube.faces_due(&bake, &movers, &[], changed).is_empty());
+    let last = movers.lit.pop().unwrap();
+    assert_eq!(cube.faces_due(&bake, &movers, &[], changed), [(1, 1, east)]);
+    movers.lit.push(last);
+    assert_eq!(cube.faces_due(&bake, &movers, &[], changed), [(1, 1, east)]);
+}
+
+#[test]
 fn only_changed_props_dirty_their_old_and_new_faces() {
     let prop = |id| RestingProp {
         entity: bevy::ecs::prelude::Entity::from_raw_u32(id).unwrap(),

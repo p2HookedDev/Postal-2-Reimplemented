@@ -46,7 +46,7 @@ struct Playing {
 pub struct AnimatedImages {
     screens: Vec<Screen>,
     animations: Vec<Playing>,
-    stepped: Vec<AssetId<Image>>,
+    pub(crate) stepped: Vec<AssetId<Image>>,
     seconds: f64,
 }
 
