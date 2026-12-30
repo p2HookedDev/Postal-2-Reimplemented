@@ -61,7 +61,7 @@ pub use world::*;
 use sound::{AUDIO_MAX_RADIUS_MULTIPLIER, ambient_gain, pitch_factor};
 pub(crate) use sound::MovieSound;
 pub(crate) use statics::LevelStatics;
-pub(crate) use vm_thread::keep_changed_configs;
+pub(crate) use vm_thread::{keep_changed_configs, song_reader};
 
 const MAX_STEP: f32 = 0.1;
 
@@ -510,9 +510,9 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
     let sent = batch.map_or([0.0; 2], |_| play.backlog.total_motion());
     let mut job = batch.map(|batch| {
         let mut job = next_job(world, drawn, &input, &mut play.backlog, &times, batch, canvas);
-        job.sounding.clone_from(&sources.0);
-        job.sounding.sort_unstable();
-        job.sounding.dedup();
+        if sources.generation == play.generation {
+            job.sounding.extend_from_slice(&sources.actors);
+        }
         job
     });
     if inline
@@ -566,7 +566,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
     drawn_entities.fill(&meshes);
     let drew = |entity, parent: Option<&ChildOf>| camera_drew(&drawn_entities, &meshes, &shadow_only.0, entity, parent.map(ChildOf::parent));
     let mut frame = world.spare.take().unwrap_or_default();
-    let JobBuffers { mut held, mut followed, visible: mut seen, mut casting, mut placed, mut watched } = std::mem::take(&mut frame.job_buffers);
+    let JobBuffers { mut held, mut followed, visible: mut seen, mut casting, mut placed, mut watched, mut sounding } = std::mem::take(&mut frame.job_buffers);
     casting.clear();
     for (entity, follow, parent, in_a_view) in &models {
         world.followed.insert(follow.actor);
@@ -590,6 +590,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
     held.extend_from_slice(&input.held);
     watched.clear();
     watched.extend(world.watched.iter().copied());
+    sounding.clear();
     Job {
         submitted,
         first_input: backlog.first_input.take(),
@@ -608,7 +609,7 @@ fn next_job(world: &mut PlayWorld, drawn: DrawnActors, input: &PlayerInput, back
         casting,
         placed,
         watched,
-        sounding: Vec::new(),
+        sounding,
         emitter_reports: std::mem::take(&mut world.emitter_reports),
         vm_profile: times.vm_profile,
         movie_status: std::mem::take(&mut world.movie_status),

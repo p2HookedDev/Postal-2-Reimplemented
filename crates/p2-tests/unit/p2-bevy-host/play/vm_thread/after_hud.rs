@@ -10,7 +10,7 @@ fn canvas_children_keep_their_glow_and_leave_direct_draw_ordinals_alone() {
     let [base, part, tip] = ["Fixture.Base", "Fixture.Part", "Fixture.Tip"].map(|path| vm.stub(path, "Actor"));
     let mesh = vm.stub("Fixture.Mesh", p2_assets::SKELETAL_MESH_CLASS);
     let bone = vm.intern("Socket");
-    let mut sim = Simulation::new(vm, None, PathBuf::new());
+    let mut sim = Simulation::new(vm, None);
     let sample = |actor, parent: Option<usize>, glow| CanvasActorSample {
         parent: parent.map(|index| CanvasParent {
             index, bone, relative_location: Vector::ZERO, relative_rotation: Default::default(),
@@ -55,7 +55,7 @@ fn each_sprite_draw_names_the_texture_and_style_it_was_sampled_with() {
     let mut vm = Vm::new(Arc::new(loader));
     let icon = vm.stub("Fixture.Icon", "Actor");
     let looks = [("Icons.First", ERenderStyle::Masked), ("Icons.Second", ERenderStyle::Translucent)].map(|(path, style)| (path, vm.stub(path, "Texture"), Some(style)));
-    let mut sim = Simulation::new(vm, None, PathBuf::new());
+    let mut sim = Simulation::new(vm, None);
     let samples = || looks.map(|(_, texture, style)| CanvasActorSample {
         parent: None, actor: icon, glow: 0, location: Vector::ZERO, rotation: Default::default(), scale: [1.0; 3].into(),
         pre_pivot: Vector::ZERO, pose: None, ragdoll: None, model: None, effect: Some(p2_unreal::CanvasEffect::Sprite { texture, style }),
@@ -108,7 +108,7 @@ fn repeated_draws_capture_each_mesh_before_the_script_restores_it() {
     assert!(vm.store.set(actor, Actor::Mesh, Value::Object(Some(first))));
     assert!(vm.store.set(actor, "SavedMesh", Value::Object(Some(first))));
     assert!(vm.store.set(actor, "OtherMesh", Value::Object(Some(second))));
-    let mut sim = Simulation::new(vm, Some((player, None)), PathBuf::new());
+    let mut sim = Simulation::new(vm, Some((player, None)));
     let mut frame = VmFrame::default();
     sim.draw_hud(&mut frame, HudCanvas { size: [800.0, 600.0], window_pixels: [800, 600], ..Default::default() });
     sim.read_hud_actors(&mut frame);
@@ -150,7 +150,7 @@ fn hud_zoom_does_not_change_the_world_projection_already_drawn() {
     assert!(vm.store.set(viewport, classes::Player::Actor, Value::Object(Some(player))));
     assert!(vm.store.set(player, classes::PlayerController::myHUD, Value::Object(Some(player))));
     assert!(vm.store.set(player, classes::Controller::FovAngle, Value::Float(80.0)));
-    let mut sim = Simulation::new(vm, Some((player, None)), PathBuf::new());
+    let mut sim = Simulation::new(vm, Some((player, None)));
     let mut frame = VmFrame::default();
     let canvas = HudCanvas { size: [800.0, 600.0], window_pixels: [800, 600], ..Default::default() };
     sim.draw_hud(&mut frame, canvas);
@@ -165,7 +165,7 @@ fn repeated_draws_keep_the_calls_but_refresh_the_pose_once_after_hud_scripts() {
     let loader = Loader::new(&std::env::temp_dir(), &[]).unwrap();
     let mut vm = Vm::new(Arc::new(loader));
     let actor = vm.stub("Fixture.Viewmodel", "Actor");
-    let mut sim = Simulation::new(vm, None, PathBuf::new());
+    let mut sim = Simulation::new(vm, None);
     let mut frame = VmFrame::default();
     let stale = ActorPose {
         base: None, blends: Vec::new(), scales: Vec::new(), controls: Vec::new(), directions: Vec::new(),

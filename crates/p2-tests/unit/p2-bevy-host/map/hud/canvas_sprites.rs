@@ -89,7 +89,7 @@ impl SpriteHost {
         host.texture(FIRST, None);
         host.texture(SECOND, Some(Blending::Masked));
         let loader = Arc::new(Loader::new(&std::env::temp_dir(), &[]).unwrap());
-        let mut play = PlayWorld::new(Vm::new(Arc::clone(&loader)), loader, -ORIGIN, None, PathBuf::new());
+        let mut play = PlayWorld::new(Vm::new(Arc::clone(&loader)), loader, -ORIGIN, None);
         let (location, rotation) = HELD;
         play.set_hud_view(PlayerView { actor: None, location, rotation, behind: false, interpolating: false, cutscene: false, bob_time: 0.0 });
         let held = camera(HELD);

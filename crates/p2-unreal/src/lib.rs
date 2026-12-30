@@ -274,6 +274,15 @@ pub struct VmOptions {
     pub steam_apps: Vec<u32>,
     pub native_layout: native::NativeLayout,
     pub level_loading: Option<LevelLoading>,
+    pub songs: Option<Box<SongReader>>,
+}
+
+pub type SongReader = dyn FnMut(&Loader, &str) -> Option<SongData> + Send + Sync;
+
+#[derive(Clone)]
+pub struct SongData {
+    pub bytes: Arc<[u8]>,
+    pub channels: std::num::NonZeroU16,
 }
 
 pub struct LevelLoading {
@@ -545,6 +554,10 @@ impl<L: LoaderRef> Vm<L> {
 
     pub fn loader(&self) -> &Loader {
         &self.loader
+    }
+
+    pub fn open_song(&mut self, song: &str) -> Option<SongData> {
+        self.options.songs.as_mut()?(&self.loader, song)
     }
 
     pub fn level_change_requested(&self) -> bool {

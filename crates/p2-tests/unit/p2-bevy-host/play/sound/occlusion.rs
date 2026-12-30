@@ -12,6 +12,26 @@ fn a_sound_starts_at_its_radius_then_glides_to_a_new_one_over_a_second() {
 }
 
 #[test]
+fn a_changing_obstruction_keeps_the_last_settled_radius_until_the_target_holds() {
+    let mut muffling = Muffling::new();
+    assert_eq!(muffling.glide(100.0, 0.0), 100.0);
+    assert_eq!(muffling.glide(35.0, 0.5), 67.5);
+    assert_eq!(muffling.glide(100.0, 0.25), 100.0);
+    assert_eq!(muffling.glide(35.0, 0.25), 83.75);
+    assert_eq!(muffling.glide(20.0, 0.5), 60.0);
+    assert_eq!(muffling.glide(20.0, 0.5), 20.0);
+    assert_eq!(muffling.glide(100.0, 0.25), 40.0);
+}
+
+#[test]
+fn the_radius_floor_applies_only_to_the_played_value() {
+    let mut muffling = Muffling::new();
+    assert_eq!(muffling.glide(100.0, 0.0), 100.0);
+    assert_eq!(muffling.glide(0.0, 1.0), LEAST_RADIUS);
+    assert_eq!(muffling.glide(100.0, 0.25), 25.0);
+}
+
+#[test]
 fn a_hidden_sound_carries_its_zone_multiplier_times_the_hidden_share() {
     let mut muffling = Muffling::new();
     assert_eq!(muffling.heard_radius(None, 200.0, 0.0), 200.0);
@@ -28,8 +48,8 @@ fn the_vm_answers_for_a_live_actor_and_any_other_sound_takes_the_bsp_line() {
     let level = |model| StaticWorld::new(Some(model), Vec::new(), None);
     let (open, solid) = (level(p2_assets::Model { root_outside: true, ..p2_assets::Model::default() }), level(p2_assets::Model::default()));
     let (listener, sound) = (Vector::ZERO, Vector::new(100.0, 0.0, 0.0));
-    assert_eq!(world.muffle(&open, listener, Some(live), sound), Some(0.5));
-    assert_eq!(world.muffle(&open, listener, Some(gone), sound), None);
-    assert_eq!(world.muffle(&solid, listener, Some(gone), sound), Some(0.25));
-    assert_eq!(world.muffle(&solid, listener, None, sound), Some(0.25));
+    assert_eq!(world.muffle(&open, listener, Some(live), SoundPlace::FollowsActor, sound), Some(0.5));
+    assert_eq!(world.muffle(&open, listener, Some(gone), SoundPlace::FollowsActor, sound), None);
+    assert_eq!(world.muffle(&solid, listener, Some(gone), SoundPlace::FollowsActor, sound), Some(0.25));
+    assert_eq!(world.muffle(&solid, listener, None, SoundPlace::FollowsActor, sound), Some(0.25));
 }

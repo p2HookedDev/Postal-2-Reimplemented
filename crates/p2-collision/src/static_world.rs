@@ -27,7 +27,17 @@ pub enum HitSurface {
     Bsp(usize),
     Terrain(usize, usize),
     Mesh(u32),
+    Model(u32),
     FirstSkin,
+}
+
+impl HitSurface {
+    pub fn of_line(shape: &MeshCollision, primitive: Primitive, triangle: usize) -> Option<Self> {
+        match shape.slot(triangle) {
+            Some(slot) => Some(Self::Mesh(slot)),
+            None => (primitive == Primitive::Brush).then_some(Self::Model(triangle as u32)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -100,12 +110,18 @@ pub struct LineSource {
 pub struct LineOverlay {
     off: FxHashSet<u32>,
     shapes: Vec<LineShape>,
+    movers: Vec<LineShape>,
     sources: FxHashMap<u32, LineSource>,
 }
 
 impl LineOverlay {
     pub fn new(off: FxHashSet<u32>, shapes: Vec<LineShape>, sources: FxHashMap<u32, LineSource>) -> Self {
-        Self { off, shapes, sources }
+        Self { off, shapes, sources, movers: Vec::new() }
+    }
+
+    pub fn with_movers(mut self, movers: Vec<LineShape>) -> Self {
+        self.movers = movers;
+        self
     }
 
     pub fn source(&self, source: u32) -> Option<&LineSource> {
@@ -230,6 +246,15 @@ impl StaticWorld {
         self.level(start, end, extent).into_iter().chain(meshes).min_by(|a, b| a.1.time.total_cmp(&b.1.time))
     }
 
+    pub fn sound_line_clear(&self, start: Vector, end: Vector, overlay: &LineOverlay, emitter: Option<u32>) -> bool {
+        let source = emitter.and_then(|owner| overlay.source(owner));
+        self.line_now(start, end, overlay, source).is_none()
+            && !overlay.movers.iter().any(|shape| {
+                let ignored = source.is_some_and(|source| source.owners.contains(&shape.owner()));
+                !ignored && shape.line_check(start, end).is_some()
+            })
+    }
+
     pub fn line_now(&self, start: Vector, end: Vector, overlay: &LineOverlay, source: Option<&LineSource>) -> Option<Hit> {
         let (owners, own_shapes, level_only): (&[u32], &[LineShape], bool) = match source {
             Some(source) => (&source.owners, &source.shapes, source.level_only),
@@ -309,7 +334,7 @@ impl StaticWorld {
                     best = Some((shape, triangle, Hit { time, location: start.lerp(end, time), ..hit }));
                 }
             }
-            best.map(|(shape, triangle, hit)| (shape.owner, hit, shape.shape.slot(triangle).map(HitSurface::Mesh)))
+            best.map(|(shape, triangle, hit)| (shape.owner, hit, HitSurface::of_line(&shape.shape, shape.primitive, triangle)))
         })
     }
 

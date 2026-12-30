@@ -1,15 +1,20 @@
 use super::*;
 use bevy::camera::visibility::SetViewVisibility;
 use bevy::ecs::{system::SystemState, world::World};
+use p2_package::flags::RF_NATIVE;
 use p2_script::flags::{CPF_PARM, FUNC_EVENT};
-use p2_test_package::{PackageBuilder, PropertyType as Ty, Script, token::Token};
-use p2_unreal::{Value, classes::{Actor, Controller, FPSController, FPSPawn, LevelInfo, Pawn}};
+use p2_test_package::{DefaultValue, PackageBuilder, PropertyType as Ty, Script, token::Token};
+use p2_unreal::{Value, classes::{Actor, Controller, FPSController, FPSPawn, LevelInfo, Object, Pawn}, native::{Declared, Mirror}};
 
 #[path = "run/input.rs"]
 mod input;
 
 const PACKAGE: &str = "Fixture";
 const TICK_PROBE: u32 = 36;
+const ROLE_AUTHORITY: u8 = 4;
+const START: Vector = Vector::new(64.0, 0.0, 0.0);
+const MOVED: Vector = Vector::new(64.0, 512.0, 0.0);
+const SPEED: Vector = Vector::new(0.0, 300.0, 0.0);
 
 fn level(p: PackageBuilder, name: &str, tag: &str) -> PlayWorld {
     let dir = p.write_to_temp(tag).unwrap();
@@ -21,7 +26,7 @@ fn level(p: PackageBuilder, name: &str, tag: &str) -> PlayWorld {
     let game = vm.find_class(name, "GameInfo").unwrap();
     let errors = vm.begin_play(map, game, "").unwrap();
     assert!(errors.is_empty(), "{errors:?}");
-    PlayWorld::new(vm, loader, Vec3::ZERO, None, PathBuf::new())
+    PlayWorld::new(vm, loader, Vec3::ZERO, None)
 }
 
 fn stasis_world(tag: &str) -> (PlayWorld, ObjectId, ObjectId) {
@@ -199,4 +204,130 @@ fn fixed_frame_rates_give_the_same_stasis_transitions_across_an_eighty_ms_stall(
         assert_ne!(samples[2], samples[3]);
         assert_eq!(baseline.get_or_insert_with(|| samples.clone()), &samples);
     }
+}
+
+struct SoundCopies {
+    play: PlayWorld,
+    followed: ObjectId,
+    pair: [ObjectId; 2],
+    snapshots: FxHashMap<ObjectId, ActorSnapshot>,
+    natives: Mirror,
+}
+
+impl SoundCopies {
+    fn new(tag: &str) -> Self {
+        let native = Actor::Velocity.class();
+        let mut p = PackageBuilder::new(native.package);
+        let mut structs = FxHashMap::default();
+        for (name, members) in [
+            ("Vector", &[("X", Ty::Float), ("Y", Ty::Float), ("Z", Ty::Float)][..]),
+            ("Rotator", &[("Pitch", Ty::Int), ("Yaw", Ty::Int), ("Roll", Ty::Int)]),
+            ("Color", &[("B", Ty::Byte), ("G", Ty::Byte), ("R", Ty::Byte), ("A", Ty::Byte)]),
+            ("PointRegion", &[("Zone", Ty::Object), ("iLeaf", Ty::Int), ("ZoneNumber", Ty::Byte)]),
+            ("AnimRep", &[("AnimSequence", Ty::Name), ("bAnimLoop", Ty::Bool), ("AnimRate", Ty::Float), ("AnimFrame", Ty::Float), ("TweenRate", Ty::Float)]),
+            ("UnEDLine", &[("Line", Ty::Int)]),
+            ("ProjectorRenderInfoPtr", &[("Ptr", Ty::Int)]),
+            ("LodSM", &[("Lod", Ty::Int)]),
+        ] {
+            let id = p.struct_type(name);
+            for &(member, ty) in members {
+                p.property(id, member, ty, 0);
+            }
+            structs.insert(name, id);
+        }
+        let declare = |p: &mut PackageBuilder, class: i32, fields: &[Declared]| {
+            for field in fields {
+                let element = field.ty.strip_prefix("array<").and_then(|ty| ty.strip_suffix('>'));
+                let ty = match element.unwrap_or(field.ty) {
+                    "bool" => Ty::Bool,
+                    "byte" => Ty::Byte,
+                    "int" => Ty::Int,
+                    "float" => Ty::Float,
+                    "name" => Ty::Name,
+                    "str" => Ty::Str,
+                    "object" => Ty::Object,
+                    "class" => Ty::Class,
+                    other => Ty::Struct(structs[other.strip_prefix("struct ").unwrap()]),
+                };
+                let property = if element.is_some() { p.array_property(class, field.name, ty, 0) } else { p.property(class, field.name, ty, 0) };
+                p.array_dim(property, field.dim as i32);
+            }
+        };
+        let object = p.class("Object", None);
+        declare(&mut p, object, Object::Name.class().fields);
+        let actor = p.class(native.name, Some(object));
+        p.object_flags(actor, RF_NATIVE);
+        declare(&mut p, actor, native.fields);
+        p.default_value(actor, Actor::Role.declared().name, DefaultValue::Byte(ROLE_AUTHORITY));
+        let info = p.class("LevelInfo", Some(actor));
+        p.property(info, LevelInfo::TimeSeconds.declared().name, Ty::Float, 0);
+        p.object(info, "MapLevel");
+        p.class("GameInfo", Some(actor));
+
+        let mut play = level(p, native.package, tag);
+        let sim = play.sim_mut().unwrap();
+        sim.view = Some(PlayerView { actor: None, location: Vector::ZERO, rotation: Default::default(), behind: false, interpolating: false, cutscene: false, bob_time: 0.0 });
+        let vm = &mut sim.vm;
+        let class = vm.find_class(native.package, native.name).unwrap();
+        let [followed, sounding, control] = [(); 3].map(|()| vm.spawn(class, None, [Some(Value::Vector(START)), None]).unwrap().unwrap());
+        let mut copies = Self { play, followed, pair: [sounding, control], snapshots: FxHashMap::default(), natives: Mirror::default() };
+        for _ in 0..3 {
+            copies.run(&[]);
+        }
+        assert_eq!(copies.read(), [(START, Vector::ZERO, false); 2]);
+        copies
+    }
+
+    fn run(&mut self, sounding: &[ObjectId]) {
+        let mut job = visible_job(&mut self.play, self.followed, Sight::Hidden, TickBatch { step: 1.0 / 60.0, count: 1 });
+        job.sounding = sounding.to_vec();
+        assert!(self.pair.iter().all(|actor| !job.followed.contains(actor) && !job.watched.contains(actor)));
+        let frame = self.play.sim_mut().unwrap().run(job);
+        self.snapshots.extend(frame.actor_changes);
+        for (actor, words) in frame.native_changes {
+            self.natives.insert(actor, words);
+        }
+    }
+
+    fn move_both(&mut self) {
+        let store = &mut self.play.sim_mut().unwrap().vm.store;
+        for actor in self.pair {
+            assert!(store.set(actor, Actor::Location, Value::Vector(MOVED)));
+            assert!(store.set(actor, Actor::Velocity, Value::Vector(SPEED)));
+        }
+    }
+
+    fn read(&self) -> [(Vector, Vector, bool); 2] {
+        self.pair.map(|actor| {
+            let snapshot = &self.snapshots[&actor];
+            (snapshot.location, self.natives.read(actor, Actor::Velocity), snapshot.gone)
+        })
+    }
+}
+
+#[test]
+fn a_sounding_actor_without_a_model_sends_its_moves_and_its_deletion() {
+    let mut copies = SoundCopies::new("sounding-moves");
+    let [sounding, _] = copies.pair;
+    copies.move_both();
+    copies.run(&[]);
+    assert_eq!(copies.read(), [(START, Vector::ZERO, false); 2]);
+    copies.run(&[sounding]);
+    assert_eq!(copies.read(), [(MOVED, SPEED, false), (START, Vector::ZERO, false)]);
+    let vm = &mut copies.play.sim_mut().unwrap().vm;
+    for actor in copies.pair {
+        assert!(vm.destroy(actor).unwrap());
+    }
+    copies.run(&[sounding]);
+    assert_eq!(copies.read(), [(MOVED, SPEED, true), (START, Vector::ZERO, false)]);
+}
+
+#[test]
+fn an_actor_whose_new_sound_the_mixer_has_not_reported_sends_its_moves() {
+    let mut copies = SoundCopies::new("sounding-before-mix");
+    let [started, _] = copies.pair;
+    copies.move_both();
+    copies.play.sim_mut().unwrap().audio.before_mix.push(started);
+    copies.run(&[]);
+    assert_eq!(copies.read(), [(MOVED, SPEED, false), (START, Vector::ZERO, false)]);
 }

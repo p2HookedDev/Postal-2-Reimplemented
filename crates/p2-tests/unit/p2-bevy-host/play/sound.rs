@@ -1,6 +1,7 @@
 use super::*;
 use bevy::ecs::system::RunSystemOnce;
-use crate::play::tests::SILENT_WAV;
+use crate::isolated::SILENT_WAV;
+use crate::play::tests::{silent_song, stereo_silence};
 
 #[test]
 fn a_near_loud_sound_outranks_a_far_one_and_an_unpositioned_one_outranks_both() {
@@ -89,7 +90,7 @@ fn a_fixed_sound_keeps_its_actor_and_is_not_one_a_flashbang_stops() {
     let source = world.resource_mut::<Assets<AudioSource>>().add(AudioSource { bytes: Arc::from([]) });
     let sound = "Sounds.Hit";
     let mut book = SoundBook::default();
-    book.sounds.insert(sound.to_owned(), Some(LoadedSound { source, bytes: Arc::from([]), duration: 1.0, looping: false }));
+    book.sounds.insert(sound.to_owned(), Some(LoadedSound { source, bytes: Arc::from([]), channels: rodio::ChannelCount::MIN, duration: 1.0, looping: false }));
     let mut play = PlayWorld::with_actors([]);
     let emitter = ObjectId::from_index(1);
     for place in [SoundPlace::FollowsActor, SoundPlace::Fixed] {
@@ -108,7 +109,6 @@ fn a_fixed_sound_keeps_its_actor_and_is_not_one_a_flashbang_stops() {
     assert_eq!(heard, [(Some(emitter), SoundPlace::FollowsActor, true), (Some(emitter), SoundPlace::Fixed, false)]);
 }
 
-const MONO_SONG: [u8; 0] = [];
 const SONG_HANDLE: i32 = 1;
 const SONG_VOLUME: f32 = 0.8;
 const SONG_RADIUS: f32 = 200.0;
@@ -117,6 +117,8 @@ const SINGER_AT: [f32; 3] = [30.0, 20.0, 10.0];
 const ZONE_FADE: f32 = 2.0;
 const HIT: &str = "Sounds.Hit";
 const HIT_AT: [f32; 3] = [130.0, 20.0, 10.0];
+const APPROACH_SPEED: f32 = 200.0;
+const APPROACH_PITCH: f32 = 343.3 / (343.3 - APPROACH_SPEED * 0.0127);
 
 fn singer() -> ObjectId {
     ObjectId::from_index(1)
@@ -129,6 +131,24 @@ fn attenuated_song(stream: StreamFade, radius: f32, fade_in: f32) -> MusicComman
     }
 }
 
+fn decoded(wav: &[u8]) -> p2_unreal::SongData {
+    let bytes = Arc::from(wav);
+    let channels = channel_count(&bytes).expect("the silence is decodable");
+    p2_unreal::SongData { bytes, channels }
+}
+
+fn hit_file(data: Vec<u8>) -> (String, Option<p2_assets::Sound>) {
+    (HIT.to_owned(), Some(p2_assets::Sound { file_type: "WAV".to_owned(), data }))
+}
+
+fn singer_effect() -> PlayedSound {
+    PlayedSound {
+        actor: Some(singer()), sound: HIT.to_owned(), slot: 1, volume: 1.0, radius: SONG_RADIUS, pitch: 1.0, attenuate: true,
+        no_override: false, allow_pause: true, occlusion: ESoundOcclusion::None, flashbang: None, location: Some(SINGER_AT.into()),
+        max_priority: false, in_scene: false, place: SoundPlace::FollowsActor,
+    }
+}
+
 fn close(actual: f32, expected: f32) -> bool {
     (actual - expected).abs() <= expected * 1e-4
 }
@@ -136,6 +156,7 @@ fn close(actual: f32, expected: f32) -> bool {
 struct MusicStage {
     world: bevy::ecs::world::World,
     eye: Entity,
+    song: p2_unreal::SongData,
 }
 
 impl MusicStage {
@@ -159,7 +180,7 @@ impl MusicStage {
         world.init_resource::<Assets<AudioSource>>();
         world.insert_resource(LevelStatics::new(Arc::new(level), Vec::new()));
         let eye = world.spawn((Transform::default(), SceneView::default())).id();
-        Self { world, eye }
+        Self { world, eye, song: silent_song() }
     }
 
     fn played(&mut self) -> &mut PlayWorld {
@@ -178,7 +199,8 @@ impl MusicStage {
     }
 
     fn start(&mut self, command: MusicCommand, at: Option<p2_math::Vector>) -> Entity {
-        self.played().frame.music.commands.push((command, at, Some(Arc::from(MONO_SONG))));
+        let song = self.song.clone();
+        self.played().frame.music.commands.push((command, at, Some(song)));
         self.world.run_system_once(start_sounds).expect("the sound system runs");
         self.world.resource::<SoundBook>().songs[&SONG_HANDLE]
     }
@@ -190,9 +212,23 @@ impl MusicStage {
 
     fn mixed_volume(&mut self, song: Entity, distance: f32, seconds: f32) -> f32 {
         self.look_from_distance(distance);
+        self.mix(song, seconds)[0]
+    }
+
+    fn mix(&mut self, voice: Entity, seconds: f32) -> [f32; 2] {
         self.world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(seconds));
         self.world.run_system_once(heard_volume).expect("the mix system runs");
-        self.world.get::<AudioSink>(song).expect("the song has a sink").volume().to_linear()
+        let sink = self.world.get::<AudioSink>(voice).expect("the voice has a sink");
+        [sink.volume().to_linear(), sink.speed()]
+    }
+
+    fn approach_listener(&mut self) {
+        self.played().natives.put_word(singer(), p2_unreal::classes::Actor::Velocity, (-APPROACH_SPEED).to_bits());
+    }
+
+    fn gain_and_speed(&mut self, voice: Entity, distance: f32) -> [f32; 2] {
+        self.look_from_distance(distance);
+        self.mix(voice, 0.0)
     }
 
     fn started_volume(&self, song: Entity) -> f32 {
@@ -201,13 +237,71 @@ impl MusicStage {
 
     fn load_silence(&mut self, path: &str) {
         let source = self.world.resource_mut::<Assets<AudioSource>>().add(AudioSource { bytes: Arc::from([]) });
-        let silence = LoadedSound { source, bytes: Arc::from([]), duration: 1.0, looping: false };
+        let silence = LoadedSound { source, bytes: Arc::from([]), channels: rodio::ChannelCount::MIN, duration: 1.0, looping: false };
         self.world.resource_mut::<SoundBook>().sounds.insert(path.to_owned(), Some(silence));
+    }
+
+    fn hear_ambient(&mut self, volume: f32) -> Entity {
+        let ambient = crate::actors::AmbientActor {
+            sound: ObjectId::from_index(7), priority_volume: 1.0, location: SINGER_AT.into(), radius: SONG_RADIUS,
+            volume, pitch: 1.0, attached: false,
+        };
+        self.played().frame.audio.ambients.push((singer(), ambient, HIT.into()));
+        self.world.run_system_once(start_sounds).expect("the sound system runs");
+        self.world.resource::<SoundBook>().ambients[&singer()].entity
+    }
+
+    fn start_effect(&mut self, effect: PlayedSound) -> Entity {
+        let at = effect.location;
+        self.played().frame.audio.sounds.push((effect, at));
+        self.world.run_system_once(start_sounds).expect("the sound system runs");
+        self.world.resource::<SoundBook>().voices[&(singer(), 1)]
+    }
+
+    fn view_actor_at_distance(&mut self, target: f32, listener: f32) {
+        let viewer = ObjectId::from_index(2);
+        self.look_from_distance(listener);
+        let stage = self.played();
+        stage.frame.view.as_mut().expect("the stage has a view").actor = Some(viewer);
+        let [x, y, z] = SINGER_AT;
+        stage.actors.insert(viewer, ActorSnapshot::kept_at([x - target, y, z], None));
+    }
+
+    #[track_caller]
+    fn assert_priority(&self, voice: Entity, expected: f32) {
+        let priority = self.world.get::<Channel>(voice).expect("the voice has a channel").priority;
+        assert!((priority - expected).abs() < 1e-3, "priority {priority}, not {expected}");
+    }
+
+    fn start_effect_and_ambient(&mut self) -> [Entity; 2] {
+        let voices = [self.start_effect(singer_effect()), self.hear_ambient(1.0)];
+        for voice in voices {
+            self.open_sink(voice);
+        }
+        voices
     }
 
     fn strike(&mut self, emitter: ObjectId, volume: f32, radius: f32) {
         let hit = p2_particles::HitSound { emitter: 0, sound: 0, location: HIT_AT.into(), volume, radius, pitch: 1.0 };
         self.played().play_particle_hit(emitter, HIT.to_owned(), &hit);
+    }
+
+    fn occlude_by(&mut self, mode: ESoundOcclusion, blockers: Vec<p2_collision::LineShape>) {
+        let stage = self.played();
+        stage.natives.put_word(singer(), p2_unreal::classes::Actor::SoundOcclusion, u32::from(mode as u8));
+        stage.level_lines = Arc::new(p2_collision::LineOverlay::new(Default::default(), blockers, Default::default()));
+    }
+
+    fn strike_beside_listener(&mut self) -> Entity {
+        self.load_silence(HIT);
+        self.look_from(p2_math::Vector::from(HIT_AT) - p2_math::Vector::new(0.0, SONG_RADIUS, 0.0));
+        let audio = &mut self.played().frame.audio;
+        (audio.sound_volume, audio.zone_multipliers) = (1.0, vec![HIDDEN_ZONE_SHARE]);
+        self.strike(singer(), 1.0, SONG_RADIUS);
+        self.world.run_system_once(start_sounds).expect("the sound system runs");
+        let hit = self.world.query_filtered::<Entity, With<HeardSound>>().single(&self.world).expect("only the hit plays");
+        self.open_sink(hit);
+        hit
     }
 
     fn update(&mut self, ready: Option<AudioFrame>) {
@@ -237,7 +331,7 @@ impl MusicStage {
     }
 
     fn hear_zone_song(&mut self, volume: Option<f32>) {
-        let entry = volume.map(|volume| ZoneSound { key: (singer(), 0), name: ZoneSoundName::Song("town".to_owned()), sound: None, song: Some(Arc::from(MONO_SONG)), volume, pitch: 1.0, fade_in: ZONE_FADE, fade_out: ZONE_FADE });
+        let entry = volume.map(|volume| ZoneSound { key: (singer(), 0), name: ZoneSoundName::Song("town".to_owned()), sound: None, song: Some(silent_song()), volume, pitch: 1.0, fade_in: ZONE_FADE, fade_out: ZONE_FADE });
         self.played().frame.audio.zone_sounds = Some(entry.into_iter().collect());
         self.world.run_system_once(start_sounds).expect("the sound system runs");
     }
@@ -387,19 +481,101 @@ fn a_song_heard_in_the_open_gains_its_reach_before_its_radius() {
 }
 
 #[test]
+fn a_playing_effect_and_an_ambient_follow_live_changes_to_occlusion() {
+    let mut stage = MusicStage::with_vm_answer(None);
+    stage.look_from_distance(SONG_RADIUS);
+    stage.load_silence(HIT);
+    let voices = stage.start_effect_and_ambient();
+    for (answer, seconds, gain) in [(None, 0.0, 1.0), (Some(HIDDEN_ZONE_SHARE), 0.5, 0.5875), (Some(HIDDEN_ZONE_SHARE), 0.5, 0.175), (None, 1.0, 1.0)] {
+        stage.played().frame.audio.muffling = vec![(singer(), answer)];
+        stage.mixed_volume(voices[0], SONG_RADIUS, seconds);
+        let levels = voices.map(|voice| stage.world.get::<AudioSink>(voice).unwrap().volume().to_linear());
+        assert!(levels.iter().all(|&level| close(level, gain)), "expected {gain} for effect and ambient, heard {levels:?}");
+    }
+}
+
+#[test]
+fn a_stereo_song_keeps_its_distance_fade_and_wall_loss_without_rolloff_or_doppler() {
+    use StreamFade::{FromVolume, Legacy};
+    let [near, far] = [400.0, 2000.0];
+    for wav in [SILENT_WAV.to_vec(), stereo_silence()] {
+        for (stream, answer, reference, [faded_near, faded_far]) in [
+            (Legacy, None, 200.0, [0.8 * (1.0 - 200.0 / 19_800.0), 0.8 * (1.0 - 1800.0 / 19_800.0)]),
+            (FromVolume, None, 200.0, [0.8 * (0.8 - 200.0 / 19_800.0), 0.8 * (0.8 - 1800.0 / 19_800.0)]),
+            (Legacy, Some(HIDDEN_ZONE_SHARE), 35.0, [0.8 * (1.0 - 300.0 / 9900.0), 0.8 * (1.0 - 1900.0 / 9900.0)]),
+            (FromVolume, Some(HIDDEN_ZONE_SHARE), 35.0, [0.28 * (0.28 - 300.0 / 9900.0), 0.28 * (0.28 - 1900.0 / 9900.0)]),
+        ] {
+            let mut stage = MusicStage::with_vm_answer(answer);
+            stage.song = decoded(&wav);
+            let channels = stage.song.channels.get();
+            let (near_gain, far_gain, speed) = if channels == 1 {
+                (faded_near * (reference / near), faded_far * (reference / far), APPROACH_PITCH)
+            } else {
+                (faded_near, faded_far, 1.0)
+            };
+            stage.approach_listener();
+            let song = stage.start_at_distance(attenuated_song(stream, SONG_RADIUS, 0.0), near);
+            let started = stage.started_volume(song);
+            stage.open_sink(song);
+            let [[near_mix, near_speed], [far_mix, far_speed]] = [near, far].map(|distance| stage.gain_and_speed(song, distance));
+            let heard = [started, near_mix, far_mix, near_speed, far_speed];
+            let expected = [near_gain, near_gain, far_gain, speed, speed];
+            let legacy = stream == Legacy;
+            assert!(heard.iter().zip(expected).all(|(&heard, expected)| close(heard, expected)), "{channels} channels, legacy {legacy}, wall {answer:?}: {heard:?}, not {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn a_stereo_effect_and_ambient_play_without_rolloff_or_doppler_after_the_ambient_changes_too() {
+    let [near, far] = [400.0, 2000.0];
+    for wav in [SILENT_WAV.to_vec(), stereo_silence()] {
+        let channels = decoded(&wav).channels.get();
+        let (near_gain, far_gain, speed) = if channels == 1 { (0.5, 0.1, APPROACH_PITCH) } else { (1.0, 1.0, 1.0) };
+        let mut stage = MusicStage::with_vm_answer(None);
+        stage.approach_listener();
+        stage.look_from_distance(near);
+        stage.played().frame.audio.sound_files.push(hit_file(wav));
+        let voices = stage.start_effect_and_ambient();
+        let started = stage.started_volume(voices[0]);
+        assert!(close(started, near_gain), "{channels} channels: the effect starts at {started}, not {near_gain}");
+        for (ambient_volume, distance, gain) in [(1.0, near, near_gain), (1.0, far, far_gain), (0.5, far, far_gain)] {
+            assert_eq!(stage.hear_ambient(ambient_volume), voices[1], "the same ambient plays on");
+            let heard = voices.map(|voice| stage.gain_and_speed(voice, distance));
+            let expected = [[gain, speed], [gain * ambient_volume, speed]];
+            assert!(heard.as_flattened().iter().zip(expected.as_flattened()).all(|(&heard, &expected)| close(heard, expected)), "{channels} channels, distance {distance}, ambient {ambient_volume}: {heard:?}, not {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn a_voice_attached_to_a_missing_bone_uses_the_actors_own_location() {
+    let mut stage = MusicStage::with_vm_answer(None);
+    let song = stage.start_at_distance(attenuated_song(StreamFade::Legacy, SONG_RADIUS, 0.0), SONG_RADIUS);
+    stage.open_sink(song);
+    stage.played().actors.insert(singer(), ActorSnapshot::kept_at(HIT_AT, Some(ObjectId::from_index(4))));
+    assert!(stage.played().place(singer()).is_none());
+    stage.mixed_volume(song, SONG_RADIUS, 0.0);
+    let expected = stage.played().scene_position(HIT_AT.into());
+    assert_eq!(stage.world.get::<HeardSound>(song).unwrap().position, expected);
+}
+
+#[test]
 fn voices_without_a_sink_yet_name_their_actors_unless_another_world_started_them() {
     let mut stage = MusicStage::with_vm_answer(Some(HIDDEN_ZONE_SHARE));
     stage.start_at_distance(attenuated_song(StreamFade::Legacy, SONG_RADIUS, 0.0), 50.0);
     let [shooter, left_behind] = [2, 3].map(ObjectId::from_index);
     let generation = stage.world.resource::<Play>().generation;
     for (actor, generation) in [(shooter, generation), (left_behind, generation + 1)] {
-        let heard = HeardSound { actor: Some(actor), position: Vec3::ZERO, volume: 1.0, radius: 100.0, fade: 1.0, speed: 1.0, centred: false, stream: StreamFade::No, pan: Pan::default(), place: SoundPlace::FollowsActor };
-        stage.world.spawn((heard, Muffling::new(), Channel { priority: 1.0, looping: false, generation, actor: None }));
+        let heard = HeardSound { actor: Some(actor), position: Vec3::ZERO, volume: 1.0, radius: 100.0, fade: 1.0, speed: 1.0, channels: rodio::ChannelCount::MIN, centred: false, stream: StreamFade::No, pan: Pan::default(), place: SoundPlace::FollowsActor };
+        stage.world.spawn((heard, Muffling::new(), Channel { priority: 1.0, volume: 1.0, bonus: 0.0, looping: false, generation, actor: None }));
     }
+    let ambient = ObjectId::from_index(4);
+    stage.world.spawn(Channel { priority: 1.0, volume: 1.0, bonus: 0.0, looping: false, generation, actor: Some(ambient) });
     stage.world.run_system_once(heard_volume).expect("the mix system runs");
-    let mut named = stage.world.resource::<SoundSources>().0.clone();
+    let mut named = stage.world.resource::<SoundSources>().actors.clone();
     named.sort_unstable();
-    assert_eq!(named, [singer(), shooter]);
+    assert_eq!(named, [singer(), shooter, ambient]);
 }
 
 #[test]
@@ -410,7 +586,7 @@ fn zone_songs_and_effects_are_both_pausable() {
     let zone = ObjectId::from_index(2);
     let entry = |index, name, sound, song| ZoneSound { key: (zone, index), name, sound, song, volume: 1.0, pitch: 1.0, fade_in: 0.0, fade_out: 0.0 };
     stage.played().frame.audio.zone_sounds = Some(vec![
-        entry(0, ZoneSoundName::Song("town".to_owned()), None, Some(Arc::from(MONO_SONG))),
+        entry(0, ZoneSoundName::Song("town".to_owned()), None, Some(silent_song())),
         entry(1, ZoneSoundName::Sound(ObjectId::from_index(3)), Some(HUM.to_owned()), None),
     ]);
     stage.world.run_system_once(start_sounds).expect("the sound system runs");
@@ -532,6 +708,173 @@ fn a_scene_stop_ends_only_the_particle_hits_that_struck_during_the_scene() {
     assert_eq!(stage.heard_emitters(), [before, after]);
 }
 
+fn impact_path_blocker() -> Vec<p2_collision::LineShape> {
+    let location = p2_math::Vector::from(HIT_AT) - p2_math::Vector::new(0.0, SONG_RADIUS / 2.0, 0.0);
+    vec![p2_collision::LineShape::Cylinder(p2_collision::StaticCylinder { owner: 9, location, radius: 10.0, height: 10.0 })]
+}
+
+const CLEAR_GAIN: f32 = 1.0;
+const BLOCKED_GAIN: f32 = HIDDEN_ZONE_SHARE * 0.35;
+const WRONG_ACTOR_SHARE: f32 = 0.25;
+
+#[test]
+fn a_particle_hit_starts_with_the_walls_its_emitters_mode_finds_on_the_path_to_the_impact() {
+    use ESoundOcclusion::{All, Bsp, Default, None as Never, StaticMeshes};
+    let (open_level, solid_level) = (Some(WRONG_ACTOR_SHARE), None);
+    for (level, blockers, mode, gain) in [
+        (open_level, impact_path_blocker(), StaticMeshes, BLOCKED_GAIN),
+        (open_level, impact_path_blocker(), All, BLOCKED_GAIN),
+        (open_level, impact_path_blocker(), Default, CLEAR_GAIN),
+        (open_level, impact_path_blocker(), Bsp, CLEAR_GAIN),
+        (open_level, impact_path_blocker(), Never, CLEAR_GAIN),
+        (open_level, Vec::new(), StaticMeshes, CLEAR_GAIN),
+        (open_level, Vec::new(), All, CLEAR_GAIN),
+        (solid_level, Vec::new(), Default, BLOCKED_GAIN),
+        (solid_level, Vec::new(), Bsp, BLOCKED_GAIN),
+        (solid_level, Vec::new(), All, BLOCKED_GAIN),
+        (solid_level, Vec::new(), Never, CLEAR_GAIN),
+    ] {
+        let case = format!("{mode:?}, open level {}, {} blockers", level.is_some(), blockers.len());
+        let mut stage = MusicStage::with_vm_answer(level);
+        stage.occlude_by(mode, blockers);
+        let hit = stage.strike_beside_listener();
+        let heard = [stage.started_volume(hit), stage.mix(hit, 0.0)[0]];
+        assert!(heard.iter().all(|&heard| close(heard, gain)), "{case}: started and mixed at {heard:?}, not {gain}");
+    }
+}
+
+#[test]
+fn a_playing_particle_hit_follows_its_emitters_mode_and_moving_walls_but_stays_where_it_struck() {
+    use ESoundOcclusion::{All, Bsp, None as Never, StaticMeshes};
+    let mut stage = MusicStage::with_vm_answer(Some(WRONG_ACTOR_SHARE));
+    stage.occlude_by(Never, impact_path_blocker());
+    let hit = stage.strike_beside_listener();
+    let struck_at = stage.played().scene_position(HIT_AT.into());
+    stage.played().actors.get_mut(&singer()).expect("the emitter is placed").location.x -= 500.0;
+    for (step, (mode, blockers, gain)) in [
+        (Never, impact_path_blocker(), CLEAR_GAIN),
+        (StaticMeshes, impact_path_blocker(), BLOCKED_GAIN),
+        (Bsp, impact_path_blocker(), CLEAR_GAIN),
+        (All, impact_path_blocker(), BLOCKED_GAIN),
+        (Never, impact_path_blocker(), CLEAR_GAIN),
+        (StaticMeshes, impact_path_blocker(), BLOCKED_GAIN),
+        (StaticMeshes, Vec::new(), CLEAR_GAIN),
+        (StaticMeshes, impact_path_blocker(), BLOCKED_GAIN),
+    ].into_iter().enumerate() {
+        stage.occlude_by(mode, blockers);
+        let [heard, _] = stage.mix(hit, 1.0);
+        assert!(close(heard, gain), "step {step}, {mode:?}: {heard}, not {gain}");
+        let voice = stage.world.get::<HeardSound>(hit).expect("the hit plays on");
+        assert_eq!((voice.position, voice.place), (struck_at, SoundPlace::Fixed));
+        assert!(stage.world.resource::<SoundSources>().actors.is_empty(), "step {step}: no line to the emitter is needed");
+    }
+}
+
+#[test]
+fn only_a_voice_attached_to_a_live_actor_has_doppler() {
+    let viewer = ObjectId::from_index(2);
+    for (mover, velocity) in [(singer(), -APPROACH_SPEED), (viewer, APPROACH_SPEED)] {
+        let mut stage = MusicStage::with_vm_answer(None);
+        let hit = stage.strike_beside_listener();
+        let [attached, _] = stage.start_effect_and_ambient();
+        stage.look_from_distance(SONG_RADIUS);
+        let played = stage.played();
+        played.natives.put_word(mover, p2_unreal::classes::Actor::Velocity, velocity.to_bits());
+        played.frame.view.as_mut().expect("the stage has a view").actor = Some(viewer);
+
+        let [attached_speed, hit_speed] = [attached, hit].map(|voice| stage.mix(voice, 0.0)[1]);
+        assert!(close(attached_speed, APPROACH_PITCH), "{mover:?} moves: the attached voice plays at {attached_speed}, not {APPROACH_PITCH}");
+        assert_eq!(hit_speed, 1.0, "{mover:?} moves: the fixed hit keeps its pitch");
+        assert!(stage.world.resource::<SoundSources>().actors.contains(&singer()), "the attached voice needs a line to its actor");
+
+        stage.played().actors.get_mut(&singer()).expect("the emitter is placed").gone = true;
+        assert_eq!([attached, hit].map(|voice| stage.mix(voice, 0.0)[1]), [1.0; 2], "{mover:?} moves: voices of a gone actor keep their pitch");
+        assert!(stage.world.resource::<SoundSources>().actors.is_empty());
+    }
+}
+
+#[test]
+fn a_playing_effects_priority_follows_its_distance_to_the_view_target_not_the_listener() {
+    let mut stage = MusicStage::with_vm_answer(None);
+    stage.load_silence(HIT);
+    stage.view_actor_at_distance(10_000.0, 15_000.0);
+    let effect = stage.start_effect(PlayedSound { volume: 0.5, ..singer_effect() });
+    stage.assert_priority(effect, 0.375);
+    stage.open_sink(effect);
+    for (emitter_moved, target, listener, priority) in [
+        (-5000.0, 10_000.0, 15_000.0, 0.46875),
+        (5000.0, 10_000.0, 15_000.0, 0.21875),
+        (0.0, 5000.0, 15_000.0, 0.46875),
+        (0.0, 15_000.0, 5000.0, 0.21875),
+        (0.0, 15_000.0, 10_000.0, 0.21875),
+    ] {
+        stage.view_actor_at_distance(target, listener);
+        stage.played().actors.get_mut(&singer()).expect("the emitter is placed").location.x = SINGER_AT[0] + emitter_moved;
+        stage.mix(effect, 0.0);
+        stage.assert_priority(effect, priority);
+    }
+}
+
+#[test]
+fn a_hidden_effect_ranks_by_its_muffled_radius_at_the_start_and_by_its_zone_reach_once_mixed() {
+    let mut stage = MusicStage::with_vm_answer(Some(HIDDEN_ZONE_SHARE));
+    stage.load_silence(HIT);
+    stage.view_actor_at_distance(2800.0, 5000.0);
+    let effect = stage.start_effect(PlayedSound { occlusion: ESoundOcclusion::Default, ..singer_effect() });
+    stage.assert_priority(effect, 0.36);
+    stage.open_sink(effect);
+    for (answer, priority) in [(Some(HIDDEN_ZONE_SHARE), 0.9216), (None, 0.9804), (Some(0.25), 0.6864)] {
+        stage.played().frame.audio.muffling = vec![(singer(), answer)];
+        stage.mix(effect, 0.0);
+        stage.assert_priority(effect, priority);
+    }
+}
+
+#[test]
+fn an_unattenuated_or_max_priority_effect_keeps_its_bonus_once_mixed() {
+    for (attenuate, max_priority, bonus) in [(false, false, 1.0), (true, true, MAX_PRIORITY_BONUS)] {
+        let mut stage = MusicStage::with_vm_answer(None);
+        stage.load_silence(HIT);
+        stage.view_actor_at_distance(10_000.0, 15_000.0);
+        let effect = stage.start_effect(PlayedSound { attenuate, max_priority, ..singer_effect() });
+        stage.assert_priority(effect, bonus + 0.75);
+        stage.open_sink(effect);
+        stage.view_actor_at_distance(5000.0, 15_000.0);
+        stage.mix(effect, 0.0);
+        stage.assert_priority(effect, bonus + 0.9375);
+    }
+}
+
+#[test]
+fn an_effect_in_a_zone_no_portal_joins_ranks_by_its_full_volume() {
+    let mut stage = MusicStage::with_vm_answer(Some(0.0));
+    stage.load_silence(HIT);
+    stage.view_actor_at_distance(2800.0, 5000.0);
+    let effect = stage.start_effect(PlayedSound { volume: 0.5, occlusion: ESoundOcclusion::Default, ..singer_effect() });
+    stage.assert_priority(effect, 0.5);
+    stage.open_sink(effect);
+    stage.mix(effect, 0.0);
+    stage.assert_priority(effect, 0.5);
+}
+
+#[test]
+fn a_hidden_ambient_ranks_by_its_muffled_radius_until_it_is_mixed_with_a_sink() {
+    let mut stage = MusicStage::with_vm_answer(Some(HIDDEN_ZONE_SHARE));
+    stage.load_silence(HIT);
+    stage.view_actor_at_distance(5000.0, 7000.0);
+    let ambient = stage.hear_ambient(1.0);
+    stage.assert_priority(ambient, 0.01);
+    stage.world.run_system_once(heard_volume).expect("the mix system runs");
+    stage.assert_priority(ambient, 0.01);
+    stage.open_sink(ambient);
+    for (answer, priority) in [(Some(HIDDEN_ZONE_SHARE), 0.75), (None, 0.9375), (Some(HIDDEN_ZONE_SHARE), 0.75)] {
+        stage.played().frame.audio.muffling = vec![(singer(), answer)];
+        assert_eq!(stage.hear_ambient(1.0), ambient, "the same ambient plays on");
+        stage.mix(ambient, 0.0);
+        stage.assert_priority(ambient, priority);
+    }
+}
+
 fn app_without_an_audio_device() -> App {
     let mut app = App::new();
     app.init_resource::<Play>().init_resource::<Time>().init_resource::<Time<bevy::time::Real>>().add_plugins(SoundPlugin);
@@ -548,7 +891,7 @@ fn without_an_audio_device_nothing_watches_it_or_starts_the_reverb() {
 
 #[test]
 fn without_an_audio_device_each_fresh_frame_is_taken_and_nothing_plays() {
-    assert!(opens(&Arc::from(SILENT_WAV)), "a device would play it");
+    assert_eq!(channel_count(&Arc::from(SILENT_WAV)), Some(std::num::NonZeroU16::MIN), "a device would play it");
     let mut app = app_without_an_audio_device();
     assert!(app.world().contains_resource::<SoundSources>(), "the tick hand-off reads it");
     app.world_mut().resource_mut::<Play>().world = Some(PlayWorld::with_actors([]));
@@ -556,13 +899,13 @@ fn without_an_audio_device_each_fresh_frame_is_taken_and_nothing_plays() {
     for stop in [Some(p2_unreal::SoundStop::All), None] {
         let mut frame = VmFrame::default();
         frame.audio.sound_stop = stop;
-        frame.audio.sound_files.push((HIT.to_owned(), Some(p2_assets::Sound { file_type: "WAV".to_owned(), data: SILENT_WAV.to_vec() })));
+        frame.audio.sound_files.push(hit_file(SILENT_WAV.to_vec()));
         for slot in [1, 2] {
             let hit = PlayedSound { actor: Some(singer()), sound: HIT.to_owned(), slot, volume: 1.0, radius: 100.0, pitch: 1.0, attenuate: true, no_override: false, allow_pause: true, occlusion: ESoundOcclusion::None, flashbang: None, location: at, max_priority: false, in_scene: false, place: SoundPlace::Fixed };
             frame.audio.sounds.push((hit, at));
         }
         frame.music.commands.push((MusicCommand::StopAll { fade_out: 0.0 }, None, None));
-        frame.music.commands.push((attenuated_song(StreamFade::Legacy, SONG_RADIUS, 0.0), at, Some(Arc::from(MONO_SONG))));
+        frame.music.commands.push((attenuated_song(StreamFade::Legacy, SONG_RADIUS, 0.0), at, Some(silent_song())));
 
         let mut play = app.world_mut().resource_mut::<Play>();
         let stage = play.world.as_mut().expect("the stage is played");

@@ -26,7 +26,7 @@ impl ActorSnapshot {
 impl PlayWorld {
     pub(crate) fn with_actors(actors: impl IntoIterator<Item = (ObjectId, ActorSnapshot)>) -> Self {
         let loader = Arc::new(Loader::new(&std::env::temp_dir(), &[]).expect("an empty folder loads"));
-        let mut world = Self::new(Vm::new(Arc::clone(&loader)), loader, Vec3::ZERO, None, PathBuf::new());
+        let mut world = Self::new(Vm::new(Arc::clone(&loader)), loader, Vec3::ZERO, None);
         world.actors.extend(actors);
         world
     }

@@ -20,7 +20,7 @@ impl AudioReads {
         track(&mut self.volumes, new, &[], |actor| vm.store.is_a(actor, Kind::Volume), |actor| vm.store.is_deleted(actor));
     }
 
-    fn zone_sounds(&mut self, vm: &mut Vm<Arc<Loader>>, music: &mut MusicReads, listener: Vector) -> Option<Vec<ZoneSound>> {
+    fn zone_sounds(&mut self, vm: &mut Vm<Arc<Loader>>, listener: Vector) -> Option<Vec<ZoneSound>> {
         let mut sources: Vec<ObjectId> = vm.zone_at(listener).into_iter().collect();
         sources.extend(self.volumes.iter().copied().filter(|&volume| matches!(vm.store.get(volume, classes::Volume::ZoneSounds), Some(p2_unreal::Value::Array(ref entries)) if !entries.is_empty()) && vm.encompasses(volume, listener)));
         let mut heard: Vec<(ZoneSound, Option<ObjectId>)> = Vec::new();
@@ -44,7 +44,7 @@ impl AudioReads {
                     Some(p2_unreal::Value::Float(volume)) => *volume,
                     _ => 0.0,
                 };
-                let song = song_name.and_then(|name| music.song(vm.loader(), name));
+                let song = song_name.and_then(|name| vm.open_song(name));
                 if sound.is_none() && song.is_none() {
                     continue;
                 }
@@ -109,19 +109,25 @@ impl VmFrame {
     }
 }
 
-impl MusicReads {
-    pub(super) fn song(&mut self, loader: &Loader, song: &str) -> Option<Arc<[u8]>> {
+pub(crate) fn song_reader(dir: Option<PathBuf>) -> Box<p2_unreal::SongReader> {
+    let mut songs = FxHashMap::<String, Option<p2_unreal::SongData>>::default();
+    Box::new(move |loader, song| {
+        let dir = dir.as_deref()?;
         if song.is_empty() {
             return None;
         }
-        self.songs.entry(song.to_owned()).or_insert_with(|| read_song(&self.dir, loader, song)).clone()
-    }
+        if let Some(cached) = songs.get(song) {
+            return cached.clone();
+        }
+        let result = read_song(dir, loader, song);
+        songs.insert(song.to_owned(), result.clone());
+        result
+    })
 }
 
 impl Simulation {
     fn read_muffling(&mut self, frame: &mut AudioFrame, music: &MusicFrame, sounding: &[ObjectId]) {
-        let Some(listener) = self.view.as_ref().map(|view| view.location) else { return };
-        let started = frame.sounds.iter().filter(|(played, at)| played.attenuate && at.is_some()).filter_map(|(played, _)| played.actor);
+        let started = frame.sounds.iter().filter(|(played, at)| at.is_some() && (played.attenuate || played.slot == sound::SLOT_AMBIENT)).filter_map(|(played, _)| played.actor);
         let songs = music.commands.iter().filter_map(|command| match command {
             (MusicCommand::Play { actor, .. }, Some(_), Some(_)) => *actor,
             _ => None,
@@ -135,6 +141,7 @@ impl Simulation {
         actors.extend(sounding.iter().chain(&self.audio.before_mix).copied().chain(ambients));
         actors.sort_unstable();
         actors.dedup();
+        let Some(listener) = self.view.as_ref().map(|view| view.location) else { return };
         let vm = &mut self.vm;
         frame.muffling.extend(actors.iter().filter_map(|&actor| {
             if vm.store.is_deleted(actor) {
@@ -183,7 +190,7 @@ impl Simulation {
             let priority_volume = ambient_gain(ambient.priority_volume, ambient_volume, sound_volume);
             frame.ambients.push((actor, AmbientActor { volume, priority_volume, pitch: ambient.pitch * dilation, ..ambient }, path));
         }
-        frame.zone_sounds = self.view.and_then(|view| self.audio.zone_sounds(&mut self.vm, &mut self.music, view.location));
+        frame.zone_sounds = self.view.and_then(|view| self.audio.zone_sounds(&mut self.vm, view.location));
         frame.zone_reverb = self.view.and_then(|view| self.audio.reverb_choice.choose(&mut self.vm, view.location));
         frame.sound_volume = sound_volume;
         frame.scene_running = self.vm.running_scene().is_some();
@@ -205,15 +212,15 @@ fn song_path(music_dir: &Path, loader: &Loader, song: &str) -> Option<PathBuf> {
     })
 }
 
-fn read_song(music_dir: &Path, loader: &Loader, song: &str) -> Option<Arc<[u8]>> {
+fn read_song(music_dir: &Path, loader: &Loader, song: &str) -> Option<p2_unreal::SongData> {
     match song_path(music_dir, loader, song).map_or_else(|| Err(std::io::ErrorKind::NotFound.into()), std::fs::read) {
         Ok(bytes) => {
             let bytes: Arc<[u8]> = bytes.into();
-            let opened = opens(&bytes);
-            if !opened {
+            let Some(channels) = channel_count(&bytes) else {
                 bevy::log::warn!("music {song}: the audio decoder cannot open it; not played");
-            }
-            opened.then_some(bytes)
+                return None;
+            };
+            Some(p2_unreal::SongData { bytes, channels })
         }
         Err(_) => {
             bevy::log::warn!("music {song} not found");

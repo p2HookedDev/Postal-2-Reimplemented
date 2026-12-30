@@ -667,7 +667,7 @@ fn actor_sections_keep_vertex_light_only_from_fitting_instances_in_the_current_m
     session.library = Library::new(None);
     session.library.open(root, file).unwrap();
     session.map_system = Some(Library::system_of(root, file));
-    let play = PlayWorld::new(Vm::new(loader.clone()), loader, Vec3::ZERO, None, PathBuf::new());
+    let play = PlayWorld::new(Vm::new(loader.clone()), loader, Vec3::ZERO, None);
     world.resource_mut::<Play>().set(Some(play));
 
     let (mut vm, object) = mesh_fixture("baked-light");

@@ -176,7 +176,7 @@ impl Session {
         let map_name = map_name(package);
         let (loader, id) = play_loader(game, map_name).map_err(|source| LoadError::Play { package: package.to_owned(), source })?;
         let progress = Arc::new(LoadProgress::default());
-        let started = start_vm(None, None, loader, id, configs(&system), &progress, self.fixed_random);
+        let started = start_vm(None, None, loader, id, configs(&system), &progress, self.vm_setup(t));
         let prepared = prepare(started, &progress)?;
         self.show_scene(prepared, t)
     }
@@ -203,7 +203,7 @@ impl Session {
         t.vertex_meshes.0.extend(vertex_meshes);
         let center = scene.center;
         let (vm, loader, player) = played;
-        t.play.set(Some(PlayWorld::new(vm, loader, center, player, self.root.join("Music"))));
+        t.play.set(Some(PlayWorld::new(vm, loader, center, player)));
         t.commands.insert_resource(statics);
         let spawn = &mut t.spawn_targets();
         particles::add_particles(emitters, -center, spawn);

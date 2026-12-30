@@ -102,6 +102,26 @@ fn level_that_keeps_its_travel_failure() -> p2_test_package::PackageBuilder {
 }
 
 #[test]
+fn the_map_reader_needs_an_audio_output_even_for_a_valid_file() {
+    use bevy::ecs::system::RunSystemOnce;
+    let root = p2_test_package::TestDir::new("level-audio");
+    let music = root.join("Music");
+    std::fs::create_dir(&music).unwrap();
+    std::fs::write(music.join("Town.ogg"), crate::isolated::SILENT_WAV).unwrap();
+    let loader = Loader::new(&root, &[]).unwrap();
+    let mut app = host();
+    let world = app.world_mut();
+    world.insert_resource(Session::new(root.to_path_buf()));
+    let open = |world: &mut bevy::ecs::world::World| {
+        let mut setup = world.run_system_once(|session: Res<Session>, targets: SceneTargets| session.vm_setup(&targets)).unwrap();
+        (setup.songs)(&loader, "Town").is_some()
+    };
+    assert!(open(world));
+    world.remove_resource::<Assets<bevy::audio::AudioSource>>().unwrap();
+    assert!(!open(world));
+}
+
+#[test]
 fn only_a_live_slot_load_checks_for_a_missing_map_before_changing_games() {
     use bevy::ecs::system::RunSystemOnce;
     use p2_bevy_assets::library::{PARADISE_LOST_FOLDER, SYSTEM_FOLDER};
@@ -185,7 +205,7 @@ fn a_save_whose_map_opens_in_the_other_game_is_refused_and_the_level_plays_on() 
     let mut app = host();
     app.insert_resource(Session { map: Some(map_package(SHOWN)), map_system: Some(base.clone()), ..Session::new(root.clone()) });
     let world = app.world_mut();
-    world.resource_mut::<Play>().set(Some(PlayWorld::new(vm, Arc::clone(&loader), Vec3::ZERO, Some(player), PathBuf::new())));
+    world.resource_mut::<Play>().set(Some(PlayWorld::new(vm, Arc::clone(&loader), Vec3::ZERO, Some(player))));
     let generation = world.resource::<Play>().generation();
     let load = |world: &mut bevy::ecs::world::World, slot: i32| {
         world.resource_mut::<Play>().world_mut().unwrap().ask_to_travel(&format!("?load={slot}"));

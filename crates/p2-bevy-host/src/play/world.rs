@@ -11,7 +11,7 @@ mod places;
 mod shown;
 mod tick_clock;
 pub(super) use channel_glide::{ChannelFrom, ChannelTime, glided_time};
-pub(super) use sounds::{LoadedSound, loaded_sound, opens};
+pub(super) use sounds::{LoadedSound, channel_count, loaded_sound};
 pub(crate) use places::{BoneFrame, Places, axes_matrix};
 pub(crate) use shown::Shown;
 pub(crate) use tick_clock::TickClock;
@@ -149,11 +149,10 @@ impl PlayWorld {
         loader: Arc<Loader>,
         center: Vec3,
         player: Option<(ObjectId, Option<ObjectId>)>,
-        music_dir: PathBuf,
     ) -> Self {
         let audio = AudioFrame { sound_volume: vm.audio().sound_volume, scene_running: vm.running_scene().is_some(), ..Default::default() };
         Self {
-            sim: Slot::Here(Box::new(Simulation::new(vm, player, music_dir))),
+            sim: Slot::Here(Box::new(Simulation::new(vm, player))),
             worker: None,
             loader,
             frame: VmFrame { audio, ..Default::default() },

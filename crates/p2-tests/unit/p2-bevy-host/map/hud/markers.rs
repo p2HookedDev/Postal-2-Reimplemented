@@ -175,7 +175,7 @@ impl MapScreen {
         let mut loader = Loader::new(&dir, &["*.u".into()]).unwrap();
         loader.load_scripts().unwrap();
         let loader = Arc::new(loader);
-        let play = PlayWorld::new(Vm::new(Arc::clone(&loader)), Arc::clone(&loader), CENTER, None, Default::default());
+        let play = PlayWorld::new(Vm::new(Arc::clone(&loader)), Arc::clone(&loader), CENTER, None);
         let mut vm = Vm::new(loader);
         vm.init_client().unwrap();
         let viewport = vm.viewport().unwrap();

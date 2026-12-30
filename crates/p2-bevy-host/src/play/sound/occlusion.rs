@@ -1,7 +1,7 @@
 use bevy::ecs::prelude::Component;
 use p2_collision::StaticWorld;
 use p2_math::Vector;
-use p2_unreal::ObjectId;
+use p2_unreal::{ESoundOcclusion, ObjectId, SoundPlace, classes};
 use crate::play::PlayWorld;
 
 const HIDDEN_SHARE: f32 = 0.35;
@@ -10,7 +10,7 @@ const LEAST_RADIUS: f32 = 1.0;
 
 #[derive(Component)]
 pub(crate) struct Muffling {
-    from: f32,
+    settled: f32,
     to: Option<f32>,
     elapsed: f32,
     pub(super) reach: Option<f32>,
@@ -18,44 +18,49 @@ pub(crate) struct Muffling {
 
 impl Muffling {
     pub(super) fn new() -> Self {
-        Self { from: 0.0, to: None, elapsed: GLIDE_SECONDS, reach: None }
+        Self { settled: 0.0, to: None, elapsed: GLIDE_SECONDS, reach: None }
     }
 
     pub(super) fn heard_radius(&mut self, muffle: Option<f32>, radius: f32, seconds: f32) -> f32 {
-        self.glide(muffle.map_or(radius, |zone| radius * zone * HIDDEN_SHARE), seconds)
+        self.glide(Self::target(muffle, radius), seconds)
     }
 
-    fn now(&self) -> f32 {
-        let to = self.to.unwrap_or(self.from);
-        (self.from + (to - self.from) * (self.elapsed / GLIDE_SECONDS).min(1.0)).max(LEAST_RADIUS)
+    pub(super) fn target(muffle: Option<f32>, radius: f32) -> f32 {
+        muffle.map_or(radius, |zone| radius * zone * HIDDEN_SHARE)
     }
 
     fn glide(&mut self, target: f32, seconds: f32) -> f32 {
-        match self.to {
-            None => {
-                self.from = target;
-                self.to = Some(target);
-            }
-            Some(to) if to != target => {
-                self.from = self.now();
-                self.to = Some(target);
-                self.elapsed = 0.0;
-            }
-            Some(_) => {}
+        if self.to.is_some_and(|previous| previous != target) {
+            self.elapsed = 0.0;
         }
+        self.to = Some(target);
         self.elapsed += seconds;
-        self.now()
+        // A reversal starts at the last settled radius, even halfway through a glide.
+        if self.elapsed >= GLIDE_SECONDS {
+            self.settled = target;
+            return target.max(LEAST_RADIUS);
+        }
+        (self.settled + (target - self.settled) * (self.elapsed / GLIDE_SECONDS)).max(LEAST_RADIUS)
     }
 }
 
 impl PlayWorld {
-    pub(super) fn muffle(&self, statics: &StaticWorld, listener: Vector, actor: Option<ObjectId>, sound: Vector) -> Option<f32> {
+    pub(super) fn muffle(&self, statics: &StaticWorld, listener: Vector, actor: Option<ObjectId>, place: SoundPlace, sound: Vector) -> Option<f32> {
         let audio = &self.frame.audio;
-        match actor.and_then(|actor| audio.muffling.binary_search_by_key(&actor, |&(id, _)| id).ok()) {
-            Some(index) => audio.muffling[index].1,
-            None if statics.fast_line_clear(listener, sound) => None,
-            None => audio.zone_multipliers.get(usize::from(statics.zone(sound))).copied(),
+        let mut mode = ESoundOcclusion::Default;
+        if let Some(actor) = actor {
+            if place == SoundPlace::Fixed {
+                mode = ESoundOcclusion::from_byte(self.natives.read(actor, classes::Actor::SoundOcclusion));
+            } else if let Ok(index) = audio.muffling.binary_search_by_key(&actor, |&(id, _)| id) {
+                return audio.muffling[index].1;
+            }
         }
+        let hidden = (mode.checks_fast_line() && !statics.fast_line_clear(listener, sound))
+            || (mode.checks_world_line() && !statics.sound_line_clear(listener, sound, &self.level_lines, actor.map(|a| a.0)));
+        if !hidden {
+            return None;
+        }
+        audio.zone_multipliers.get(usize::from(statics.zone(sound))).copied()
     }
 }
 

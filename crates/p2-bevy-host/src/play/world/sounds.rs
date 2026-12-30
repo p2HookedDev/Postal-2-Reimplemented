@@ -14,11 +14,11 @@ impl PlayWorld {
 pub(in crate::play) fn loaded_sound(path: &str, sound: p2_assets::Sound, sources: &mut Assets<AudioSource>) -> Option<LoadedSound> {
     let (duration, looping) = (sound.duration().unwrap_or(0.0), sound.loops());
     let bytes: Arc<[u8]> = pcm_format_trimmed(sound.data).into();
-    if !opens(&bytes) {
+    let Some(channels) = channel_count(&bytes) else {
         bevy::log::warn!("sound {path}: {} file the audio decoder cannot open; not played", sound.file_type);
         return None;
-    }
-    Some(LoadedSound { source: sources.add(AudioSource { bytes: Arc::clone(&bytes) }), bytes, duration, looping })
+    };
+    Some(LoadedSound { source: sources.add(AudioSource { bytes: Arc::clone(&bytes) }), bytes, channels, duration, looping })
 }
 
 /// The decoder opens a PCM `fmt ` chunk only at 16, 18 or 40 bytes; retail also plays longer ones, whose extra
@@ -38,8 +38,13 @@ fn pcm_format_trimmed(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
-pub(in crate::play) fn opens(bytes: &Arc<[u8]>) -> bool {
-    decodable(bytes) && rodio::Decoder::builder().with_byte_len(bytes.len() as u64).with_data(std::io::Cursor::new(Arc::clone(bytes))).build().is_ok()
+pub(in crate::play) fn channel_count(bytes: &Arc<[u8]>) -> Option<std::num::NonZeroU16> {
+    use rodio::Source;
+    if !decodable(bytes) {
+        return None;
+    }
+    let decoder = rodio::Decoder::builder().with_byte_len(bytes.len() as u64).with_data(std::io::Cursor::new(Arc::clone(bytes))).build().ok()?;
+    Some(decoder.channels())
 }
 
 fn decodable(data: &[u8]) -> bool {
@@ -66,6 +71,7 @@ fn decodable(data: &[u8]) -> bool {
 pub(in crate::play) struct LoadedSound {
     pub(in crate::play) source: Handle<AudioSource>,
     pub(in crate::play) bytes: Arc<[u8]>,
+    pub(in crate::play) channels: rodio::ChannelCount,
     pub(in crate::play) duration: f32,
     pub(in crate::play) looping: bool,
 }

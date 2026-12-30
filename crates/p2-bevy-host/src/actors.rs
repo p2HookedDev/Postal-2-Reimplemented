@@ -392,6 +392,7 @@ pub fn zone_fog(vm: &Vm<impl LoaderRef>, zone: ObjectId) -> Option<ZoneFog> {
     Some(ZoneFog { color, start, end, clear: vm.store.read_or(zone, classes::ZoneInfo::bClearToFogColor, false) })
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct AmbientActor {
     pub sound: ObjectId,
     pub priority_volume: f32,
@@ -400,7 +401,6 @@ pub struct AmbientActor {
     pub volume: f32,
     pub pitch: f32,
     pub attached: bool,
-    pub occlusion: p2_unreal::ESoundOcclusion,
 }
 
 pub fn ambient_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<AmbientActor> {
@@ -423,7 +423,6 @@ pub fn ambient_actor(vm: &Vm<impl LoaderRef>, actor: ObjectId) -> Option<Ambient
         volume,
         pitch: f32::from(vm.store.read_or(actor, classes::Actor::SoundPitch, 64u8)) / 64.0,
         attached: false,
-        occlusion: p2_unreal::ESoundOcclusion::of(vm, Some(actor)),
     })
 }
 

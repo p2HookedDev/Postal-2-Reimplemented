@@ -6,8 +6,22 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 
 use super::*;
 use super::sound::distance_gain;
+use crate::isolated::SILENT_WAV;
 
-pub(super) const SILENT_WAV: &[u8] = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x22\x56\0\0\x22\x56\0\0\x01\0\x08\0data\x04\0\0\0\x80\x80\x80\x80";
+pub(super) fn silent_song() -> p2_unreal::SongData {
+    p2_unreal::SongData { bytes: Arc::from(SILENT_WAV), channels: std::num::NonZeroU16::MIN }
+}
+
+pub(super) fn stereo_silence() -> Vec<u8> {
+    const CHANNELS: usize = 22;
+    const BYTE_RATE: usize = 28;
+    const BLOCK_ALIGN: usize = 32;
+    let mut wav = SILENT_WAV.to_vec();
+    wav[CHANNELS..][..2].copy_from_slice(&2u16.to_le_bytes());
+    wav[BYTE_RATE..][..4].copy_from_slice(&44_100u32.to_le_bytes());
+    wav[BLOCK_ALIGN..][..2].copy_from_slice(&2u16.to_le_bytes());
+    wav
+}
 
 #[test]
 fn gain_is_full_inside_the_radius_then_inverse() {
@@ -559,6 +573,25 @@ fn the_vm_can_move_to_its_thread() {
     send::<Simulation>();
     send::<Job>();
     send::<VmFrame>();
+}
+
+#[test]
+fn the_first_job_of_a_new_map_leaves_the_old_sound_sources_behind() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<FrameTimes>();
+    world.init_resource::<MoversSeen>();
+    world.init_resource::<ShadowOnly>();
+    world.init_resource::<PlayerInput>();
+    let mut play = Play::default();
+    play.set(Some(PlayWorld::with_actors([])));
+    world.insert_resource(sound::SoundSources { generation: play.generation(), actors: vec![ObjectId::from_index(12)] });
+    play.set(Some(PlayWorld::with_actors([])));
+    world.insert_resource(play);
+    world.run_system_once(hand_off).expect("hand off");
+    let new = world.resource::<Play>().world().unwrap();
+    assert!(new.fresh && new.frame.job_buffers.sounding.is_empty());
 }
 
 #[test]

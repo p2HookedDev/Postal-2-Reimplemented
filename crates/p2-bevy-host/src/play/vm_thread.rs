@@ -15,6 +15,7 @@ pub(crate) use render_marks::ParticleSight;
 mod run;
 mod scene_links;
 mod sounds;
+pub(crate) use sounds::song_reader;
 
 pub(super) struct Sent {
     pub(super) frame: ActorSnapshot,
@@ -112,7 +113,7 @@ pub(super) struct ZoneSound {
     pub(super) key: (ObjectId, usize),
     pub(super) name: ZoneSoundName,
     pub(super) sound: Option<String>,
-    pub(super) song: Option<Arc<[u8]>>,
+    pub(super) song: Option<p2_unreal::SongData>,
     pub(super) volume: f32,
     pub(super) pitch: f32,
     pub(super) fade_in: f32,
@@ -127,6 +128,7 @@ pub(super) struct JobBuffers {
     pub(super) casting: FxHashSet<ObjectId>,
     pub(super) placed: Vec<(ObjectId, BoneFrame)>,
     pub(super) watched: Vec<ObjectId>,
+    pub(super) sounding: Vec<ObjectId>,
 }
 
 pub(super) struct Job {
@@ -171,7 +173,6 @@ pub(super) struct Simulation {
     pub(super) level_lines: LevelLineReads,
     pub(super) scene: SceneReads,
     pub(super) audio: AudioReads,
-    pub(super) music: MusicReads,
     pub(super) diagnostics: DiagnosticReads,
     pub(super) render_marks: RenderMarks,
 }
@@ -237,6 +238,7 @@ pub(super) struct LevelLineReads {
     off: FxHashSet<u32>,
     shapes: FxHashMap<u32, p2_collision::LineShape>,
     blockers: FxHashMap<u32, p2_collision::LineShape>,
+    movers: Option<FxHashMap<u32, p2_collision::LineShape>>,
     sources: FxHashMap<u32, p2_collision::LineSource>,
 }
 
@@ -261,11 +263,6 @@ pub(super) struct AudioReads {
     sound_paths: FxHashSet<String>,
 }
 
-pub(super) struct MusicReads {
-    dir: PathBuf,
-    songs: FxHashMap<String, Option<Arc<[u8]>>>,
-}
-
 #[derive(Default)]
 pub(super) struct DiagnosticReads {
     logged: FxHashSet<String>,
@@ -281,7 +278,7 @@ pub(super) struct DiagnosticReads {
 }
 
 impl Simulation {
-    pub(super) fn new(vm: Vm<Arc<Loader>>, player: Option<(ObjectId, Option<ObjectId>)>, music_dir: PathBuf) -> Self {
+    pub(super) fn new(vm: Vm<Arc<Loader>>, player: Option<(ObjectId, Option<ObjectId>)>) -> Self {
         let mut sim = Self {
             player: player.map(|(controller, _)| controller),
             view: None,
@@ -298,7 +295,6 @@ impl Simulation {
             level_lines: LevelLineReads::default(),
             scene: SceneReads::new(&vm),
             audio: AudioReads::new(&vm),
-            music: MusicReads { dir: music_dir, songs: FxHashMap::default() },
             diagnostics: DiagnosticReads::default(),
             render_marks: RenderMarks::default(),
             vm,

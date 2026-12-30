@@ -66,6 +66,14 @@ p2_math::retail_enum! {
 }
 
 impl ESoundOcclusion {
+    pub fn checks_fast_line(self) -> bool {
+        matches!(self, Self::Default | Self::Bsp | Self::All)
+    }
+
+    pub fn checks_world_line(self) -> bool {
+        matches!(self, Self::StaticMeshes | Self::All)
+    }
+
     pub fn of<L: LoaderRef>(vm: &Vm<L>, actor: Option<ObjectId>) -> Self {
         actor.map_or(Self::Default, |actor| Self::from_byte(vm.store.read_or(actor, classes::Actor::SoundOcclusion, 0u8)))
     }

@@ -56,10 +56,8 @@ struct PlayingZoneSound {
 }
 
 struct PlayingAmbient {
-    sound: ObjectId,
     entity: Entity,
-    said: (p2_math::Vector, f32, f32, f32, bool),
-    pan: Pan,
+    settings: crate::actors::AmbientActor,
 }
 
 #[derive(Resource, Default)]
@@ -212,12 +210,14 @@ fn pause_with_game(
 #[derive(Component)]
 pub(crate) struct Channel {
     priority: f32,
+    volume: f32,
+    bonus: f32,
     looping: bool,
     generation: u64,
     actor: Option<ObjectId>,
 }
 
-const SLOT_AMBIENT: u8 = 4;
+pub(super) const SLOT_AMBIENT: u8 = 4;
 
 #[derive(Component)]
 pub(crate) struct BaseVolume(f32);
@@ -315,7 +315,7 @@ fn sound_limits(
     let Some(world) = play.world.as_ref() else { return };
     playing.clear();
     for (entity, channel) in &channels {
-        if channel.actor.is_some_and(|actor| world.is_gone(actor)) {
+        if channel.generation == play.generation && channel.actor.is_some_and(|actor| world.is_gone(actor)) {
             commands.entity(entity).despawn();
         } else {
             playing.push((entity, channel.priority));
@@ -337,8 +337,8 @@ pub(super) fn pitch_factor(pitch: f32) -> f32 {
     pitch.clamp(0.5, 2.0)
 }
 
-fn listener_gain(camera: Option<Vec3>, heard_at: Option<Vec3>, radius: f32, rolloff: f32) -> f32 {
-    camera.zip(heard_at).map_or(1.0, |(camera, place)| distance_gain(camera.distance(place), radius, rolloff))
+fn source_gain(channels: rodio::ChannelCount, distance: f32, radius: f32, rolloff: f32) -> f32 {
+    if channels.get() == 1 { distance_gain(distance, radius, rolloff) } else { 1.0 }
 }
 
 #[derive(Component)]
@@ -349,6 +349,7 @@ pub(crate) struct HeardSound {
     radius: f32,
     fade: f32,
     speed: f32,
+    channels: rodio::ChannelCount,
     centred: bool,
     stream: StreamFade,
     pan: Pan,
@@ -380,46 +381,60 @@ impl StreamFade {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct SoundSources(pub(crate) Vec<ObjectId>);
+pub(super) struct SoundSources {
+    pub(super) generation: u64,
+    pub(super) actors: Vec<ObjectId>,
+}
 
 fn heard_volume(
     time: Res<Time>,
     play: Res<Play>,
     statics: Option<Res<LevelStatics>>,
     cameras: Query<&Transform, (With<SceneView>, Without<HeardSound>)>,
-    mut sounds: Query<(&mut HeardSound, Option<&mut AudioSink>, Option<&mut Muffling>, Option<&Channel>, Option<&Song>)>,
+    mut sounds: Query<(&mut HeardSound, Option<&mut AudioSink>, Option<&mut Muffling>, Option<&mut Channel>, Option<&Song>)>,
+    unpositioned: Query<&Channel, Without<HeardSound>>,
     mut sources: ResMut<SoundSources>,
 ) {
-    sources.0.clear();
+    sources.generation = play.generation;
+    sources.actors.clear();
+    sources.actors.extend(unpositioned.iter().filter(|channel| channel.generation == play.generation).filter_map(|channel| channel.actor));
     let (Some(world), Some(camera)) = (&play.world, cameras.iter().next()) else { return };
     let view = world.view_location();
     let listener_velocity = world.view_target_velocity();
+    let target = world.view_target_location().map(|target| world.scene_position(target));
     let level = statics.as_deref().map(|statics| &**statics.world()).zip(view);
     for (mut heard, sink, mut muffling, channel, song) in &mut sounds {
         let follows = heard.place == SoundPlace::FollowsActor;
-        let generation = channel.map(|channel| channel.generation).or(song.map(|song| song.0));
-        let traced = heard.actor.filter(|_| follows && generation == Some(play.generation));
-        if muffling.is_some() {
-            sources.0.extend(traced);
+        let generation = channel.as_deref().map(|channel| channel.generation).or(song.map(|song| song.0));
+        if generation != Some(play.generation) || heard.actor.is_some_and(|actor| world.is_gone(actor)) {
+            heard.actor = None;
         }
+        let traced = heard.actor.filter(|_| follows && !heard.centred);
+        sources.actors.extend(traced.or_else(|| channel.as_deref().filter(|channel| channel.generation == play.generation).and_then(|channel| channel.actor)));
         let Some(mut sink) = sink else { continue };
-        if heard.centred {
-            heard.position = camera.translation;
-        } else if follows && let Some((location, _)) = heard.actor.and_then(|actor| world.place(actor)) {
+        if follows && let Some(actor) = heard.actor && let Some(snapshot) = world.actor(actor) {
+            let location = world.place(actor).map_or(snapshot.location, |(at, _)| at);
             heard.position = world.scene_position(location);
         }
-        heard.pan.set(side_of(camera, heard.position, world.frame.audio.stereo));
         let mut speed = heard.speed;
-        if let (false, Some(listener)) = (heard.centred, view) {
-            let source = heard.actor.map_or(p2_math::Vector::default(), |actor| world.natives.read(actor, p2_unreal::classes::Actor::Velocity));
-            let velocity = source - listener_velocity;
-            speed *= doppler_shift(velocity, listener - world.level_position(heard.position));
+        if heard.channels.get() == 1 {
+            heard.pan.set(if heard.centred { 0.0 } else { side_of(camera, heard.position, world.frame.audio.stereo) });
+            if let (Some(actor), Some(listener)) = (traced, view) {
+                let source = world.natives.read(actor, p2_unreal::classes::Actor::Velocity);
+                let velocity = source - listener_velocity;
+                speed *= doppler_shift(velocity, listener - world.level_position(heard.position));
+            }
         }
         if sink.speed() != speed {
             sink.set_speed(speed);
         }
         let distance = camera.translation.distance(heard.position);
-        sink.set_volume(Volume::Linear(world.heard_level(&heard, muffling.as_deref_mut(), level, traced, distance, time.delta_secs())));
+        sink.set_volume(Volume::Linear(world.heard_level(&heard, muffling.as_deref_mut(), level, distance, time.delta_secs())));
+        if let Some(mut channel) = channel && channel.generation == play.generation {
+            let radius = muffling.and_then(|muffling| muffling.reach).unwrap_or(heard.radius);
+            let distance = target.map(|target| target.distance(heard.position));
+            channel.priority = sound_priority(channel.volume, distance, radius, heard.centred) + channel.bonus;
+        }
     }
 }
 
@@ -441,7 +456,8 @@ fn apply_music_commands(commands: &mut Commands, world: &mut PlayWorld, book: &m
     for (command, position, song) in std::mem::take(&mut world.frame.music.commands) {
         match command {
             MusicCommand::Play { handle, actor, volume, radius, pitch, fade_in, legacy, in_scene, allow_pause, .. } => {
-                let Some(bytes) = song else { continue };
+                let Some(song) = song else { continue };
+                let bytes = song.bytes;
                 let heard_at = position.map(|position| world.scene_position(position)).filter(|_| radius > 0.0);
                 let settings = PlaybackSettings::LOOP.with_volume(Volume::Linear(volume)).with_speed(pitch_factor(pitch));
                 let entity = match heard_at {
@@ -450,10 +466,10 @@ fn apply_music_commands(commands: &mut Commands, world: &mut PlayWorld, book: &m
                         let stream = if legacy { StreamFade::Legacy } else { StreamFade::FromVolume };
                         let pan = hearing.pan(Some(position));
                         let player = hearing.panned(&bytes, &pan);
-                        let heard = HeardSound { actor, position, volume, radius, fade: if fading_in { 0.0 } else { 1.0 }, speed: pitch_factor(pitch), centred: false, stream, pan, place: SoundPlace::FollowsActor };
+                        let heard = HeardSound { actor, position, volume, radius, fade: if fading_in { 0.0 } else { 1.0 }, speed: pitch_factor(pitch), channels: song.channels, centred: false, stream, pan, place: SoundPlace::FollowsActor };
                         let mut muffling = Muffling::new();
                         let distance = camera.map_or(0.0, |camera| camera.distance(position));
-                        let started = world.heard_level(&heard, Some(&mut muffling), hearing.level, actor, distance, 0.0);
+                        let started = world.heard_level(&heard, Some(&mut muffling), hearing.level, distance, 0.0);
                         let entity = commands.spawn((player, settings.with_volume(Volume::Linear(started)), Song(generation), heard, muffling)).id();
                         if fading_in {
                             commands.entity(entity).insert(Fade::new(0.0, 1.0, fade_in, FadeEnd::Keep));
@@ -512,45 +528,57 @@ fn play_ambients(commands: &mut Commands, world: &mut PlayWorld, book: &mut Soun
         let position = world.scene_position(ambient.location);
         let radius = p2_unreal::sound_radius(ambient.radius);
         let speed = pitch_factor(ambient.pitch);
-        let pan = book.ambients.get(&actor).map_or_else(|| hearing.pan((!ambient.attached).then_some(position)), |playing| playing.pan.clone());
-        let heard = HeardSound { actor: Some(actor), position, volume: ambient.volume, radius, fade: 1.0, speed, centred: ambient.attached, stream: StreamFade::No, pan: pan.clone(), place: SoundPlace::FollowsActor };
-        let said = (ambient.location, ambient.volume, radius, speed, ambient.attached);
-        let muffled = !ambient.attached && ambient.occlusion != ESoundOcclusion::None;
-        let priority = sound_priority(ambient.priority_volume, target.map(|target| (ambient.location - target).size()), radius, ambient.attached);
-        let channel = Channel { priority, looping: true, generation, actor: None };
         if let Some(playing) = book.ambients.get_mut(&actor)
-            && playing.sound == ambient.sound
+            && playing.settings.sound == ambient.sound
         {
-            commands.entity(playing.entity).try_insert(channel);
-            if playing.said != said {
+            if playing.settings != ambient {
                 let mut entity = commands.entity(playing.entity);
                 entity.queue(move |mut held: EntityWorldMut| {
-                    let fade = held.get::<HeardSound>().map_or(1.0, |old| old.fade);
-                    held.insert(HeardSound { fade, ..heard });
+                    if let Some(mut heard) = held.get_mut::<HeardSound>() {
+                        heard.position = position;
+                        heard.volume = ambient.volume;
+                        heard.radius = radius;
+                        heard.speed = speed;
+                        heard.centred = ambient.attached;
+                    }
+                    if let Some(mut channel) = held.get_mut::<Channel>() {
+                        channel.volume = ambient.priority_volume;
+                    }
                 });
-                if playing.said.4 != ambient.attached {
+                if playing.settings.attached != ambient.attached {
                     entity.try_remove::<Muffling>();
-                    if muffled {
+                    if !ambient.attached {
                         entity.try_insert(Muffling::new());
                     }
                 }
-                playing.said = said;
+                playing.settings = ambient;
             }
             continue;
         }
         if let Some(old) = book.ambients.remove(&actor) {
             commands.entity(old.entity).despawn();
         }
+        let muffle = hearing.level.filter(|_| !ambient.attached).and_then(|(statics, listener)| {
+            world.muffle(statics, listener, Some(actor), SoundPlace::FollowsActor, ambient.location)
+        });
+        let priority = sound_priority(ambient.priority_volume, target.map(|target| (ambient.location - target).size()), Muffling::target(muffle, radius), ambient.attached);
+        let channel = Channel { priority, volume: ambient.priority_volume, bonus: 0.0, looping: true, generation, actor: None };
         if book.weakest_kept.is_some_and(|weakest| priority <= weakest) || book.flashbang_playing(world.seconds) {
             continue;
         }
         let Some(loaded) = book.sound(&path) else { continue };
         let settings = PlaybackSettings::LOOP.with_volume(Volume::SILENT).with_speed(speed);
-        let entity = commands.spawn((hearing.panned(&loaded.bytes, &pan), settings, heard, channel, Song(generation), Pausable)).id();
-        if muffled {
+        let pan = hearing.pan((!ambient.attached).then_some(position));
+        let player = hearing.panned(&loaded.bytes, &pan);
+        let heard = HeardSound {
+            actor: Some(actor), position, volume: ambient.volume, radius, fade: 1.0, speed, channels: loaded.channels,
+            centred: ambient.attached, stream: StreamFade::No, pan, place: SoundPlace::FollowsActor,
+        };
+        let entity = commands.spawn((player, settings, heard, channel, Song(generation), Pausable)).id();
+        if !ambient.attached {
             commands.entity(entity).insert(Muffling::new());
         }
-        book.ambients.insert(actor, PlayingAmbient { sound: ambient.sound, entity, said, pan });
+        book.ambients.insert(actor, PlayingAmbient { entity, settings: ambient });
     }
     book.ambients.retain(|actor, playing| {
         let keep = heard_now.contains(actor);
@@ -580,7 +608,7 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
             continue;
         }
         let source = match (zone_sound.song, &zone_sound.sound) {
-            (Some(bytes), _) => sources.add(AudioSource { bytes }),
+            (Some(song), _) => sources.add(AudioSource { bytes: song.bytes }),
             (None, Some(path)) => {
                 let Some(loaded) = book.sound(path) else { continue };
                 loaded.source
@@ -605,10 +633,10 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
 }
 
 impl PlayWorld {
-    fn heard_level(&self, heard: &HeardSound, muffling: Option<&mut Muffling>, level: Option<(&p2_collision::StaticWorld, p2_math::Vector)>, actor: Option<ObjectId>, distance: f32, seconds: f32) -> f32 {
+    fn heard_level(&self, heard: &HeardSound, muffling: Option<&mut Muffling>, level: Option<(&p2_collision::StaticWorld, p2_math::Vector)>, distance: f32, seconds: f32) -> f32 {
         let (mut reach, mut reference) = (heard.radius, heard.radius);
         if let (Some(muffling), Some((statics, listener))) = (muffling, level) {
-            let muffle = self.muffle(statics, listener, actor, self.level_position(heard.position));
+            let muffle = self.muffle(statics, listener, heard.actor, heard.place, self.level_position(heard.position));
             reach = muffle.map_or(heard.radius, |zone| heard.radius * zone);
             reference = muffling.heard_radius(muffle, heard.radius, seconds);
             let earlier = muffling.reach.replace(reach);
@@ -619,7 +647,7 @@ impl PlayWorld {
         if heard.centred {
             return heard.volume * heard.fade;
         }
-        let rolled_off = distance_gain(distance, reference, self.frame.audio.rolloff);
+        let rolled_off = source_gain(heard.channels, distance, reference, self.frame.audio.rolloff);
         let volume = match heard.stream {
             StreamFade::No => return heard.volume * heard.fade * rolled_off,
             _ if reach <= 0.0 => return 0.0,
@@ -673,29 +701,33 @@ fn play_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut SoundB
             }
             playing.despawn();
         }
-        let heard_at = position.map(|position| world.scene_position(position)).filter(|_| played.attenuate);
+        let source = position.map(|position| world.scene_position(position));
+        let heard_at = source.filter(|_| played.attenuate);
         let mut muffling = Muffling::new();
-        let mut radius = played.radius;
-        if let (Some(at), Some((statics, listener))) = (position.filter(|_| played.attenuate && played.occlusion != ESoundOcclusion::None), hearing.level) {
-            let followed = played.actor.filter(|_| played.place == SoundPlace::FollowsActor);
-            radius = muffling.heard_radius(world.muffle(statics, listener, followed, at), radius, 0.0);
-        }
-        let gain = listener_gain(camera, heard_at, radius, hearing.rolloff);
+        let muffle = position.filter(|_| played.attenuate && played.occlusion != ESoundOcclusion::None)
+            .zip(hearing.level).and_then(|(at, (statics, listener))| world.muffle(statics, listener, played.actor, played.place, at));
+        let radius = Muffling::target(muffle, played.radius);
+        let reference = muffling.heard_radius(muffle, played.radius, 0.0);
+        let gain = camera.zip(heard_at).map_or(1.0, |(camera, at)| source_gain(loaded.channels, camera.distance(at), reference, hearing.rolloff));
         let mode = if loaded.looping { PlaybackSettings::LOOP } else { PlaybackSettings::DESPAWN };
         let settings = mode.with_volume(Volume::Linear(played.volume * gain)).with_speed(pitch_factor(played.pitch));
         let distance = position.zip(world.view_target_location()).map(|(at, target)| (at - target).size());
-        let priority = sound_priority(played.volume, distance, radius, heard_at.is_none()) + if played.max_priority { MAX_PRIORITY_BONUS } else { 0.0 };
-        let channel = Channel { priority, looping: loaded.looping, generation, actor: played.actor.filter(|_| played.slot == SLOT_AMBIENT) };
+        let bonus = if played.max_priority { MAX_PRIORITY_BONUS } else { 0.0 };
+        let priority = sound_priority(played.volume, distance, radius, heard_at.is_none()) + bonus;
+        let channel = Channel { priority, volume: played.volume, bonus, looping: loaded.looping, generation, actor: played.actor.filter(|_| played.slot == SLOT_AMBIENT) };
         let pan = hearing.pan(heard_at);
         let player = hearing.panned(&loaded.bytes, &pan);
-        let entity = match heard_at {
+        let entity = match source {
             Some(position) => {
-                let heard = HeardSound { actor: played.actor, position, volume: played.volume, radius: played.radius, fade: 1.0, speed: pitch_factor(played.pitch), centred: false, stream: StreamFade::No, pan, place: played.place };
+                let heard = HeardSound {
+                    actor: played.actor, position, volume: played.volume, radius: played.radius, fade: 1.0, speed: pitch_factor(played.pitch),
+                    channels: loaded.channels, centred: !played.attenuate, stream: StreamFade::No, pan, place: played.place,
+                };
                 let entity = commands.spawn((player, settings, heard, channel)).id();
-                if played.occlusion != ESoundOcclusion::None {
+                if played.attenuate && (played.occlusion != ESoundOcclusion::None || played.actor.is_some()) {
                     commands.entity(entity).insert(muffling);
                 }
-                if played.place == SoundPlace::FollowsActor && !played.in_scene && !played.max_priority {
+                if played.attenuate && played.place == SoundPlace::FollowsActor && !played.in_scene && !played.max_priority {
                     commands.entity(entity).insert(PlainSound);
                 }
                 entity
@@ -757,7 +789,7 @@ const MAX_PRIORITY_BONUS: f32 = 9999.0;
 const FLASHBANG_FADE_IN_SCALE: f32 = 2.0;
 
 fn sound_priority(volume: f32, distance: Option<f32>, radius: f32, unpositioned: bool) -> f32 {
-    let reach = distance.map_or(1.0, |distance| (1.0 - (distance / (AUDIO_MAX_RADIUS_MULTIPLIER * radius)).powi(2)).clamp(0.01, 1.0));
+    let reach = distance.filter(|_| radius != 0.0).map_or(1.0, |distance| (1.0 - (distance / (AUDIO_MAX_RADIUS_MULTIPLIER * radius)).powi(2)).clamp(0.01, 1.0));
     volume * reach + if unpositioned { 1.0 } else { 0.0 }
 }
 

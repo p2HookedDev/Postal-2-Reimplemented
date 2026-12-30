@@ -114,15 +114,15 @@ fn traces_and_the_particle_line_follow_the_live_collision_flags() {
     let (from, to) = (Vector::new(0.0, 0.0, 20.0), Vector::new(0.0, 0.0, -20.0));
     assert!(vm.trace_static_world(from, to, Vector::ZERO).is_some());
     assert!(vm.static_line_cached(wall) && !vm.static_line_cached(bucket));
-    assert_eq!(vm.particle_line_blocking(wall), LineBlocking::Stops);
+    assert_eq!(vm.level_line_blocking(wall), LineBlocking::Stops);
     vm.store.set(wall, classes::Actor::bBlockZeroExtentTraces, Value::Bool(false));
     assert!(vm.trace_static_world(from, to, Vector::ZERO).is_none());
-    assert_eq!(vm.particle_line_blocking(wall), LineBlocking::Passes);
+    assert_eq!(vm.level_line_blocking(wall), LineBlocking::Passes);
 
     vm.store.set(bucket, classes::Actor::Location, Value::Vector([0.0, 0.0, -30.0].into()));
     vm.store.set(bucket, classes::Actor::CollisionRadius, Value::Float(10.0));
-    assert_eq!(vm.particle_line_blocking(bucket), LineBlocking::Stops);
+    assert_eq!(vm.level_line_blocking(bucket), LineBlocking::Stops);
     assert!(matches!(vm.line_shape(bucket), Some(LineShape::Cylinder(cylinder)) if cylinder.owner == bucket.0 && cylinder.location.z < -29.0 && cylinder.radius > 9.0));
     vm.store.set(bucket, classes::Actor::bCollideActors, Value::Bool(false));
-    assert_eq!(vm.particle_line_blocking(bucket), LineBlocking::Passes);
+    assert_eq!(vm.level_line_blocking(bucket), LineBlocking::Passes);
 }

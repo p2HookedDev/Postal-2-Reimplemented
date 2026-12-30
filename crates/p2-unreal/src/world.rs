@@ -115,6 +115,7 @@ pub enum LineBlocking {
     Passes,
     Stops,
     ByClass,
+    Mover,
 }
 
 pub(crate) mod trace {

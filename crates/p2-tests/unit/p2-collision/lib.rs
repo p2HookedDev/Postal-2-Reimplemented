@@ -292,8 +292,7 @@ fn terrain_rows_follow_the_line() {
     assert_eq!(back, [5, 4, 3, 2, 1, 0]);
 }
 
-#[test]
-fn the_coplanar_polygon_holding_the_point_is_found() {
+fn adjacent_quads() -> Model {
     let node = |vert_pool: usize, coplanar: Option<usize>| BspNode {
         plane: [0.0, 0.0, 1.0, 0.0],
         node_flags: 0,
@@ -314,7 +313,28 @@ fn the_coplanar_polygon_holding_the_point_is_found() {
     let surface = p2_assets::BspSurface { material: 0, poly_flags: 0, base: 0, normal: 0, texture_u: 0, texture_v: 0, brush_poly: None, actor: 0, plane: [0.0, 0.0, 1.0, 0.0], light_map_scale: 32.0 };
     let points = vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0], [200.0, 0.0, 0.0], [200.0, 100.0, 0.0]];
     let verts = [0, 1, 2, 3, 1, 2, 5, 4].map(|point| p2_assets::Vert { point, side: None }).to_vec();
-    let model = Model { points, verts, nodes: vec![node(0, Some(1)), node(4, None)], surfaces: vec![surface], ..Model::default() };
+    Model { points, verts, nodes: vec![node(0, Some(1)), node(4, None)], surfaces: vec![surface], ..Model::default() }
+}
+
+#[test]
+fn collision_triangles_keep_their_chain_when_bad_polygons_are_skipped() {
+    let mut model = adjacent_quads();
+    assert_eq!(model_triangle_heads(&model), [0; 4]);
+    model.nodes.push(BspNode { vert_pool: usize::MAX, ..model.nodes[1] });
+    model.nodes.push(model.nodes[0]);
+    model.nodes[3].coplanar = None;
+    model.verts[7].point = model.points.len();
+    let triangles = model_triangles(&model);
+    assert_eq!(triangles.len(), 4);
+    assert_eq!(triangles[..2], triangles[2..]);
+    assert_eq!(model_triangle_heads(&model), [0, 0, 3, 3]);
+    model.nodes[1].coplanar = Some(0);
+    assert_eq!(model_triangle_heads(&model), [0, 0, 3, 3]);
+}
+
+#[test]
+fn the_coplanar_polygon_holding_the_point_is_found() {
+    let model = adjacent_quads();
     assert_eq!(coplanar_node_at(&model, 0, Vector::new(50.0, 50.0, 0.5)), Some(0));
     assert_eq!(coplanar_node_at(&model, 0, Vector::new(150.0, 50.0, -0.5)), Some(1));
     assert_eq!(coplanar_node_at(&model, 0, Vector::new(250.0, 50.0, 0.0)), None);

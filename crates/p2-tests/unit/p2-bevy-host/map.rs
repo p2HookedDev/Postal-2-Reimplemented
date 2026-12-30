@@ -59,7 +59,7 @@ fn a_level_handed_back_after_a_failed_travel_still_watches_its_actors() {
         vm.new_object(class, None)
     });
     let born = crate::actors::emitter_actor(&vm, smoke).unwrap();
-    let mut level = PlayWorld::new(vm, loader, Vec3::ZERO, None, PathBuf::new());
+    let mut level = PlayWorld::new(vm, loader, Vec3::ZERO, None);
     level.watch(decal);
     level.watch(detached);
     level.unwatch(detached);

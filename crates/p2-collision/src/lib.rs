@@ -131,11 +131,17 @@ pub fn coplanar_node_at(model: &Model, node: usize, point: Vector) -> Option<usi
     std::iter::successors(Some(node), |&i| model.nodes.get(i)?.coplanar).take(model.nodes.len()).find(|&i| polygon_holds(model, i, point))
 }
 
+/// 0 is a polygon without a material. `None` means no polygon holds `point`.
+pub fn coplanar_material(model: &Model, node: usize, point: Vector) -> Option<i32> {
+    let node = coplanar_node_at(model, node, point)?;
+    Some(model.surfaces.get(model.nodes.get(node)?.surface)?.material)
+}
+
 fn polygon_holds(model: &Model, index: usize, point: Vector) -> bool {
     let Some(node) = model.nodes.get(index) else { return false };
     let [x, y, z, _] = model.surfaces.get(node.surface).map_or([0.0; 4], |surface| surface.plane);
     let normal = Vector::new(x, y, z);
-    let corner = |i: usize| model.verts.get(node.vert_pool + i).and_then(|vert| model.points.get(vert.point)).map(|&p| Vector::from(p));
+    let corner = |i: usize| model.verts.get(node.vert_pool.checked_add(i)?).and_then(|vert| model.points.get(vert.point)).map(|&p| Vector::from(p));
     let count = usize::from(node.num_vertices);
     if count == 0 {
         return true;
@@ -361,13 +367,39 @@ pub fn static_mesh_collision(mesh: &StaticMesh, collision_model: Option<&Model>,
 }
 
 pub fn model_triangles(model: &Model) -> Vec<[[f32; 3]; 3]> {
-    let mut triangles = Vec::new();
-    for node in model.nodes.iter().filter(|n| n.num_vertices >= 3) {
-        let verts = model.verts.get(node.vert_pool..node.vert_pool + usize::from(node.num_vertices)).unwrap_or_default();
-        let Some(points) = verts.iter().map(|v| model.points.get(v.point).copied()).collect::<Option<Vec<_>>>() else { continue };
-        triangles.extend(p2_assets::fan_triangles(points.len()).map(|t| t.map(|i| points[i])));
+    model_fans(model).flat_map(|(_, verts)| {
+        p2_assets::fan_triangles(verts.len()).map(move |t| t.map(|i| model.points[verts[i].point]))
+    }).collect()
+}
+
+pub fn model_triangle_heads(model: &Model) -> Vec<u32> {
+    let heads = coplanar_heads(model);
+    model_fans(model).flat_map(|(node, verts)| std::iter::repeat_n(heads[node], verts.len() - 2)).collect()
+}
+
+fn model_fans(model: &Model) -> impl Iterator<Item = (usize, &[p2_assets::Vert])> {
+    model.nodes.iter().enumerate().filter_map(|(index, node)| {
+        let verts = model.verts.get(node.vert_pool..)?.get(..usize::from(node.num_vertices))?;
+        (verts.len() >= 3 && verts.iter().all(|v| v.point < model.points.len())).then_some((index, verts))
+    })
+}
+
+fn coplanar_heads(model: &Model) -> Vec<u32> {
+    let mut heads: Vec<u32> = (0..model.nodes.len() as u32).collect();
+    let mut follows = vec![false; model.nodes.len()];
+    for next in model.nodes.iter().filter_map(|node| node.coplanar) {
+        if let Some(follows) = follows.get_mut(next) {
+            *follows = true;
+        }
     }
-    triangles
+    for head in (0..model.nodes.len()).filter(|&node| !follows[node]) {
+        let mut next = model.nodes[head].coplanar;
+        while let Some(node) = next.filter(|&node| heads.get(node) == Some(&(node as u32))) {
+            heads[node] = head as u32;
+            next = model.nodes[node].coplanar;
+        }
+    }
+    heads
 }
 
 #[derive(Debug, Clone)]

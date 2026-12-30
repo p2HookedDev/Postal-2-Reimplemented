@@ -97,7 +97,7 @@ impl Simulation {
         self.particles.read_beam_ends(&mut self.vm, &mut frame.particles, &frame.kept.spawned);
         frame.part("vm read after hud", started);
         self.finish_profile(&mut frame);
-        frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched };
+        frame.job_buffers = JobBuffers { held: job.held, followed: job.followed, visible: job.visible, casting: job.casting, placed: job.placed, watched: job.watched, sounding: job.sounding };
         frame.diagnostics.timing = playing.then(|| ReportTiming { first_input: job.first_input, submitted: job.submitted, finished: Instant::now() });
         frame
     }
@@ -176,19 +176,18 @@ impl Simulation {
 
     fn take_audio_commands(&mut self, frame: &mut VmFrame) {
         let commands: Vec<_> = self.vm.take_commands(|command| matches!(command, HostCommand::Sound(_) | HostCommand::Music(_) | HostCommand::StopSounds(_))).collect();
-        let at = |actor: Option<ObjectId>| actor.map(|actor| self.vm.store.location(actor));
         for command in commands {
             match command {
                 HostCommand::Sound(played) => {
-                    let position = played.location.or_else(|| at(played.actor));
+                    let position = played.location.or_else(|| played.actor.map(|actor| self.vm.store.location(actor)));
                     frame.audio.sounds.push((played, position));
                 }
                 HostCommand::Music(command) => {
                     let (actor, song) = match &command {
-                        MusicCommand::Play { actor, song, .. } => (*actor, self.music.song(self.vm.loader(), song)),
+                        MusicCommand::Play { actor, song, .. } => (*actor, self.vm.open_song(song)),
                         _ => (None, None),
                     };
-                    frame.music.commands.push((command, at(actor), song));
+                    frame.music.commands.push((command, actor.map(|actor| self.vm.store.location(actor)), song));
                 }
                 HostCommand::StopSounds(stop) => {
                     frame.audio.sounds.retain(|(played, _)| !stop.stops(played.in_scene));

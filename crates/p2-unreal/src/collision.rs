@@ -1,9 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 
 use p2_assets::{Model, read_model, read_static_mesh};
-use p2_collision::{BspHulls, Hit, MeshCollision, MeshTrace, Primitive, model_triangles, static_mesh_collision};
+use p2_collision::{BspHulls, Hit, MeshCollision, MeshTrace, Primitive, coplanar_material, model_triangle_heads, model_triangles, static_mesh_collision};
+use p2_package::PackageId;
 
 use p2_math::{Bounds, HEX_ROW_SPACING, Rotator, Vector};
 use crate::enums::EPhysics;
@@ -20,7 +21,20 @@ struct LocalShape {
     line_primitive: Primitive,
     box_slots: Arc<[u32]>,
     line_slots: Arc<[u32]>,
+    line_model: Option<Box<LineModel>>,
     box_and_line_bounds: Option<([f32; 3], [f32; 3])>,
+}
+
+struct LineModel {
+    package: PackageId,
+    model: Arc<Model>,
+    heads: OnceLock<Vec<u32>>,
+}
+
+impl LineModel {
+    fn new(package: PackageId, model: Arc<Model>) -> Box<Self> {
+        Box::new(Self { package, model, heads: OnceLock::new() })
+    }
 }
 
 fn bounds_of<'a>(triangles: impl IntoIterator<Item = &'a [[f32; 3]; 3]>) -> Option<([f32; 3], [f32; 3])> {
@@ -47,7 +61,7 @@ impl LocalShape {
 
     fn new(boxes: Triangles, lines: Option<Triangles>, box_slots: Arc<[u32]>, line_slots: Arc<[u32]>, [box_primitive, line_primitive]: [Primitive; 2]) -> Self {
         let box_and_line_bounds = bounds_of(boxes.iter().chain(lines.iter().flatten()));
-        Self { boxes, lines, box_primitive, line_primitive, box_slots, line_slots, box_and_line_bounds }
+        Self { boxes, lines, box_primitive, line_primitive, box_slots, line_slots, line_model: None, box_and_line_bounds }
     }
 }
 
@@ -217,6 +231,11 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub(crate) fn primitive_placement(&self, actor: ObjectId) -> Option<(ObjectId, bool, Placement)> {
+        let (primitive, brush) = self.collision_primitive(actor)?;
+        Some((primitive, brush, self.placement(actor)))
+    }
+
+    fn collision_primitive(&self, actor: ObjectId) -> Option<(ObjectId, bool)> {
         let brush = self.store.is_a(actor, Kind::Brush);
         let primitive = if brush {
             self.store.read_or(actor, classes::Actor::Brush, None)?
@@ -226,7 +245,7 @@ impl<L: LoaderRef> Vm<L> {
             }
             self.store.read_or(actor, classes::Actor::StaticMesh, None)?
         };
-        Some((primitive, brush, self.placement(actor)))
+        Some((primitive, brush))
     }
 
     pub(crate) fn placement(&self, actor: ObjectId) -> Placement {
@@ -316,25 +335,43 @@ impl<L: LoaderRef> Vm<L> {
             return found.clone();
         }
         let phase = self.profile_start();
+        let loader = self.loader.clone();
         let read = if model {
-            self.brush_model(primitive).map(|model| LocalShape::new(model_triangles(&model), None, Arc::default(), Arc::default(), [Primitive::Brush; 2]))
+            self.brush_model(primitive).map(|model| {
+                let mut shape = LocalShape::new(model_triangles(&model), None, Arc::default(), Arc::default(), [Primitive::Brush; 2]);
+                let export = loader.loaded_export_by_path_of_class(&self.store.object(primitive).path, crate::bones::MODEL);
+                shape.line_model = export.map(|(package, _)| LineModel::new(package, model));
+                shape
+            })
         } else {
-            let loader = self.loader.clone();
             let path = &self.store.object(primitive).path;
             loader.loaded_export_by_path_of_class(path, crate::bones::STATIC_MESH).and_then(|(package, export)| {
                 let source = loader.package(package);
                 let mesh = read_static_mesh(&source.package, &source.data, &source.package.exports[export]).ok()?;
                 let collision_model = loader.resolve_loaded(package, mesh.collision_model).and_then(|found| {
                     let source = loader.package(found.package);
-                    read_model(&source.package, &source.data, &source.package.exports[found.export?]).ok()
+                    let model = read_model(&source.package, &source.data, &source.package.exports[found.export?]).ok()?;
+                    Some((found.package, model))
                 });
-                Some(LocalShape::from_mesh(&mesh, collision_model.as_ref()))
+                let mut shape = LocalShape::from_mesh(&mesh, collision_model.as_ref().map(|(_, model)| model));
+                if shape.line_primitive == Primitive::Brush {
+                    shape.line_model = collision_model.map(|(package, model)| LineModel::new(package, Arc::new(model)));
+                }
+                Some(shape)
             })
         };
         let read = read.map(Arc::new);
         self.world.primitives.local.insert(primitive, read.clone());
         self.profile_phase("load: collision shape", phase);
         read
+    }
+
+    pub(crate) fn line_model_material(&mut self, actor: ObjectId, triangle: usize, location: Vector) -> Option<(PackageId, i32)> {
+        let (primitive, brush) = self.collision_primitive(actor)?;
+        let shape = self.local_shape(primitive, brush)?;
+        let LineModel { package, model, heads } = shape.line_model.as_deref()?;
+        let head = *heads.get_or_init(|| model_triangle_heads(model)).get(triangle)?;
+        Some((*package, coplanar_material(model, head as usize, location)?))
     }
 
     pub(crate) fn is_player_pawn(&self, actor: ObjectId) -> bool {

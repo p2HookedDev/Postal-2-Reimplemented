@@ -417,6 +417,11 @@ pub(crate) struct StartedVm {
     entry_failure: Option<p2_host::inis::EntryFailure>,
 }
 
+struct VmSetup {
+    fixed_random: bool,
+    songs: Box<p2_unreal::SongReader>,
+}
+
 fn start_vm(
     previous: Option<Vm<Arc<Loader>>>,
     url: Option<&str>,
@@ -424,7 +429,7 @@ fn start_vm(
     id: PackageId,
     configs: p2_unreal::ConfigFiles,
     progress: &Arc<LoadProgress>,
-    fixed_random: bool,
+    setup: VmSetup,
 ) -> StartedVm {
     progress.set(VM_START);
     let fresh = previous.is_none();
@@ -438,7 +443,7 @@ fn start_vm(
         }
         None => {
             let mut vm = Vm::new(Arc::clone(&loader));
-            if !fixed_random {
+            if !setup.fixed_random {
                 vm.seed_random_from_clock();
             }
             load::set_configs(&mut vm, configs);
@@ -453,6 +458,7 @@ fn start_vm(
             vm
         }
     };
+    vm.options.songs = Some(setup.songs);
     crate::play::photo::clear_photo_active(&mut vm);
     if let Some(dir) = crate::saves::save_dir() {
         vm.options.data_dir = dir.parent().map(Path::to_path_buf);
@@ -615,6 +621,11 @@ impl Session {
         }
     }
 
+    fn vm_setup(&self, t: &SceneTargets) -> VmSetup {
+        let dir = t.assets.audio.as_ref().map(|_| self.root.join("Music"));
+        VmSetup { fixed_random: self.fixed_random, songs: crate::play::song_reader(dir) }
+    }
+
     pub fn with_fixed_random(mut self) -> Self {
         self.fixed_random = true;
         self
@@ -670,6 +681,7 @@ impl Session {
             return Err(LoadError::SaveMapInOtherGame { slot, package: package.to_owned() });
         }
         p2_host::inis::start_game(&self.root, &system);
+        let setup = self.vm_setup(t);
         let (game, id) = self.library.open(&self.root, package)?;
         p2_host::game_dir::enter_game(&self.root, &game.system);
         let prepare = scene_preparer(game, id, package, t);
@@ -687,14 +699,13 @@ impl Session {
         let configs = configs(&system);
         let progress = Arc::new(LoadProgress::default());
         let thread_progress = Arc::clone(&progress);
-        let fixed_random = self.fixed_random;
         let task = spawn_play_loader(game, map_name, played, Arc::clone(&progress), move |loaded| {
             let (loader, id) = match loaded {
                 Ok(loaded) => loaded,
                 Err(error) => return Err(LoadFailed { error, left: left.map(Box::new) }),
             };
             let started = std::time::Instant::now();
-            let vm = start_vm(left.map(|left| left.vm), url.as_deref(), loader, id, configs, &thread_progress, fixed_random);
+            let vm = start_vm(left.map(|left| left.vm), url.as_deref(), loader, id, configs, &thread_progress, setup);
             bevy::log::info!("load: VM started in {} ms", started.elapsed().as_millis());
             Ok(prepare(vm, &thread_progress)?)
         });
@@ -731,7 +742,7 @@ impl Session {
     fn take_back(&self, left: Box<LeftLevel>, error: &LoadError, t: &mut SceneTargets) -> String {
         let LeftLevel { vm, loader, origin, watched } = *left;
         let player = vm.player().map(|controller| (controller, vm.store.read_or(controller, p2_unreal::classes::Controller::Pawn, None)));
-        let mut world = PlayWorld::new(vm, loader, -origin, player, self.root.join("Music"));
+        let mut world = PlayWorld::new(vm, loader, -origin, player);
         for actor in watched {
             world.watch(actor);
         }

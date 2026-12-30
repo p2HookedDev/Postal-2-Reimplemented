@@ -39,3 +39,19 @@ fn a_mono_sound_comes_out_in_two_channels_by_its_pan() {
     assert_eq!([samples[0], samples[2]], [0.0, 0.0]);
     assert!((samples[1] - 0.5).abs() < 1e-3 && (samples[3] + 0.5).abs() < 1e-3);
 }
+
+#[test]
+fn a_stereo_sound_keeps_both_channels_as_the_source_crosses_the_listener() {
+    let pan = Pan::default();
+    let mut wav = crate::play::tests::stereo_silence();
+    let start = wav.len() - 4;
+    wav[start..].copy_from_slice(&[192, 64, 96, 160]);
+    let sound = PannedSound { bytes: wav.into(), pan: pan.clone() };
+    let mut decoder = sound.decoder();
+    assert_eq!(decoder.channels().get(), 2);
+    pan.set(-1.0);
+    assert_eq!([decoder.next(), decoder.next()], [Some(0.5), Some(-0.5)]);
+    pan.set(1.0);
+    assert_eq!([decoder.next(), decoder.next()], [Some(-0.25), Some(0.25)]);
+    assert_eq!(decoder.next(), None);
+}

@@ -315,3 +315,5 @@ fn fluid_trace_reports_the_live_first_skin_for_lines_and_boxes() {
 
 #[path = "surfaces/cylinders.rs"]
 mod cylinders;
+#[path = "surfaces/simple_models.rs"]
+mod simple_models;

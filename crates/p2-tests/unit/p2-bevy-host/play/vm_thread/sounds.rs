@@ -1,26 +1,75 @@
 use super::*;
-use crate::play::tests::SILENT_WAV;
+use crate::isolated::SILENT_WAV;
+use crate::play::tests::{silent_song, stereo_silence};
+use bevy::ecs::{system::SystemState, world::World};
 use p2_assets::poly_flags;
 use p2_particles::CollisionSound;
 use p2_render_cpu::LightType;
 use p2_test_package::{PackageBuilder, PropertyType, compact};
 use p2_unreal::{ESoundOcclusion, PlayerView, Value};
 
+const EXTRA_SONGS: &str = r"..\ExtraMusic\*.ogg";
+
+fn song_folders() -> (p2_test_package::TestDir, [PathBuf; 3]) {
+    let root = p2_test_package::TestDir::new("songs");
+    let folders = ["System", "Music", "ExtraMusic"].map(|name| {
+        let folder = root.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    });
+    (root, folders)
+}
+
 #[test]
 fn a_song_missing_from_the_music_folder_is_found_on_an_ogg_search_path() {
-    let root = std::env::temp_dir().join(format!("p2-song-path-{}", std::process::id()));
-    let (system, music, extra) = (root.join("System"), root.join("Music"), root.join("ExtraMusic"));
-    for dir in [&system, &music, &extra] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
+    let (_root, [system, music, extra]) = song_folders();
     std::fs::write(music.join("Here.ogg"), b"").unwrap();
     std::fs::write(extra.join("Away.ogg"), b"").unwrap();
     std::fs::write(extra.join("Package.u"), b"").unwrap();
-    let loader = Loader::new(&system, &[r"..\ExtraMusic\*.ogg".to_owned(), r"..\ExtraMusic\*.u".to_owned()]).unwrap();
+    let loader = Loader::new(&system, &[EXTRA_SONGS.to_owned(), r"..\ExtraMusic\*.u".to_owned()]).unwrap();
     assert_eq!(song_path(&music, &loader, "Here"), Some(music.join("Here.ogg")));
     assert_eq!(song_path(&music, &loader, "away.ogg").and_then(|path| path.file_name().map(|name| name.to_ascii_lowercase())), Some("away.ogg".into()));
     assert_eq!(song_path(&music, &loader, "Package"), None);
     assert_eq!(song_path(&music, &loader, "Nowhere"), None);
+}
+
+#[test]
+fn a_song_reader_opens_each_song_once_and_keeps_its_failures() {
+    let (_root, [system, music, extra]) = song_folders();
+    let (town, broken, gone, missing) = (music.join("Town.ogg"), music.join("Broken.ogg"), extra.join("Gone.ogg"), music.join("Missing.ogg"));
+    for path in [&town, &gone, &extra.join("Away.ogg")] {
+        std::fs::write(path, SILENT_WAV).unwrap();
+    }
+    std::fs::write(music.join("Wide.ogg"), stereo_silence()).unwrap();
+    std::fs::write(&broken, b"OggS and the rest of the stream").unwrap();
+    let loader = Loader::new(&system, &[EXTRA_SONGS.to_owned()]).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    assert_eq!(song_path(&music, &loader, "Gone").and_then(|path| path.file_name().map(ToOwned::to_owned)), Some("Gone.ogg".into()), "found but unreadable");
+
+    let mut read = song_reader(Some(music.clone()));
+    let channels = ["Town", "Wide", "Away", "Broken", "Gone", "Missing"].map(|song| read(&loader, song).map(|song| song.channels.get()));
+    assert_eq!(channels, [Some(1), Some(2), Some(1), None, None, None]);
+    let opened = read(&loader, "Town").unwrap();
+    assert_eq!(&*opened.bytes, SILENT_WAV);
+
+    std::fs::remove_file(town).unwrap();
+    for path in [broken, gone, missing] {
+        std::fs::write(path, SILENT_WAV).unwrap();
+    }
+    assert!(Arc::ptr_eq(&read(&loader, "Town").unwrap().bytes, &opened.bytes));
+    assert!(["Broken", "Gone", "Missing"].iter().all(|song| read(&loader, song).is_none()));
+    let mut next_level = song_reader(Some(music));
+    assert!(["Broken", "Gone", "Missing"].iter().all(|song| next_level(&loader, song).is_some()));
+    assert!(next_level(&loader, "Town").is_none());
+}
+
+#[test]
+fn a_song_reader_without_a_folder_refuses_songs_on_the_search_path_too() {
+    let (_root, [system, music, extra]) = song_folders();
+    std::fs::write(extra.join("Away.ogg"), SILENT_WAV).unwrap();
+    let loader = Loader::new(&system, &[EXTRA_SONGS.to_owned()]).unwrap();
+    assert!(song_reader(Some(music))(&loader, "Away").is_some());
+    assert!(song_reader(None)(&loader, "Away").is_none());
 }
 
 const ROOMS: &str = "Rooms";
@@ -222,7 +271,7 @@ impl Rooms {
         let class = vm.find_class(ROOMS, actor_name).unwrap();
         let pawn = vm.new_object(class, None);
         let hum = vm.stub(HUM, "Sound");
-        Self { sim: Simulation::new(vm, None, PathBuf::new()), pawn, hum }
+        Self { sim: Simulation::new(vm, None), pawn, hum }
     }
 
     fn ambients<const N: usize>(&mut self, listener: Vector, distances: [f32; N]) -> [ObjectId; N] {
@@ -454,7 +503,7 @@ fn an_actor_song_gets_one_live_wall_check_before_its_first_mix() {
     let [source, missing] = rooms.ambients(WALLED_LANE, [RAW_REACH + 20.0, RAW_REACH + 40.0]);
     rooms.listen(WALLED_LANE);
     let mut frame = VmFrame::default();
-    for (handle, actor, data) in [(1, source, Some(Arc::from([]))), (2, missing, None), (3, source, Some(Arc::from([])))] {
+    for (handle, actor, data) in [(1, source, Some(silent_song())), (2, missing, None), (3, source, Some(silent_song()))] {
         let play = MusicCommand::Play {
             handle, song: String::new(), actor: Some(actor), fade_in: 0.0, volume: 1.0, radius: ONE_PORTAL_REACH, pitch: 1.0,
             legacy: true, in_scene: false, allow_pause: true,
@@ -486,10 +535,52 @@ fn zone_songs_override_music_gain_and_only_effects_take_the_zone_pitch() {
     assert_eq!(vm.zone_at(OPEN_LANE), Some(level));
     assert!(vm.store.set(level, classes::ZoneInfo::ZoneSounds, Value::Array(entries.into())));
     assert!(vm.store.set(level, classes::Actor::SoundPitch, Value::Byte(96)));
-    rooms.sim.music.songs.insert(SONG.to_owned(), Some(Arc::from([])));
+    rooms.sim.vm.options.songs = Some(Box::new(|_, song| (song == SONG).then(silent_song)));
 
     let heard = rooms.read(OPEN_LANE, &[]).zone_sounds.expect("the zone's entries are new");
     let played: Vec<_> = heard.iter().map(|entry| (entry.song.is_some(), entry.volume, entry.pitch)).collect();
     assert_eq!(played, [(true, 0.3, 1.0), (true, 1.0, 1.0), (true, MUSIC_VOLUME, 1.0), (true, MUSIC_VOLUME, 1.0), (false, 0.25, 1.5)]);
     assert!(heard.iter().all(|entry| (entry.fade_in, entry.fade_out) == (FADE_IN, FADE_OUT)));
+}
+
+fn tick(play: &mut PlayWorld) -> VmFrame {
+    let mut world = World::new();
+    world.init_resource::<MoversSeen>();
+    world.init_resource::<ShadowOnly>();
+    let mut state = SystemState::<DrawnActors>::new(&mut world);
+    let batch = TickBatch { step: 1.0 / 60.0, count: 1 };
+    let job = next_job(play, state.get_mut(&mut world).unwrap(), &PlayerInput::default(), &mut InputBacklog::default(), &FrameTimes::default(), batch, HudCanvas::default());
+    play.sim_mut().unwrap().run(job)
+}
+
+#[test]
+fn a_song_opened_by_the_native_is_the_one_the_tick_and_the_zone_send() {
+    const SONG: &str = "Town";
+    let (_root, [_, music, _]) = song_folders();
+    let file = music.join("Town.ogg");
+    std::fs::write(&file, SILENT_WAV).unwrap();
+    let mut rooms = Rooms::new("song-shared");
+    rooms.listen(OPEN_LANE);
+    let vm = &mut rooms.sim.vm;
+    vm.options.songs = Some(song_reader(Some(music)));
+    let level = vm.level().unwrap();
+    let entry = Value::Struct(vec![Value::Object(None), Value::Str(SONG.into()), Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]);
+    assert!(vm.store.set(level, classes::ZoneInfo::ZoneSounds, Value::Array(vec![entry])));
+    let [handle, refused] = [SONG, "Missing"].map(|song| {
+        let answer = vm.call_native("PlayMusic", None, &mut [Value::Str(song.into()), Value::Float(0.0), Value::Float(0.5)]).unwrap();
+        let Some(Value::Int(handle)) = answer else { panic!("{song}: {answer:?}") };
+        handle
+    });
+    assert!(handle > 0 && refused == 0, "{handle} {refused}");
+    std::fs::remove_file(file).unwrap();
+    let opened = vm.open_song(SONG).expect("the native's song is kept");
+
+    let mut play = PlayWorld::with_actors([]);
+    play.sim = Slot::Here(Box::new(rooms.sim));
+    let frame = tick(&mut play);
+    let [(MusicCommand::Play { handle: started, .. }, None, Some(sent))] = frame.music.commands.as_slice() else { panic!("{} music commands", frame.music.commands.len()) };
+    assert_eq!((*started, sent.channels.get()), (handle, 1));
+    let Some([zone]) = frame.audio.zone_sounds.as_deref() else { panic!("one zone song is heard") };
+    let heard = zone.song.as_ref().expect("the zone song is opened");
+    assert!([sent, heard].iter().all(|song| Arc::ptr_eq(&song.bytes, &opened.bytes)));
 }

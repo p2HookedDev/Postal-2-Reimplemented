@@ -1,4 +1,4 @@
-use super::{decodable, opens, pcm_format_trimmed};
+use super::{channel_count, decodable, pcm_format_trimmed};
 
 fn wav(tag: u16, channels: u16, rate: u32) -> Vec<u8> {
     let mut body = b"WAVEfmt ".to_vec();
@@ -46,13 +46,13 @@ fn a_long_pcm_format_chunk_opens_once_trimmed() {
     let mut file = b"RIFF".to_vec();
     file.extend((body.len() as u32).to_le_bytes());
     file.extend(body);
-    assert!(!opens(&std::sync::Arc::from(file.clone())));
+    assert!(channel_count(&std::sync::Arc::from(file.clone())).is_none());
     let trimmed = pcm_format_trimmed(file.clone());
     assert_eq!(trimmed.len(), file.len() - 14);
-    assert!(opens(&std::sync::Arc::from(trimmed)));
+    assert!(channel_count(&std::sync::Arc::from(trimmed)).is_some());
 }
 
 #[test]
 fn a_broken_song_does_not_open() {
-    assert!(!opens(&std::sync::Arc::from(&b"OggS and the rest of the stream"[..])));
+    assert!(channel_count(&std::sync::Arc::from(&b"OggS and the rest of the stream"[..])).is_none());
 }

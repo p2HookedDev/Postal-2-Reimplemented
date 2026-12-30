@@ -57,7 +57,7 @@ pub(in crate::play) struct AudioFrame {
 
 #[derive(Default)]
 pub(in crate::play) struct MusicFrame {
-    pub(in crate::play) commands: Vec<(MusicCommand, Option<Vector>, Option<Arc<[u8]>>)>,
+    pub(in crate::play) commands: Vec<(MusicCommand, Option<Vector>, Option<p2_unreal::SongData>)>,
 }
 
 #[derive(Default)]

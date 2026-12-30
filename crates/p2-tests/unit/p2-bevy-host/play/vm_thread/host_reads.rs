@@ -92,7 +92,7 @@ fn fixture(dir: &str) -> Fixture {
     let loader = Arc::new(loader);
     let mut vm = Vm::new(Arc::clone(&loader));
     let class = vm.find_class("Quiet", "Actor").expect("the class is found");
-    let world = PlayWorld::new(vm, loader, Vec3::ZERO, None, PathBuf::new());
+    let world = PlayWorld::new(vm, loader, Vec3::ZERO, None);
     let Slot::Here(sim) = world.sim else { panic!("a new world holds its simulation") };
     Fixture { sim, class }
 }
@@ -255,7 +255,7 @@ fn placed_meshes(dir: &str) -> (PlayWorld, [ObjectId; 2]) {
     let (pkg, export) = vm.loader().loaded_export_by_path("Quiet.Fade").unwrap();
     let fade = vm.load_object(pkg, export).unwrap();
     assert!(vm.store.set(actors[0], Actor::Skins, Value::Array(vec![held(fade)])));
-    (PlayWorld::new(vm, loader, Vec3::ZERO, None, PathBuf::new()), actors)
+    (PlayWorld::new(vm, loader, Vec3::ZERO, None), actors)
 }
 
 fn update(play: &mut PlayWorld, followed: Option<ObjectId>) -> VmFrame {

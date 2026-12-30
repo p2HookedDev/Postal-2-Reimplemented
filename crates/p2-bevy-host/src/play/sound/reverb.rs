@@ -242,7 +242,7 @@ fn send_levels(
     let rolloff = play.world.as_ref().map_or(1.0, |world| world.frame.audio.rolloff);
     for (player, sink, heard) in &sinks {
         let Some(sound) = sounds.get(&player.0) else { continue };
-        let reach = heard.filter(|heard| !heard.centred).zip(camera).map(|(heard, camera)| (camera.distance(heard.position), heard.radius));
+        let reach = heard.filter(|heard| !heard.centred && heard.channels.get() == 1).zip(camera).map(|(heard, camera)| (camera.distance(heard.position), heard.radius));
         let room = reach.map_or(1.0, |(distance, radius)| distance_gain(distance, radius, setting.room_rolloff) / distance_gain(distance, radius, rolloff));
         let air = reach.map_or(1.0, |(distance, _)| millibels(setting.air_absorption_hf * distance * UNITS_TO_METRES));
         sound.pan.set_send(sink.volume().to_linear() * if room.is_finite() { room } else { 1.0 }, air);

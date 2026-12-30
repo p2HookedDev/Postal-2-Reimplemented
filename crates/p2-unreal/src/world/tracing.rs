@@ -2,6 +2,7 @@ use std::sync::Arc;
 use p2_assets::{layer_alpha, read_palette, read_static_mesh_materials, read_texture};
 use p2_collision::{Hit, HitSurface, LineShape, StaticCylinder, StaticShape, Struck, cylinder_contact, line_pull_back_units, mesh_box_check_at, mesh_line_check_at, pull_back, pull_back_units, segment_near_box};
 use p2_math::Vector;
+use p2_package::PackageId;
 use p2_script::{Objects, Source};
 use crate::native_id::group;
 use crate::natives::vector_arg;
@@ -170,15 +171,17 @@ impl<L: LoaderRef> Vm<L> {
         self.world.statics.lines(start, end, |owner| self.static_blocks(owner, Vector::ZERO))
     }
 
-    pub fn particle_line_blocking(&self, actor: ObjectId) -> LineBlocking {
+    pub fn level_line_blocking(&self, actor: ObjectId) -> LineBlocking {
         use crate::Kind;
-        let flags = [classes::Actor::bCollideActors, classes::Actor::bBlockZeroExtentTraces, classes::Actor::bWorldGeometry];
         if self.store.is_deleted(actor)
-            || !flags.into_iter().all(|flag| self.store.read_or(actor, flag, false))
-            || self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false)
+            || !self.store.read_or(actor, classes::Actor::bCollideActors, false)
+            || !self.store.read_or(actor, classes::Actor::bBlockZeroExtentTraces, false)
             || self.store.is_a(actor, Kind::Pawn)
-            || self.store.is_a(actor, Kind::Mover)
         {
+            LineBlocking::Passes
+        } else if self.store.is_a(actor, Kind::Mover) {
+            LineBlocking::Mover
+        } else if !self.store.read_or(actor, classes::Actor::bWorldGeometry, false) || self.store.read_or(actor, classes::Actor::bOnlyAffectPawns, false) {
             LineBlocking::Passes
         } else if self.is_class_blocker(actor) {
             LineBlocking::ByClass
@@ -387,7 +390,7 @@ impl<L: LoaderRef> Vm<L> {
                     let units = if zero_extent { line_pull_back_units(shape.line_primitive, length) } else { pull_back_units(shape.box_primitive, length) };
                     let hit = if zero_extent {
                         let (hit, _, triangle) = mesh_line_check_at([&*shape.lines], start, end)?;
-                        surface = shape.lines.slot(triangle).map(HitSurface::Mesh);
+                        surface = HitSurface::of_line(&shape.lines, shape.line_primitive, triangle);
                         hit
                     } else {
                         let (hit, triangle) = mesh_box_check_at(&shape.boxes, start, end, extent)?;
@@ -457,6 +460,9 @@ impl<L: LoaderRef> Vm<L> {
                 Some(HitSurface::Terrain(x, y)) => actor.and_then(|terrain| self.terrain_material(terrain, (x, y))),
                 Some(HitSurface::Bsp(node)) => self.bsp_material(node, hit.location),
                 Some(HitSurface::Mesh(slot)) => actor.and_then(|actor| self.mesh_material(actor, slot as usize)),
+                Some(HitSurface::Model(triangle)) => actor
+                    .and_then(|actor| self.line_model_material(actor, triangle as usize, hit.location))
+                    .and_then(|(package, material)| self.surface_material(package, material)),
                 Some(HitSurface::FirstSkin) => actor.and_then(|actor| self.trace_skin(actor, 0)),
                 None => None,
             };
@@ -497,12 +503,13 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     fn bsp_material(&mut self, node: usize, location: Vector) -> Option<ObjectId> {
-        let model = self.world.statics.model.as_ref()?;
-        let node = p2_collision::coplanar_node_at(model, node, location)?;
-        let material = model.surfaces.get(model.nodes.get(node)?.surface)?.material;
-        let map = self.world.map?;
+        let material = p2_collision::coplanar_material(self.world.statics.model.as_ref()?, node, location)?;
+        self.surface_material(self.world.map?, material)
+    }
+
+    fn surface_material(&mut self, package: PackageId, material: i32) -> Option<ObjectId> {
         let loader = self.loader.clone();
-        let id = self.object_ref(&loader.package(map).package, map, material)?;
+        let id = self.object_ref(&loader.package(package).package, package, material)?;
         self.load_stub(id);
         Some(id)
     }

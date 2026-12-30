@@ -50,13 +50,8 @@ impl<L: LoaderRef> Vm<L> {
     }
 
     pub fn is_audible_at(&mut self, sound: Vector, listener: Vector, source: Option<ObjectId>, occlusion: ESoundOcclusion) -> bool {
-        let lines_clear = |vm: &mut Self| !vm.any_hit(listener, sound, Vector::ZERO, source, trace::WORLD);
-        match occlusion {
-            ESoundOcclusion::Default | ESoundOcclusion::Bsp => self.fast_line_clear(listener, sound),
-            ESoundOcclusion::StaticMeshes => lines_clear(self),
-            ESoundOcclusion::All => self.fast_line_clear(listener, sound) && lines_clear(self),
-            ESoundOcclusion::None => true,
-        }
+        (!occlusion.checks_fast_line() || self.fast_line_clear(listener, sound))
+            && (!occlusion.checks_world_line() || !self.any_hit(listener, sound, Vector::ZERO, source, trace::WORLD))
     }
 
     pub fn zone_radius_multiplier(&self, listener: Vector, sound: Vector) -> f32 {

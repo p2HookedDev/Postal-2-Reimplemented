@@ -245,7 +245,7 @@ fn rebuild_without_a_pawn(world: &mut World, player: ObjectId) -> ObjectId {
     assert!(vm.store.set(player, Controller::Pawn, Value::Object(None)));
     let login = vm.player().map(|controller| (controller, vm.store.read_or(controller, Controller::Pawn, None)));
     assert_eq!(login, Some((player, None)));
-    play.set(Some(PlayWorld::new(vm, loader, Vec3::ZERO, login, PathBuf::new())));
+    play.set(Some(PlayWorld::new(vm, loader, Vec3::ZERO, login)));
     pawn
 }
 

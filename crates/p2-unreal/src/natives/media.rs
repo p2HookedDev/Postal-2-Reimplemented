@@ -154,6 +154,9 @@ fn play_music<L: LoaderRef>(vm: &mut Vm<L>, native: group::Sound, this: Option<O
     if volume == 0.0 || song.is_empty() {
         return Value::Int(0);
     }
+    if vm.options.songs.is_some() && vm.open_song(&song).is_none() {
+        return Value::Int(0);
+    }
     vm.host.music_handle += 1;
     let actor = this.filter(|_| attenuate);
     let radius = if attenuate { optional_float(args, 3, actor_float(vm, this, classes::Actor::TransientSoundRadius)) } else { 0.0 };

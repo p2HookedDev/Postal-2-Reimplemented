@@ -10,6 +10,9 @@ use p2_script::property_class_name;
 use p2_script::token::Token;
 pub use p2_script::token;
 
+mod test_dir;
+pub use test_dir::TestDir;
+
 const VERSION: u16 = 118;
 const LICENSEE: u16 = 2;
 const SUMMARY_SIZE: usize = 64;
