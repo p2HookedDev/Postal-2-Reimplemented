@@ -23,6 +23,7 @@ mod radius_outputs;
 mod reach;
 mod registry;
 mod sight_outputs;
+mod static_notify;
 mod surfaces;
 mod switches;
 mod view;

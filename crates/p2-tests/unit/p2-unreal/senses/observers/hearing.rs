@@ -2,7 +2,8 @@ use p2_assets::{BspNode, Model, Terrain, Zone};
 use p2_collision::StaticWorld;
 
 use super::*;
-use crate::Value::Int;
+use crate::NameId;
+use crate::Value::{Int, Name};
 use crate::world::trace;
 
 const THRESHOLD: f32 = 256.0;
@@ -74,7 +75,7 @@ fn hearing_limit_follows_the_single_precision_range_calculation() {
 
 #[test]
 fn the_base_controller_receives_its_pawn_location_only_inside_sound_reach() {
-    for call in ["PlaySound", "PlayOwnedSound"] {
+    for call in [PLAY_SOUND, "PlayOwnedSound"] {
         let (mut vm, source) = noise_source(call);
         let listeners = [(true, 99.0), (true, 100.0), (false, 50.0)].map(|(player, x)| {
             let listener = spawn(&mut vm, CONTROLLER);
@@ -86,7 +87,7 @@ fn the_base_controller_receives_its_pawn_location_only_inside_sound_reach() {
         });
         let mut args = [Object(Some(source)), Byte(1), Float(1.0), Bool(false), Float(1.0)];
         assert_eq!(vm.call_native(call, Some(source), &mut args).unwrap(), None);
-        let heard = listeners.map(|listener| vm.store.get(listener, "HeardAt"));
+        let heard = listeners.map(|listener| vm.store.get(listener, HEARD_AT));
         let at = |x| Some(crate::Value::Vector(Vector::new(x, 0.0, 0.0)));
         assert_eq!(heard, [at(99.0), at(0.0), at(0.0)], "{call}");
     }
@@ -218,4 +219,155 @@ fn sound_corners_keep_the_32_cheapest_points_with_later_ties_first() {
     let expected: Vec<_> = std::iter::once(ties_with_1).chain((1..=30).map(on_x)).chain([ties_with_31]).collect();
     assert_eq!(expected.len(), 32);
     assert_eq!(vm.sound_corners(Vector::ZERO, Vector::ZERO, 2000.0), expected);
+}
+
+const MAKER: f32 = 0.0;
+const STRANGER: f32 = 10.0;
+const MUTED: f32 = 20.0;
+const KIN: f32 = 30.0;
+const DEAF: f32 = 40.0;
+const DISTANT: f32 = 5000.0;
+const CROWD: [f32; 5] = [STRANGER, MUTED, KIN, DEAF, DISTANT];
+const DISABLE: &str = "Disable";
+const ENABLE: &str = "Enable";
+
+fn chain(vm: &TestVm) -> Vec<ObjectId> {
+    let first = vm.store.read_or(vm.level().unwrap(), LevelInfo::ControllerList, None);
+    let next = |&id: &ObjectId| vm.store.read_or(id, Controller::nextController, None);
+    std::iter::successors(first, next).take(CROWD.len() + 2).collect()
+}
+
+fn position(vm: &TestVm, controller: ObjectId) -> f32 {
+    let pawn = vm.store.read_or(controller, Controller::Pawn, None).unwrap();
+    vm.store.vector(pawn, Actor::Location).x
+}
+
+fn controller_at(vm: &TestVm, x: f32) -> ObjectId {
+    chain(vm).into_iter().find(|&id| position(vm, id) == x).unwrap()
+}
+
+fn noises(vm: &TestVm) -> Vec<(f32, f32)> {
+    chain(vm).into_iter().map(|id| (position(vm, id), vm.store.read_or(id, HEARD, 0.0))).collect()
+}
+
+fn expected_noises(muted: f32, kin: f32, stranger: f32) -> [(f32, f32); 6] {
+    [(MUTED, muted), (DISTANT, 0.0), (DEAF, 0.0), (KIN, kin), (STRANGER, stranger), (MAKER, 0.0)]
+}
+
+fn tag_and_player(vm: &TestVm, controller: ObjectId) -> (&str, bool) {
+    let tag = vm.store.read_or(controller, Actor::Tag, NameId::NONE);
+    (vm.store.name(tag), vm.store.read_or(controller, Controller::bIsPlayer, false))
+}
+
+fn switch_probe(vm: &mut TestVm, native: &str, x: f32, event: &str) {
+    let (id, event) = (controller_at(vm, x), vm.intern(event));
+    assert_eq!(vm.call_native(native, Some(id), &mut [Name(event)]).unwrap(), None);
+}
+
+fn listening_crowd(tag: &str) -> (TestVm, ObjectId) {
+    let (mut vm, source) = noise_source(tag);
+    let [shared, other] = ["Shared", OTHER].map(|name| Name(vm.intern(name)));
+    let maker = controller_at(&vm, MAKER);
+    assert!(vm.store.set(maker, Controller::bIsPlayer, Bool(true)));
+    assert!(vm.store.set(source, Actor::Tag, shared.clone()));
+    for x in CROWD {
+        let listener = spawn(&mut vm, CONTROLLER);
+        let pawn = spawn(&mut vm, PAWN);
+        assert!(vm.store.set(listener, Controller::Pawn, Object(Some(pawn))));
+        assert!(vm.store.set(pawn, Pawn::Controller, Object(Some(listener))));
+        assert!(vm.store.set(listener, Actor::Tag, if x == STRANGER { other.clone() } else { shared.clone() }));
+        assert!(vm.store.set(pawn, Actor::Tag, shared.clone()));
+        assert!(vm.store.set(pawn, Pawn::HearingThreshold, Float(THRESHOLD)));
+        assert!(vm.store.set(pawn, Pawn::bLOSHearing, Bool(x != DEAF)));
+        vm.store.set_vector(pawn, Actor::Location, Vector::new(x, 0.0, 0.0));
+    }
+    let muted = controller_at(&vm, MUTED);
+    assert_eq!(vm.call_native(ADD, Some(muted), &mut []).unwrap(), None);
+    switch_probe(&mut vm, DISABLE, MUTED, HEAR_NOISE);
+    (vm, source)
+}
+
+fn load_crowd(vm: &mut TestVm) -> (TestVm, ObjectId) {
+    let mut loaded = crate::save::callbacks::saved_copy(vm, |loading| {
+        let class = loading.find_class(PACKAGE, PAWN).unwrap();
+        for _ in 0..16 {
+            loading.new_object(class, None);
+        }
+    });
+    assert!(loaded.finish_load().is_empty());
+    assert_eq!(noises(&loaded), noises(vm));
+    for (saved, id) in chain(vm).into_iter().zip(chain(&loaded)) {
+        assert_ne!(saved, id);
+        assert_eq!(tag_and_player(&loaded, id), tag_and_player(vm, saved));
+        let pawn = loaded.store.read_or(id, Controller::Pawn, None).unwrap();
+        assert_eq!(loaded.store.get(pawn, Pawn::Controller), Some(Object(Some(id))));
+    }
+    let source = loaded.store.read_or(controller_at(&loaded, MAKER), Controller::Pawn, None).unwrap();
+    assert_eq!(loaded.store.get(source, Actor::Instigator), Some(Object(Some(source))));
+    (loaded, source)
+}
+
+#[test]
+fn a_loaded_save_keeps_the_noise_memory_the_listener_order_and_the_disabled_listener() {
+    let (mut vm, source) = listening_crowd("hearing-after-load");
+    emit(&mut vm, source, 2.0);
+    assert_eq!(noises(&vm), expected_noises(0.0, 1.0, 1.0));
+    let (mut loaded, loaded_source) = load_crowd(&mut vm);
+    for (name, vm, source) in [("unsaved", &mut vm, source), ("loaded", &mut loaded, loaded_source)] {
+        for (wait, volume, near) in [(0.0, 1.8, 1.0), (0.0, 3.0, 1.5), (0.15, 1.0, 1.5), (0.1, 1.0, 0.5)] {
+            vm.advance_level_time(wait);
+            emit(vm, source, volume);
+            assert_eq!(noises(vm), expected_noises(0.0, near, near), "{name}: volume {volume} after {wait}");
+        }
+        switch_probe(vm, ENABLE, MUTED, HEAR_NOISE);
+        vm.advance_level_time(0.25);
+        emit(vm, source, 2.0);
+        assert_eq!(noises(vm), expected_noises(1.0, 1.0, 1.0), "{name}: enabled again");
+    }
+}
+
+#[test]
+fn noise_and_sound_events_stay_separately_disabled_after_a_load() {
+    let (mut vm, source) = listening_crowd("hearing-events-after-load");
+    for x in [MUTED, STRANGER, DEAF, DISTANT] {
+        let listener = controller_at(&vm, x);
+        assert!(vm.store.set(listener, Controller::bIsPlayer, Bool(true)));
+    }
+    switch_probe(&mut vm, DISABLE, STRANGER, AI_HEAR_SOUND);
+    let (mut loaded, loaded_source) = load_crowd(&mut vm);
+    let play = |vm: &mut TestVm, source| -> Vec<f32> {
+        let mut args = [Object(Some(source)), Byte(1), Float(1.0), Bool(false), Float(1.0)];
+        assert_eq!(vm.call_native(PLAY_SOUND, Some(source), &mut args).unwrap(), None);
+        chain(vm).into_iter().map(|id| vm.store.vector(id, HEARD_AT).x).collect()
+    };
+    for (name, vm, source) in [("unsaved", &mut vm, source), ("loaded", &mut loaded, loaded_source)] {
+        assert_eq!(play(vm, source), [MUTED, 0.0, DEAF, 0.0, 0.0, 0.0], "{name}");
+        assert_eq!(noises(vm), expected_noises(0.0, 0.0, 0.0), "{name}");
+        emit(vm, source, 2.0);
+        assert_eq!(noises(vm), expected_noises(0.0, 1.0, 1.0), "{name}");
+        let kin = controller_at(vm, KIN);
+        assert!(vm.store.set(kin, Controller::bIsPlayer, Bool(true)));
+        switch_probe(vm, ENABLE, STRANGER, AI_HEAR_SOUND);
+        assert_eq!(play(vm, source), [MUTED, 0.0, DEAF, KIN, STRANGER, 0.0], "{name}: both gates open");
+    }
+}
+
+#[test]
+fn a_non_player_maker_reaches_only_its_own_tag_until_its_enemy_is_a_player() {
+    let (mut vm, source) = listening_crowd("hearing-tags");
+    let [maker, rival] = [MAKER, DEAF].map(|x| controller_at(&vm, x));
+    let rival_pawn = vm.store.read_or(rival, Controller::Pawn, None);
+    assert!(vm.store.set(maker, Controller::bIsPlayer, Bool(false)));
+    for (enemy, player, volume, kin, stranger) in [
+        (None, false, 2.0, 1.0, 0.0),
+        (rival_pawn, false, 3.0, 1.5, 0.0),
+        (rival_pawn, true, 1.0, 0.5, 0.5),
+        (None, true, 2.0, 1.0, 0.5),
+    ] {
+        assert!(vm.store.set(maker, Controller::Enemy, Object(enemy)));
+        assert!(vm.store.set(rival, Controller::bIsPlayer, Bool(player)));
+        vm.advance_level_time(0.25);
+        emit(&mut vm, source, volume);
+        assert_eq!(noises(&vm), expected_noises(0.0, kin, stranger), "enemy {enemy:?}, player {player}");
+    }
 }

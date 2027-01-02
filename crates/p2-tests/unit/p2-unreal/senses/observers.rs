@@ -23,6 +23,10 @@ const REMOVE: &str = "RemoveController";
 const CAN_SEE: &str = "CheckVision";
 const LOS: &str = "CheckSightLine";
 const SEEN: &str = "Seen";
+const HEARD: &str = "Heard";
+const HEARD_AT: &str = "HeardAt";
+const AI_HEAR_SOUND: &str = "AIHearSound";
+const PLAY_SOUND: &str = "PlaySound";
 type TestVm = Vm<Arc<Loader>>;
 
 fn observer_fixture(tag: &str) -> TestVm {
@@ -38,6 +42,7 @@ fn observer_fixture(tag: &str) -> TestVm {
     let actor = p.class("Actor", None);
     p.property(actor, Actor::Region.declared().name, Ty::Struct(region), 0);
     p.property(actor, Actor::Level.declared().name, Ty::Object, 0);
+    p.property(actor, Actor::Tag.declared().name, Ty::Name, 0);
     p.property(actor, Actor::Location.declared().name, Ty::Struct(vector), 0);
     for field in [Actor::LastRenderTime, Actor::CollisionRadius] {
         p.property(actor, field.declared().name, Ty::Float, 0);
@@ -112,7 +117,7 @@ fn observer_fixture(tag: &str) -> TestVm {
         }
         p.script(wrapper, code.token(Token::EndFunctionParms));
     }
-    let heard = p.property(controller, "Heard", Ty::Float, 0);
+    let heard = p.property(controller, HEARD, Ty::Float, 0);
     let unlink = p.property(controller, "RemoveOnHearing", Ty::Object, 0);
     let event = p.function(controller, HEAR_NOISE, FUNC_EVENT);
     p.probe(controller, probe_bit(HEAR_NOISE).unwrap());
@@ -122,9 +127,9 @@ fn observer_fixture(tag: &str) -> TestVm {
     let remove = |s: Script| s.token(Token::Context).token(Token::InstanceVariable).object(unlink)
         .word(3).byte(0).native(530).token(Token::EndFunctionParms).return_void();
     p.script(event, remove(record().token(Token::LocalVariable).object(volume)));
-    let heard_at = p.property(controller, "HeardAt", Ty::Struct(vector), 0);
-    let ai_hear = p.function(controller, "AIHearSound", FUNC_EVENT);
-    p.probe(controller, probe_bit("AIHearSound").unwrap());
+    let heard_at = p.property(controller, HEARD_AT, Ty::Struct(vector), 0);
+    let ai_hear = p.function(controller, AI_HEAR_SOUND, FUNC_EVENT);
+    p.probe(controller, probe_bit(AI_HEAR_SOUND).unwrap());
     for (name, ty) in [("Maker", Ty::Object), ("Id", Ty::Int), ("S", Ty::Object)] {
         p.property(ai_hear, name, ty, CPF_PARM);
     }
@@ -305,7 +310,7 @@ fn noise_memory_uses_native_time_and_suppresses_near_repeats_off_client() {
 
 #[test]
 fn hearing_callbacks_unlink_a_later_listener_before_its_turn() {
-    for name in [MAKE_NOISE, "PlaySound", "PlayOwnedSound"] {
+    for name in [MAKE_NOISE, PLAY_SOUND, "PlayOwnedSound"] {
         let (mut vm, source) = noise_source(name);
         let noise = name == MAKE_NOISE;
         let [last, skipped, first] = std::array::from_fn(|_| spawn(&mut vm, if noise { CONTROLLER } else { PLAYER }));
@@ -323,10 +328,10 @@ fn hearing_callbacks_unlink_a_later_listener_before_its_turn() {
             assert_eq!(vm.call_native(name, Some(source), &mut [Object(Some(source))]).unwrap(), None);
             Float(1.0)
         };
-        assert_eq!(vm.store.get(first, "Heard"), Some(heard.clone()), "{name}");
+        assert_eq!(vm.store.get(first, HEARD), Some(heard.clone()), "{name}");
         assert!(!controllers(&mut vm).contains(&skipped));
-        assert_eq!(vm.store.get(skipped, "Heard"), Some(Float(0.0)), "{name}");
-        assert_eq!(vm.store.get(last, "Heard"), Some(heard), "{name}");
+        assert_eq!(vm.store.get(skipped, HEARD), Some(Float(0.0)), "{name}");
+        assert_eq!(vm.store.get(last, HEARD), Some(heard), "{name}");
     }
 }
 
