@@ -173,14 +173,19 @@ impl Simulation {
         let target = self.view.and_then(|view| self.vm.audio_target(view));
         let (vm, view) = (&self.vm, self.view);
         frame.target_location = target.map(|actor| vm.store.location(actor));
-        let within = |ambient: &AmbientActor, zone_multiplier: f32| view.is_none_or(|view| {
-            let reach = ambient.radius * zone_multiplier * AUDIO_MAX_RADIUS_MULTIPLIER;
+        let within = |ambient: &AmbientActor, radius: f32| view.is_none_or(|view| {
+            let reach = radius * AUDIO_MAX_RADIUS_MULTIPLIER;
             (ambient.location - view.location).size_squared() <= reach * reach
         });
         self.audio.nearby.extend(vm.actors().filter_map(|actor| {
-            let ambient = crate::actors::ambient_actor(vm, actor).filter(|ambient| within(ambient, 1.0))?;
+            let ambient = crate::actors::ambient_actor(vm, actor)?;
+            let in_range = within(&ambient, ambient.radius);
+            // An attached loop with a zero radius still starts within the default reach.
+            if !in_range && (ambient.radius != 0.0 || !within(&ambient, p2_unreal::sound_radius(ambient.radius))) {
+                return None;
+            }
             let attached = target.is_some_and(|target| vm.is_owned_by(actor, target));
-            (attached || !vm.store.is_a(actor, Kind::ZoneInfo)).then_some((actor, AmbientActor { attached, ..ambient }))
+            (attached || (in_range && !vm.store.is_a(actor, Kind::ZoneInfo))).then_some((actor, AmbientActor { attached, ..ambient }))
         }));
         self.read_muffling(frame, sounding);
         let (vm, ambient_paths) = (&self.vm, &mut self.audio.ambient_paths);
@@ -188,7 +193,7 @@ impl Simulation {
             if !ambient.attached
                 && let Ok(index) = frame.muffling.binary_search_by_key(&actor, |&(id, _)| id)
                 && let Some(zone_multiplier) = frame.muffling[index].1
-                && !within(&ambient, zone_multiplier)
+                && !within(&ambient, ambient.radius * zone_multiplier)
             {
                 continue;
             }

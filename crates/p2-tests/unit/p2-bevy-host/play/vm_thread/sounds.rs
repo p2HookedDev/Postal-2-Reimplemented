@@ -80,6 +80,7 @@ const FAR_ZONE: u8 = 2;
 const UNJOINED_ZONE: u8 = 0;
 const SOUND_RADIUS: f32 = 10.0;
 const RAW_REACH: f32 = SOUND_RADIUS * AUDIO_MAX_RADIUS_MULTIPLIER;
+const DEFAULT_REACH: f32 = 8000.0;
 const ONE_PORTAL_REACH: f32 = 850.0;
 const OPEN_LANE: Vector = Vector::new(-100.0, 50.0, 0.0);
 const WALLED_LANE: Vector = Vector::new(-100.0, -50.0, 0.0);
@@ -403,9 +404,12 @@ impl Rooms {
     }
 
     fn set_ambient(&mut self, source: ObjectId, sound: Option<ObjectId>) {
-        let store = &mut self.sim.vm.store;
-        assert!(store.set(source, classes::Actor::AmbientSound, Value::Object(sound)));
-        assert!(store.set(source, classes::Actor::SoundRadius, Value::Float(SOUND_RADIUS)));
+        assert!(self.sim.vm.store.set(source, classes::Actor::AmbientSound, Value::Object(sound)));
+        self.set_radius(source, SOUND_RADIUS);
+    }
+
+    fn set_radius(&mut self, source: ObjectId, radius: f32) {
+        assert!(self.sim.vm.store.set(source, classes::Actor::SoundRadius, Value::Float(radius)));
     }
 
     fn store_zone(&mut self, actor: ObjectId, zone: u8) {
@@ -497,6 +501,12 @@ fn around(reach: f32) -> [f32; 3] {
     [reach - 1.0, reach, reach + 1.0]
 }
 
+fn radius_and_attachment(frame: &AudioFrame) -> Vec<(ObjectId, f32, bool)> {
+    let mut heard: Vec<_> = frame.ambients.iter().map(|(actor, ambient, _)| (*actor, ambient.radius, ambient.attached)).collect();
+    heard.sort_unstable_by_key(|&(actor, ..)| actor);
+    heard
+}
+
 #[test]
 fn an_audible_ambient_across_a_portal_starts_up_to_its_full_reach() {
     let mut rooms = Rooms::new("ambient-audible");
@@ -549,6 +559,50 @@ fn an_ambient_owned_by_the_view_target_ignores_the_hidden_reach() {
     assert!(rooms.listed(WALLED_LANE).is_empty());
     assert!(rooms.sim.vm.store.set(actor, classes::Actor::Owner, Value::Object(Some(rooms.pawn))));
     assert_eq!(rooms.listed(WALLED_LANE), [actor]);
+}
+
+#[test]
+fn an_owned_ambient_is_cut_at_its_launch_reach_from_the_camera_and_keeps_its_raw_radius() {
+    for (radius, reach) in [(SOUND_RADIUS, RAW_REACH), (0.0, DEFAULT_REACH)] {
+        let mut rooms = Rooms::new(&format!("ambient-owned-{radius}"));
+        let sources = rooms.ambients(WALLED_LANE, around(reach));
+        for source in sources {
+            rooms.set_radius(source, radius);
+            assert!(rooms.sim.vm.store.set(source, classes::Actor::Owner, Value::Object(Some(rooms.pawn))));
+        }
+        let frame = rooms.read(WALLED_LANE, &[]);
+        assert_eq!(frame.target_location, Some(OPEN_LANE), "radius {radius}");
+        assert!(frame.muffling.is_empty(), "radius {radius}");
+        let [inside, boundary, _] = sources;
+        assert_eq!(radius_and_attachment(&frame), [(inside, radius, true), (boundary, radius, true)], "radius {radius}");
+    }
+}
+
+#[test]
+fn a_view_target_without_a_sound_radius_is_cut_at_the_default_reach_from_the_camera() {
+    let mut rooms = Rooms::new("ambient-view-target");
+    let target = rooms.pawn;
+    rooms.set_ambient(target, Some(rooms.hum));
+    rooms.set_radius(target, 0.0);
+    for (distance, is_heard) in around(DEFAULT_REACH).into_iter().zip([true, true, false]) {
+        let at = WALLED_LANE + Vector::new(distance, 0.0, 0.0);
+        rooms.stand(target, at);
+        let frame = rooms.read(WALLED_LANE, &[]);
+        assert_eq!(frame.target_location, Some(at));
+        let expected: &[_] = if is_heard { &[(target, 0.0, true)] } else { &[] };
+        assert_eq!(radius_and_attachment(&frame), expected, "{distance} from the camera");
+    }
+}
+
+#[test]
+fn an_unattached_ambient_without_a_sound_radius_is_heard_only_at_the_camera() {
+    let mut rooms = Rooms::new("ambient-spatial-zero");
+    let sources = rooms.ambients(WALLED_LANE, [0.0, 1.0]);
+    for source in sources {
+        rooms.set_radius(source, 0.0);
+    }
+    let frame = rooms.read(WALLED_LANE, &[]);
+    assert_eq!(radius_and_attachment(&frame), [(sources[0], 0.0, false)]);
 }
 
 #[test]
