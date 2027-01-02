@@ -602,25 +602,6 @@ fn the_vm_can_move_to_its_thread() {
 }
 
 #[test]
-fn the_first_job_of_a_new_map_leaves_the_old_sound_sources_behind() {
-    use bevy::ecs::system::RunSystemOnce;
-
-    let mut world = World::new();
-    world.init_resource::<FrameTimes>();
-    world.init_resource::<MoversSeen>();
-    world.init_resource::<ShadowOnly>();
-    world.init_resource::<PlayerInput>();
-    let mut play = Play::default();
-    play.set(Some(PlayWorld::with_actors([])));
-    world.insert_resource(sound::SoundSources { generation: play.generation(), actors: vec![ObjectId::from_index(12)] });
-    play.set(Some(PlayWorld::with_actors([])));
-    world.insert_resource(play);
-    world.run_system_once(hand_off).expect("hand off");
-    let new = world.resource::<Play>().world().unwrap();
-    assert!(new.fresh && new.frame.job_buffers.sounding.is_empty());
-}
-
-#[test]
 fn fixed_jobs_keep_input_until_due_and_present_worker_results_between_steps() {
     use bevy::ecs::system::RunSystemOnce;
 

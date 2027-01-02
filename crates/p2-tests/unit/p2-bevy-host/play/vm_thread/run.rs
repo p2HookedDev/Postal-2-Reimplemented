@@ -323,6 +323,57 @@ fn a_sounding_actor_without_a_model_sends_its_moves_and_its_deletion() {
 }
 
 #[test]
+fn each_map_watches_its_own_zone_owners_and_traces_only_its_spatial_sounds() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<FrameTimes>();
+    world.init_resource::<MoversSeen>();
+    world.init_resource::<ShadowOnly>();
+    world.init_resource::<PlayerInput>();
+    let copies = SoundCopies::new("zone-owner-handoff");
+    let [emitter, zone] = copies.pair;
+    let mut play = Play::default();
+    play.set(Some(copies.play));
+    world.insert_resource(sound::SoundSources { generation: play.generation(), actors: vec![emitter], zone_owners: vec![zone] });
+    world.insert_resource(play);
+    world.run_system_once(hand_off).expect("hand off");
+    let current = &world.resource::<Play>().world().unwrap().frame.job_buffers;
+    assert_eq!(current.sounding, [emitter]);
+    assert_eq!(current.watched, [zone]);
+
+    world.resource_mut::<Play>().set(Some(PlayWorld::with_actors([])));
+    world.run_system_once(hand_off).expect("hand off");
+    let new = world.resource::<Play>().world().unwrap();
+    assert!(new.fresh && new.frame.job_buffers.sounding.is_empty() && new.frame.job_buffers.watched.is_empty());
+}
+
+#[test]
+fn an_unseen_sound_owner_sends_pitch_changes_without_moving() {
+    let mut copies = SoundCopies::new("sound-pitch-only");
+    let [owner, control] = copies.pair;
+    for (pitch, watched) in [(96, false), (64, true), (32, true)] {
+        let store = &mut copies.play.sim_mut().unwrap().vm.store;
+        for actor in copies.pair {
+            assert!(store.set(actor, Actor::SoundPitch, Value::Byte(pitch)));
+        }
+        let mut job = visible_job(&mut copies.play, copies.followed, Sight::Hidden, TickBatch { step: 1.0 / 60.0, count: 1 });
+        if watched {
+            job.watched.push(owner);
+        } else {
+            job.sounding.push(owner);
+        }
+        let frame = copies.play.sim_mut().unwrap().run(job);
+        assert!(frame.actor_changes.iter().all(|(id, _)| *id != owner));
+        for (actor, words) in frame.native_changes {
+            assert_ne!(actor, control);
+            copies.natives.insert(actor, words);
+        }
+        assert_eq!(copies.natives.copied(owner, Actor::SoundPitch), Some(pitch));
+    }
+}
+
+#[test]
 fn an_actor_whose_new_sound_the_mixer_has_not_reported_sends_its_moves() {
     let mut copies = SoundCopies::new("sounding-before-mix");
     let [started, _] = copies.pair;

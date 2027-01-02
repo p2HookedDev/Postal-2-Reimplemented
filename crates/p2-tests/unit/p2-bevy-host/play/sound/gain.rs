@@ -151,3 +151,39 @@ fn a_nonlegacy_actor_song_mixes_from_its_own_volume_after_the_setting_changes() 
         assert!(close(stage.gain(song), own), "setting {volume}: {}, not {own}", stage.gain(song));
     }
 }
+
+#[test]
+fn only_a_playing_actor_song_follows_its_owners_pitch_and_the_level_time() {
+    fn tune(stage: &mut MusicStage, sound_pitch: u8, dilation: f32) {
+        let played = stage.played();
+        played.natives.put_word(singer(), p2_unreal::classes::Actor::SoundPitch, u32::from(sound_pitch));
+        played.frame.time_dilation = dilation;
+    }
+    fn mixed_speeds(stage: &mut MusicStage, voices: [Entity; 3]) -> [f32; 3] {
+        stage.mix(voices[0], 0.0);
+        voices.map(|voice| stage.world.get::<AudioSink>(voice).expect("the voice has a sink").speed())
+    }
+    let mut stage = MusicStage::with_vm_answer(None);
+    stage.load_silence(HIT);
+    tune(&mut stage, 96, 1.0);
+    let song = stage.start_at_distance(script_song(SONG_HANDLE, Some(singer()), SONG_VOLUME, 0.0), 100.0);
+    stage.start(script_song(OTHER_HANDLE, None, SONG_VOLUME, 0.0), None);
+    let background = stage.world.resource::<SoundBook>().songs[&OTHER_HANDLE].entity;
+    let effect = stage.start_effect(PlayedSound { pitch: PITCH, ..singer_effect() });
+    let voices = [song, background, effect];
+    for voice in voices {
+        let started = stage.world.get::<PlaybackSettings>(voice).expect("the voice has settings").speed;
+        assert_eq!(started, PITCH);
+        stage.open_sink(voice);
+        stage.world.get_mut::<AudioSink>(voice).expect("the voice has a sink").set_speed(started);
+    }
+    for (sound_pitch, dilation, speed) in [
+        (96, 1.0, 1.5), (64, 1.0, 1.0), (64, 0.75, 0.75), (255, 1.0, 2.0), (255, 0.25, 255.0 / 256.0), (16, 1.0, 0.5), (16, 4.0, 1.0), (96, 0.5, 0.75),
+    ] {
+        tune(&mut stage, sound_pitch, dilation);
+        assert_eq!(mixed_speeds(&mut stage, voices), [speed, PITCH, PITCH], "sound pitch {sound_pitch}, level time {dilation}");
+    }
+    stage.played().actors.get_mut(&singer()).expect("the owner is placed").gone = true;
+    tune(&mut stage, 128, 1.0);
+    assert_eq!(mixed_speeds(&mut stage, voices), [0.75, PITCH, PITCH], "a song keeps its last pitch once its owner is gone");
+}

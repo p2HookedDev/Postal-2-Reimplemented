@@ -1086,3 +1086,130 @@ fn a_playing_zone_slot_outlives_an_earlier_effect_that_cannot_start() {
         }
     }
 }
+
+impl MusicStage {
+    fn set_sound_pitch(&mut self, owner: ObjectId, pitch: u8) {
+        self.played().natives.put_word(owner, p2_unreal::classes::Actor::SoundPitch, u32::from(pitch));
+    }
+
+    fn open_zone_voice(&mut self, slot: ZoneSound) -> Entity {
+        let started = slot.pitch;
+        self.cue_zone_slots([slot]);
+        assert_eq!(self.pitches_after_a_frame(), [started]);
+        let voice = only_voice(self);
+        self.open_sink(voice);
+        self.world.get_mut::<AudioSink>(voice).expect("the voice has a sink").set_speed(started);
+        voice
+    }
+
+    #[track_caller]
+    fn assert_speed(&mut self, voice: Entity, dilation: f32, expected: f32) {
+        self.played().frame.time_dilation = dilation;
+        self.pitches_after_a_frame();
+        assert_eq!(only_voice(self), voice, "the loop starts again");
+        let speed = self.world.get::<AudioSink>(voice).expect("the voice has a sink").speed();
+        assert!(close(speed, expected), "time at {dilation}: speed {speed}, not {expected}");
+    }
+
+    #[track_caller]
+    fn assert_zone_owners(&self, expected: &[ObjectId]) {
+        let sources = self.world.resource::<SoundSources>();
+        assert_eq!(sources.generation, self.world.resource::<Play>().generation);
+        assert_eq!(sources.zone_owners, expected);
+        assert!(sources.actors.is_empty(), "a zone owner needs no line to the listener");
+    }
+}
+
+#[test]
+fn a_playing_zone_effect_follows_its_owners_pitch_and_slow_time_without_a_restart() {
+    let [_, effect] = zone_loop_names();
+    let mut stage = MusicStage::with_voice_limit(1);
+    let voice = stage.open_zone_voice(zone_slot(singer(), 0, &effect, ZONE_LOOP));
+    for (pitch, dilation, expected) in [
+        (64, 1.0, 1.0),
+        (96, 1.0, 1.5),
+        (96, 0.5, 0.75),
+        (255, 1.0, 2.0),
+        (255, 0.5, 255.0 / 128.0),
+        (64, 0.25, 0.5),
+        (16, 1.0, 0.5),
+        (16, 4.0, 1.0),
+    ] {
+        stage.set_sound_pitch(singer(), pitch);
+        stage.assert_speed(voice, dilation, expected);
+    }
+}
+
+#[test]
+fn a_zone_effect_shared_with_another_zone_follows_its_first_owner_until_it_has_faded_out() {
+    let [_, effect] = zone_loop_names();
+    let next_zone = ObjectId::from_index(8);
+    let slot = |zone| ZoneSound { fade_out: ZONE_FADE, ..zone_slot(zone, 0, &effect, ZONE_LOOP) };
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.set_sound_pitch(singer(), 96);
+    stage.set_sound_pitch(next_zone, 32);
+    let voice = stage.open_zone_voice(slot(singer()));
+    stage.assert_zone_owners(&[singer()]);
+    stage.assert_speed(voice, 1.0, 1.5);
+
+    stage.cue_zone_slots([slot(next_zone)]);
+    stage.assert_speed(voice, 1.0, 1.5);
+    stage.assert_zone_owners(&[singer()]);
+    stage.world.resource_mut::<Play>().generation += 1;
+    stage.mix(voice, 0.0);
+    stage.assert_zone_owners(&[]);
+    stage.world.resource_mut::<Play>().generation -= 1;
+    stage.set_sound_pitch(next_zone, 48);
+    stage.assert_speed(voice, 1.0, 1.5);
+    stage.set_sound_pitch(singer(), 112);
+    stage.assert_speed(voice, 1.0, 1.75);
+
+    stage.leave_zones();
+    stage.assert_speed(voice, 0.5, 0.875);
+    stage.assert_zone_owners(&[singer()]);
+    stage.set_sound_pitch(singer(), 80);
+    stage.assert_speed(voice, 1.0, 1.25);
+    let [gain] = stage.faded_gains(voice, [ZONE_FADE / 2.0]);
+    assert!(gain.is_some_and(|gain| close(gain, 0.5)), "the fade is at {gain:?}, not half way");
+    assert!(stage.pitches_after_a_frame().is_empty());
+    stage.assert_zone_owners(&[singer()]);
+    stage.pitches_after_a_frame();
+    stage.assert_zone_owners(&[]);
+}
+
+#[test]
+fn two_effects_of_one_zone_name_their_owner_once_and_ignore_it_once_it_is_gone() {
+    let effects = [3, 4].map(|sound| ZoneSoundName::Sound(ObjectId::from_index(sound)));
+    let mut stage = MusicStage::with_voice_limit(2);
+    stage.set_sound_pitch(singer(), 96);
+    stage.cue_zone_slots(effects.iter().enumerate().map(|(slot, effect)| zone_slot(singer(), slot, effect, ZONE_LOOP)));
+    assert_eq!(stage.pitches_after_a_frame(), [ZONE_LOOP; 2]);
+    stage.assert_zone_owners(&[singer()]);
+    let voices: Vec<_> = stage.world.query_filtered::<Entity, With<Channel>>().iter(&stage.world).collect();
+    for &voice in &voices {
+        stage.open_sink(voice);
+    }
+    stage.played().frame.time_dilation = 1.0;
+    let owners = [singer()];
+    for gone in [false, true] {
+        stage.played().actors.get_mut(&singer()).expect("the owner is placed").gone = gone;
+        for &voice in &voices {
+            assert_eq!(stage.mix(voice, 0.0)[1], 1.5, "gone: {gone}");
+        }
+        stage.assert_zone_owners(if gone { &[] } else { &owners });
+        stage.set_sound_pitch(singer(), 128);
+    }
+}
+
+#[test]
+fn zone_songs_and_effects_with_an_unread_owner_keep_their_starting_speed() {
+    let [song, effect] = zone_loop_names();
+    for (name, owner_pitch) in [(song, Some(96)), (effect, None)] {
+        let mut stage = MusicStage::with_voice_limit(1);
+        if let Some(pitch) = owner_pitch {
+            stage.set_sound_pitch(singer(), pitch);
+        }
+        let voice = stage.open_zone_voice(zone_slot(singer(), 0, &name, ZONE_LOOP));
+        stage.assert_speed(voice, 0.5, ZONE_LOOP);
+    }
+}

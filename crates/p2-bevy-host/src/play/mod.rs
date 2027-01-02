@@ -512,6 +512,7 @@ fn hand_off(mut times: ResMut<FrameTimes>, mut play: ResMut<Play>, input: Res<Pl
         let mut job = next_job(world, drawn, &input, &mut play.backlog, &times, batch, canvas);
         if sources.generation == play.generation {
             job.sounding.extend_from_slice(&sources.actors);
+            job.watched.extend_from_slice(&sources.zone_owners);
         }
         job
     });

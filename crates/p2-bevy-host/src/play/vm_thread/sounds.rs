@@ -213,6 +213,11 @@ impl Simulation {
             let zone = target.and_then(|actor| self.vm.region_zone(actor)).or_else(|| self.vm.zone_at(at));
             self.audio.zone_sounds(&mut self.vm, zone, at)
         });
+        for ((owner, _), name, _) in self.audio.zone_keys.iter().flatten() {
+            if matches!(name, ZoneSoundName::Sound(_)) && !self.audio.trace_actors.contains(owner) {
+                self.audio.trace_actors.push(*owner);
+            }
+        }
         if frame.sound_stop == Some(p2_unreal::SoundStop::All) {
             self.audio.reverb_choice = sound::ReverbChoice::default();
         }

@@ -642,6 +642,7 @@ impl StreamFade {
 pub(super) struct SoundSources {
     pub(super) generation: u64,
     pub(super) actors: Vec<ObjectId>,
+    pub(super) zone_owners: Vec<ObjectId>,
 }
 
 fn heard_volume(
@@ -650,17 +651,27 @@ fn heard_volume(
     statics: Option<Res<LevelStatics>>,
     cameras: Query<&SceneView>,
     mut sounds: Query<(&mut HeardSound, Option<&mut AudioSink>, Option<&mut Muffling>, &mut Channel, Option<&mut PlaybackSettings>, Option<&Fade>)>,
-    mut unpositioned: Query<(&mut Channel, Option<&Background>, Has<AudioSink>), Without<HeardSound>>,
+    mut unpositioned: Query<(&mut Channel, Option<&Background>, Option<&AudioSink>), Without<HeardSound>>,
     mut sources: ResMut<SoundSources>,
 ) {
     sources.generation = play.generation;
     sources.actors.clear();
+    sources.zone_owners.clear();
     let Some(world) = &play.world else { return };
-    for (mut channel, background, playing) in &mut unpositioned {
+    for (mut channel, background, sink) in &mut unpositioned {
         if channel.generation == play.generation {
             sources.actors.extend(channel.actor.filter(|&actor| !world.is_gone(actor)));
-            if playing && let Some(source) = background {
+            let Some(source) = background else { continue };
+            if sink.is_some() {
                 source.refresh(world, &mut channel);
+            }
+            if let Background::ZoneEffect(owner) = *source && !world.is_gone(owner) {
+                if !sources.zone_owners.contains(&owner) {
+                    sources.zone_owners.push(owner);
+                }
+                if let Some(sink) = sink && let Some(speed) = world.actor_pitch(owner) && sink.speed() != speed {
+                    sink.set_speed(speed);
+                }
             }
         }
     }
@@ -688,6 +699,9 @@ fn heard_volume(
         if follows && let Some(actor) = heard.actor && let Some(snapshot) = world.actor(actor) {
             let location = world.place(actor).map_or(snapshot.location, |(at, _)| at);
             heard.position = world.scene_position(location);
+        }
+        if heard.stream != StreamFade::No && let Some(pitch) = heard.actor.and_then(|actor| world.actor_pitch(actor)) {
+            heard.speed = pitch;
         }
         let mut speed = heard.speed;
         if heard.channels.get() == 1 {
@@ -1136,6 +1150,11 @@ impl PlayWorld {
         };
         let gain = faded(volume * heard.stream.factor(volume, distance, reach)).clamp(0.0, 1.0) * rolled_off;
         SoundMix { gain, stream_volume: Some(volume) }
+    }
+
+    fn actor_pitch(&self, actor: ObjectId) -> Option<f32> {
+        let pitch = self.natives.copied(actor, p2_unreal::classes::Actor::SoundPitch)?;
+        Some(pitch_factor(f32::from(pitch) / 64.0 * self.frame.time_dilation))
     }
 
     pub(crate) fn play_particle_hit(&mut self, emitter: ObjectId, sound: String, hit: &p2_particles::HitSound) {

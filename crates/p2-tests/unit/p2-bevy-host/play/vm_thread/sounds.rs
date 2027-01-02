@@ -297,6 +297,9 @@ impl Rooms {
         }
         package.property(zone_info, Actor::SoundPitch.declared().name, PropertyType::Byte, 0);
         package.property(info, classes::LevelInfo::Game.declared().name, PropertyType::Object, 0);
+        let time_dilation = classes::LevelInfo::TimeDilation.declared().name;
+        package.property(info, time_dilation, PropertyType::Float, 0);
+        package.default_value(info, time_dilation, DefaultValue::Float(1.0));
         package.object(info, "MapLevel");
         let cellar = package.object(zone_info, "Cellar");
         package.native_data(model, rooms_model(cellar, joins));
@@ -370,6 +373,25 @@ impl Rooms {
         vm.options.songs = Some(Box::new(|_, _| Some(silent_song())));
         let entry = Value::Struct(vec![Value::Object(None), Value::Str(song.into()), Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]);
         assert!(vm.store.set(source, (classes::ZoneInfo::ZoneSounds, classes::Volume::ZoneSounds), Value::Array(vec![entry])));
+    }
+
+    fn set_effect(&mut self, source: ObjectId) {
+        let entry = Value::Struct(vec![Value::Object(Some(self.hum)), Value::Str("".into()), Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]);
+        assert!(self.sim.vm.store.set(source, (classes::ZoneInfo::ZoneSounds, classes::Volume::ZoneSounds), Value::Array(vec![entry])));
+    }
+
+    fn reread_after_moving(&mut self, owners: &[ObjectId]) -> (Vec<ObjectId>, AudioFrame) {
+        let store = &mut self.sim.vm.store;
+        for &owner in owners {
+            let moved = store.location(owner) + Vector::new(0.25, 0.0, 0.0);
+            assert!(store.set(owner, classes::Actor::Location, Value::Vector(moved)));
+        }
+        self.listen(OPEN_LANE);
+        let mut frame = VmFrame::default();
+        let photo = photo::PhotoMode::read(&mut self.sim.vm);
+        self.sim.read_after_hud(&mut frame, &[], &[], photo);
+        let reread = owners.iter().copied().filter(|owner| frame.actor_changes.iter().any(|(actor, _)| actor == owner)).collect();
+        (reread, frame.audio)
     }
 
     fn volume_around(&mut self, point: Vector) -> ObjectId {
@@ -800,6 +822,53 @@ fn zone_songs_override_music_gain_and_only_effects_take_the_zone_pitch() {
     assert_eq!(played, [(true, 0.3, 1.0), (true, 1.0, 1.0), (true, MUSIC_VOLUME, 1.0), (true, MUSIC_VOLUME, 1.0), (false, 0.25, 1.5)]);
     assert_eq!(heard.iter().map(|entry| entry.entry_volume).collect::<Vec<_>>(), [0.3, 3.0, 0.0, -1.0, 0.5]);
     assert!(heard.iter().all(|entry| (entry.fade_in, entry.fade_out) == (FADE_IN, FADE_OUT)));
+}
+
+#[test]
+fn the_owners_of_the_current_zone_effects_are_read_every_frame_without_a_new_list_or_a_wall_check() {
+    let mut rooms = Rooms::new("zone-effect-owners");
+    let street = rooms.sim.vm.level().unwrap();
+    let volume = rooms.volume_around(OPEN_LANE);
+    let owners = [street, volume, rooms.cellar];
+    for owner in owners {
+        rooms.set_effect(owner);
+    }
+    rooms.sim.seen = rooms.sim.vm.object_ids().count();
+
+    let (reread, audio) = rooms.reread_after_moving(&owners);
+    assert_eq!(reread, [street, volume]);
+    assert_eq!(audio.zone_sounds.map(|entries| entries.len()), Some(2));
+    assert!(audio.muffling.is_empty());
+    for (pitch, dilation) in [(64, 1.0), (96, 1.0), (96, 0.5), (96, 0.5)] {
+        let case = format!("pitch {pitch}, time at {dilation}");
+        let store = &mut rooms.sim.vm.store;
+        assert!(store.set(street, classes::Actor::SoundPitch, Value::Byte(pitch)));
+        assert!(store.set(street, classes::LevelInfo::TimeDilation, Value::Float(dilation)));
+        let (reread, audio) = rooms.reread_after_moving(&owners);
+        assert_eq!(reread, [street, volume], "{case}");
+        assert!(audio.zone_sounds.is_none(), "{case}: the list is sent again");
+        assert!(audio.muffling.is_empty(), "{case}: an owner gets a wall check");
+    }
+
+    rooms.stand(rooms.pawn, FAR_SIDE);
+    let (reread, audio) = rooms.reread_after_moving(&owners);
+    assert_eq!(reread, [rooms.cellar]);
+    assert_eq!(audio.zone_sounds.map(|entries| entries.len()), Some(1));
+    assert!(audio.muffling.is_empty());
+}
+
+#[test]
+fn a_zone_owner_is_no_longer_read_once_its_effect_becomes_a_song() {
+    let mut rooms = Rooms::new("zone-song-owner");
+    let street = rooms.sim.vm.level().unwrap();
+    rooms.set_effect(street);
+    assert_eq!(rooms.reread_after_moving(&[street]).0, [street]);
+    rooms.set_song(street, STREET_SONG);
+    for new_list in [true, false] {
+        let (reread, audio) = rooms.reread_after_moving(&[street]);
+        assert!(reread.is_empty());
+        assert_eq!(audio.zone_sounds.is_some(), new_list);
+    }
 }
 
 #[test]
