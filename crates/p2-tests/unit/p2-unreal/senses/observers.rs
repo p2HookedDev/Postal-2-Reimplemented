@@ -25,6 +25,7 @@ const LOS: &str = "CheckSightLine";
 const SEEN: &str = "Seen";
 const HEARD: &str = "Heard";
 const HEARD_AT: &str = "HeardAt";
+const HEARD_PARAMETERS: &str = "HeardParameters";
 const AI_HEAR_SOUND: &str = "AIHearSound";
 const PLAY_SOUND: &str = "PlaySound";
 type TestVm = Vm<Arc<Loader>>;
@@ -128,16 +129,19 @@ fn observer_fixture(tag: &str) -> TestVm {
         .word(3).byte(0).native(530).token(Token::EndFunctionParms).return_void();
     p.script(event, remove(record().token(Token::LocalVariable).object(volume)));
     let heard_at = p.property(controller, HEARD_AT, Ty::Struct(vector), 0);
+    let heard_parameters = p.property(controller, HEARD_PARAMETERS, Ty::Struct(vector), 0);
     let ai_hear = p.function(controller, AI_HEAR_SOUND, FUNC_EVENT);
     p.probe(controller, probe_bit(AI_HEAR_SOUND).unwrap());
     for (name, ty) in [("Maker", Ty::Object), ("Id", Ty::Int), ("S", Ty::Object)] {
         p.property(ai_hear, name, ty, CPF_PARM);
     }
     let at = p.property(ai_hear, "Location", Ty::Struct(vector), CPF_PARM);
-    p.property(ai_hear, "Parameters", Ty::Struct(vector), CPF_PARM);
+    let parameters = p.property(ai_hear, "Parameters", Ty::Struct(vector), CPF_PARM);
     p.property(ai_hear, "Attenuate", Ty::Bool, CPF_PARM);
     p.script(ai_hear, Script::new().token(Token::Let).token(Token::InstanceVariable).object(heard_at)
-        .token(Token::LocalVariable).object(at).return_void());
+        .token(Token::LocalVariable).object(at)
+        .token(Token::Let).token(Token::InstanceVariable).object(heard_parameters)
+        .token(Token::LocalVariable).object(parameters).return_void());
     let sound = p.function(player, "ClientHearSound", FUNC_EVENT);
     for (name, ty) in [("Source", Ty::Object), ("Id", Ty::Int), ("S", Ty::Object), ("Location", Ty::Struct(vector)),
         ("Parameters", Ty::Struct(vector)), ("Attenuate", Ty::Bool), ("AllowPause", Ty::Bool), ("Priority", Ty::Bool)] {

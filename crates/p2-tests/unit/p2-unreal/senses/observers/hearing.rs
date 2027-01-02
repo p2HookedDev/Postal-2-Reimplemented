@@ -353,6 +353,21 @@ fn noise_and_sound_events_stay_separately_disabled_after_a_load() {
 }
 
 #[test]
+fn disabling_pitch_at_the_device_keeps_the_script_sound_parameters_and_noise_delivery() {
+    let (mut vm, source) = listening_crowd("hearing-device-pitch");
+    vm.add_config("System", p2_package::Ini::parse("[ALAudio.ALAudioSubsystem]\nDisablePitch=True\n"));
+    assert!(vm.audio().disable_pitch);
+    let listener = controller_at(&vm, KIN);
+    assert!(vm.store.set(listener, Controller::bIsPlayer, Bool(true)));
+    let mut args = [Object(Some(source)), Byte(1), Float(1.0), Bool(false), Float(1.0), Float(1.25)];
+    assert_eq!(vm.call_native(PLAY_SOUND, Some(source), &mut args).unwrap(), None);
+    assert_eq!(vm.store.vector(listener, HEARD_PARAMETERS), Vector::new(0.5, 1.0, 1.25));
+    assert_eq!(noises(&vm), expected_noises(0.0, 0.0, 0.0));
+    emit(&mut vm, source, 2.0);
+    assert_eq!(noises(&vm), expected_noises(0.0, 1.0, 1.0));
+}
+
+#[test]
 fn a_non_player_maker_reaches_only_its_own_tag_until_its_enemy_is_a_player() {
     let (mut vm, source) = listening_crowd("hearing-tags");
     let [maker, rival] = [MAKER, DEAF].map(|x| controller_at(&vm, x));

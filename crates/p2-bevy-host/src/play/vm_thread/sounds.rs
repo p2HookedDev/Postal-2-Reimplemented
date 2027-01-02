@@ -227,6 +227,7 @@ impl Simulation {
         frame.channels = self.vm.audio().channels;
         frame.rolloff = self.vm.audio().rolloff;
         frame.stereo = if self.vm.audio().reverse_stereo { sound::Stereo::Reversed } else { sound::Stereo::Normal };
+        frame.disable_pitch = self.vm.audio().disable_pitch;
         self.audio.send_sound_files(&mut self.vm, out, &new_paths);
     }
 }

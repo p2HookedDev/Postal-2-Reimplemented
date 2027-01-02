@@ -213,6 +213,7 @@ pub struct AudioSettings {
     pub ambient_volume: f32,
     pub channels: usize,
     pub reverse_stereo: bool,
+    pub disable_pitch: bool,
     pub rolloff: f32,
 }
 
@@ -224,7 +225,7 @@ impl AudioSettings {
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { music_volume: 1.0, sound_volume: 1.0, ambient_volume: 1.0, channels: 32, reverse_stereo: false, rolloff: 1.0 }
+        Self { music_volume: 1.0, sound_volume: 1.0, ambient_volume: 1.0, channels: 32, reverse_stereo: false, disable_pitch: false, rolloff: 1.0 }
     }
 }
 
@@ -371,6 +372,7 @@ impl<L: LoaderRef> Vm<L> {
             ambient_volume: volume("AmbientVolume"),
             channels: value("Channels").and_then(|v| v.trim().parse().ok()).unwrap_or(32),
             reverse_stereo: value("ReverseStereo").is_some_and(|v| ini_truthy(v.trim())),
+            disable_pitch: value("DisablePitch").is_some_and(|v| ini_truthy(v.trim())),
             rolloff: Some(volume("Rolloff")).filter(|rolloff| *rolloff > 0.0).unwrap_or(1.0),
         };
         self.host.configs.audio = audio;

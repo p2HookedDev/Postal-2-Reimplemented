@@ -1213,3 +1213,127 @@ fn zone_songs_and_effects_with_an_unread_owner_keep_their_starting_speed() {
         stage.assert_speed(voice, 0.5, ZONE_LOOP);
     }
 }
+
+const OWNER_PITCH: f32 = 1.75;
+const AMBIENT_PITCH: f32 = 0.875;
+
+impl MusicStage {
+    fn cue_ambient_loop(&mut self, pitch: f32, volume: f32) {
+        self.cue_ambient(volume);
+        let stage = self.played();
+        let location = stage.actors[&singer()].location;
+        let (_, ambient, _) = stage.frame.audio.ambients.last_mut().expect("the ambient is cued");
+        (ambient.pitch, ambient.location) = (pitch, location);
+    }
+
+    fn start_pitched_voices(&mut self) -> [Entity; 4] {
+        let [_, effect] = zone_loop_names();
+        self.cue_effect(singer_effect());
+        self.cue_song(SONG_HANDLE, Some(singer()), FIRST_SONG);
+        self.cue_zone_slots([zone_slot(singer(), 0, &effect, ZONE_LOOP)]);
+        self.cue_ambient_loop(AMBIENT_PITCH, 1.0);
+        assert_eq!(self.pitches_after_a_frame().len(), 4);
+        let book = self.world.resource::<SoundBook>();
+        let zone_loop = book.zone_sounds[0].entity.expect("the zone loop plays");
+        [book.voices[&(singer(), 1)], book.songs[&SONG_HANDLE].entity, zone_loop, book.ambients[&singer()].entity]
+    }
+
+    fn launch_speeds(&self, voices: [Entity; 4]) -> [f32; 4] {
+        voices.map(|voice| self.world.get::<PlaybackSettings>(voice).expect("the voice has settings").speed)
+    }
+
+    fn mixed_speeds(&mut self, voices: [Entity; 4]) -> [f32; 4] {
+        self.mix(voices[0], 0.0);
+        voices.map(|voice| self.world.get::<AudioSink>(voice).expect("the voice still plays").speed())
+    }
+}
+
+#[test]
+fn script_effects_start_at_normal_speed_while_pitch_is_off() {
+    for (kind, effect) in [
+        ("placed", singer_effect()),
+        ("centred", PlayedSound { attenuate: false, ..singer_effect() }),
+        ("unplaced", PlayedSound { location: None, ..singer_effect() }),
+        ("flashbang", PlayedSound { flashbang: Some(1.0), ..singer_effect() }),
+    ] {
+        let mut stage = MusicStage::with_voice_limit(1);
+        stage.played().frame.audio.disable_pitch = true;
+        stage.cue_effect(effect);
+        assert_eq!(stage.pitches_after_a_frame(), [1.0], "{kind}");
+    }
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.played().frame.audio.disable_pitch = true;
+    stage.cue_song(SONG_HANDLE, None, FIRST_SONG);
+    assert_eq!(stage.pitches_after_a_frame(), [1.0], "background song");
+}
+
+#[test]
+fn voices_hold_their_speed_while_pitch_is_off_and_only_live_pitch_updates_resume() {
+    const MOVED: f32 = 50.0;
+    const QUIETER: f32 = 0.5;
+    const NEXT_AMBIENT_PITCH: f32 = 0.625;
+    for (off_at_launch, launched, held) in [
+        (true, [1.0; 4], [1.0; 4]),
+        (false, [EFFECT, FIRST_SONG, ZONE_LOOP, AMBIENT_PITCH], [EFFECT, OWNER_PITCH, OWNER_PITCH, AMBIENT_PITCH]),
+    ] {
+        let mut stage = MusicStage::with_voice_limit(8);
+        stage.set_sound_pitch(singer(), 112);
+        let frame = &mut stage.played().frame;
+        (frame.time_dilation, frame.audio.disable_pitch) = (1.0, off_at_launch);
+        let voices = stage.start_pitched_voices();
+        assert_eq!(stage.launch_speeds(voices), launched, "off at launch: {off_at_launch}");
+        for (voice, speed) in voices.into_iter().zip(launched) {
+            stage.open_sink(voice);
+            stage.world.get_mut::<AudioSink>(voice).expect("the voice has a sink").set_speed(speed);
+        }
+        assert_eq!(stage.mixed_speeds(voices), held, "off at launch: {off_at_launch}");
+
+        stage.set_sound_pitch(singer(), 64);
+        let played = stage.played();
+        played.frame.time_dilation = 0.5;
+        played.actors.get_mut(&singer()).expect("the owner is placed").location.x += MOVED;
+        let [effect, song, _, ambient] = voices;
+        for (off, speeds) in [(true, held), (false, [held[0], 0.5, 0.5, NEXT_AMBIENT_PITCH])] {
+            let case = format!("off at launch: {off_at_launch}, off now: {off}");
+            stage.played().frame.audio.disable_pitch = off;
+            stage.cue_ambient_loop(NEXT_AMBIENT_PITCH, QUIETER);
+            assert_eq!(stage.pitches_after_a_frame().len(), voices.len(), "{case}");
+            assert_eq!(stage.mixed_speeds(voices), speeds, "{case}");
+            let volume = stage.world.get::<AudioSink>(ambient).expect("the ambient plays").volume().to_linear();
+            assert!(close(volume, QUIETER), "{case}: ambient volume {volume}");
+            let moved = stage.played().scene_position(p2_math::Vector::from(SINGER_AT) + p2_math::Vector::new(MOVED, 0.0, 0.0));
+            for voice in [effect, song, ambient] {
+                assert_eq!(stage.world.get::<HeardSound>(voice).expect("the voice has a place").position, moved, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn enabling_pitch_reaches_an_unchanged_ambient_loop() {
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.played().frame.audio.disable_pitch = true;
+    stage.cue_ambient_loop(AMBIENT_PITCH, 1.0);
+    assert_eq!(stage.pitches_after_a_frame(), [1.0]);
+    let voice = only_voice(&mut stage);
+    stage.open_sink(voice);
+    for (disabled, speed) in [(true, 1.0), (false, AMBIENT_PITCH)] {
+        stage.played().frame.audio.disable_pitch = disabled;
+        stage.cue_ambient_loop(AMBIENT_PITCH, 1.0);
+        stage.assert_speed(voice, 1.0, speed);
+    }
+}
+
+#[test]
+fn doppler_still_shifts_a_moving_effect_while_pitch_is_off() {
+    let mut stage = MusicStage::with_voice_limit(1);
+    stage.played().frame.audio.disable_pitch = true;
+    let effect = stage.start_effect(PlayedSound { pitch: EFFECT, ..singer_effect() });
+    stage.open_sink(effect);
+    stage.approach_listener();
+    for off in [true, false, true] {
+        stage.played().frame.audio.disable_pitch = off;
+        let [_, speed] = stage.mix(effect, 0.0);
+        assert!(close(speed, APPROACH_PITCH), "pitch off: {off}, speed {speed}");
+    }
+}

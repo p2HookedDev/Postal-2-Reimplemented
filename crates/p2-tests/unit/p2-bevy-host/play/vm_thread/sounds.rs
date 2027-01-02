@@ -745,6 +745,16 @@ fn a_particle_reset_sends_its_enabled_collision_clips_without_a_watched_edit() {
 }
 
 #[test]
+fn pitch_stays_on_unless_the_audio_settings_disable_it() {
+    let mut rooms = Rooms::new("disable-pitch");
+    assert!(!rooms.read(OPEN_LANE, &[]).disable_pitch);
+    for (value, disabled) in [("True", true), ("False", false)] {
+        rooms.sim.vm.add_config("System", p2_package::Ini::parse(&format!("[ALAudio.ALAudioSubsystem]\nDisablePitch={value}\n")));
+        assert_eq!(rooms.read(OPEN_LANE, &[]).disable_pitch, disabled, "{value}");
+    }
+}
+
+#[test]
 fn the_first_empty_zone_list_releases_any_music_from_the_previous_level() {
     let mut rooms = Rooms::new("zone-empty");
     assert!(rooms.read(OPEN_LANE, &[]).zone_sounds.is_some_and(|entries| entries.is_empty()));
