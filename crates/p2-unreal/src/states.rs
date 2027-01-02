@@ -561,8 +561,13 @@ impl<L: LoaderRef> Vm<L> {
         }
         let mut changes = 0;
         loop {
-            let Some((start, code_state, generation)) = self.script.states.of(object).map(|s| (s.code, s.code_state, s.generation)) else { return Ok(()) };
-            let Some(mut pc) = start else { return Ok(()) };
+            let Some(entry) = self.script.states.of(object) else { return Ok(()) };
+            // A statement can change state and then start a wait that belongs to the new one.
+            if entry.latent != Latent::Idle {
+                return Ok(());
+            }
+            let (code_state, generation) = (entry.code_state, entry.generation);
+            let Some(mut pc) = entry.code else { return Ok(()) };
             let code = self.load_function(code_state.0, code_state.1)?;
             let mut frame = self.state_frame(&code, object)?;
             let compiled = self.compiled(&code);

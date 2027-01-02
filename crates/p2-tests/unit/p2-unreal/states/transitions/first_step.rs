@@ -67,6 +67,11 @@ fn movement_package() -> PackageBuilder {
             ladder::declare_ladder_exit(&mut p, base, pawn, point, owner, controller);
             let walk = p.function(pawn, "SetWalking", 0);
             p.property(walk, "Walking", Ty::Bool, CPF_PARM);
+            let change = p.property(pawn, super::REDIRECT, Ty::Bool, 0);
+            let closed = p.name(super::CLOSED) as i32;
+            let jump = |s: Script| s.native(113).token(Token::NameConst).object(closed).token(Token::EndFunctionParms);
+            let code = super::if_field(code, change, |s| jump(s.token(Token::Context).token(Token::InstanceVariable).object(controller)
+                .word(jump(Script::new()).offset() as u16).byte(0)));
             p.script(walk, code.token(Token::Return).token(Token::Nothing));
         } else {
             let prepare = p.function(point, "SuggestMovePreparation", 0);
@@ -195,6 +200,35 @@ fn first_step_follows_walking_and_preparation_callbacks() {
         }
     }
     assert!(vm.diagnostics.missing_natives.is_empty());
+}
+
+#[test]
+fn a_state_change_from_set_walking_keeps_the_new_state_waiting_for_the_move() {
+    use Value::{Bool, Float, Int, Object};
+
+    let mut vm = load(&movement_package(), "movement-walking-redirect");
+    let [owner, pawn] = [CONTROLLER, PAWN].map(|name| {
+        let class = vm.find_class(PACKAGE, name).unwrap();
+        vm.new_object(class, None)
+    });
+    assert!(vm.store.set(owner, Controller::Pawn, Object(Some(pawn))));
+    assert!(vm.store.set(pawn, Pawn::Controller, Object(Some(owner))));
+    assert!(vm.store.set(pawn, REPLACEMENT, Object(Some(pawn))));
+    assert!(vm.store.set(pawn, Pawn::bIsWalking, Bool(true)));
+    assert!(vm.store.set(pawn, super::REDIRECT, Bool(true)));
+    let [moving, closed] = [MOVES[0].2, super::CLOSED].map(|name| vm.intern(name));
+    vm.init_execution(owner);
+    vm.goto_state(owner, moving, NameId::NONE).unwrap();
+    for (expire, action, trace) in [(false, 501, 0), (true, 384, 3), (false, 0, 34), (false, 0, 34)] {
+        if expire {
+            assert!(vm.store.set(owner, Controller::MoveTimer, Float(-1.0)));
+        }
+        vm.tick(owner, 0.125).unwrap();
+        assert_eq!(vm.state_name(owner), closed);
+        assert_eq!(vm.store.get(owner, Controller::Pawn), Some(Object(Some(pawn))));
+        assert_eq!(vm.store.get(owner, TRACE), Some(Int(trace)));
+        assert_eq!(vm.call_native(super::IN_LATENT, Some(owner), &mut [Int(action)]).unwrap(), Some(Bool(true)), "{trace}");
+    }
 }
 
 fn started_move(index: u16, state: &str, case: &str) -> (crate::Vm<std::sync::Arc<p2_package::Loader>>, crate::ObjectId, Vector) {

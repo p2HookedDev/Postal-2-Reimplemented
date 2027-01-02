@@ -128,6 +128,34 @@ fn sleep_through_an_object_context_suspends_only_the_receiver() {
 }
 
 #[test]
+fn a_sleep_whose_argument_changes_state_holds_the_new_state_until_it_expires() {
+    let (mut p, actor, history) = transition_package(ACTOR);
+    p.property(actor, Actor::LatentFloat.declared().name, PropertyType::Float, 0);
+    let [begin, target] = [BEGIN, CLOSED].map(|name| p.name(name));
+    let redirect = p.function(actor, REDIRECT, 0);
+    p.script(redirect, Script::new().native(113).token(Token::NameConst).object(target as i32).token(Token::EndFunctionParms)
+        .token(Token::Return).token(Token::FloatConst).int(0.25_f32.to_bits() as i32));
+    let abandoned = p.state(actor, OPEN);
+    let wait = Script::new().native(256).token(Token::FinalFunction).object(redirect)
+        .token(Token::EndFunctionParms).token(Token::EndFunctionParms);
+    p.script(abandoned, record(wait, history, 9).token(Token::Stop).label_table(&[(begin, 0)]));
+    let entered = p.state(actor, CLOSED);
+    p.script(entered, record(Script::new(), history, 1).token(Token::Stop).label_table(&[(begin, 0)]));
+    let mut vm = load(&p, "redirected-sleep");
+    let class = vm.find_class(PACKAGE, ACTOR).unwrap();
+    let [open, closed] = [OPEN, CLOSED].map(|name| vm.intern(name));
+    let id = vm.new_object(class, None);
+    vm.goto_state(id, open, NameId::NONE).unwrap();
+    for (tick, (remaining, action, trace)) in [(0.25, 384, 0), (0.125, 384, 0), (0.0, 0, 1), (0.0, 0, 1)].into_iter().enumerate() {
+        vm.tick(id, 0.125).unwrap();
+        assert_eq!(vm.state_name(id), closed);
+        assert_eq!(vm.store.get(id, TRACE), Some(Int(trace)), "tick {tick}");
+        assert_eq!(vm.store.get(id, Actor::LatentFloat), Some(Float(remaining)), "tick {tick}");
+        assert_eq!(vm.call_native(IN_LATENT, Some(id), &mut [Int(action)]).unwrap(), Some(Bool(true)), "tick {tick}");
+    }
+}
+
+#[test]
 fn sleep_without_code_stays_visible_until_a_label_or_state_change() {
     let (mut p, actor, history) = transition_package(ACTOR);
     p.property(actor, Actor::LatentFloat.declared().name, PropertyType::Float, 0);
