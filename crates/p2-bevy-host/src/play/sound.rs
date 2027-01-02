@@ -930,7 +930,8 @@ fn play_ambients(commands: &mut Commands, world: &mut PlayWorld, book: &mut Soun
         let distance = target.map(|target| (ambient.location - target).size());
         // The original game ranks candidates before applying master gain and the extra wall loss.
         let rank = sound_priority(ambient.candidate_volume, distance, ambient.radius * muffle.unwrap_or(1.0), bonus);
-        let priority = sound_priority(ambient.priority_volume, distance, Muffling::target(muffle, p2_unreal::sound_radius(ambient.radius)), bonus);
+        // Only the start is capped. A playing ambient ranks by its full volume.
+        let priority = sound_priority(ambient.priority_volume.min(1.0), distance, Muffling::target(muffle, p2_unreal::sound_radius(ambient.radius)), bonus);
         candidates.push(AmbientStart { actor, settings: ambient, path, rank, priority });
     }
     book.ambients.retain(|actor, playing| {

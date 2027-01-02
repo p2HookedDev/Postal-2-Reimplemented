@@ -626,6 +626,32 @@ fn an_ambient_on_a_light_scales_with_its_brightness_every_tick() {
 }
 
 #[test]
+fn ambient_priority_may_exceed_one_while_the_heard_volume_is_capped() {
+    use classes::Actor;
+    const QUARTER_BRIGHTNESS: f32 = 255.0 / 4.0;
+    let mut rooms = Rooms::new("ambient-boosted");
+    rooms.sim.vm.add_config("System", p2_package::Ini::parse("[ALAudio.ALAudioSubsystem]\nAmbientVolume=4\nSoundVolume=0.5\n"));
+    let cases: [(&str, u8, LightType, [f32; 3]); 3] = [
+        ("loud", 204, LightType::None, [3.2, 1.6, 1.0]),
+        ("loud on a light", 204, LightType::Steady, [3.2, 1.6, 0.4]),
+        ("quiet on a light", 51, LightType::Steady, [0.8, 0.4, 0.1]),
+    ];
+    let actors = rooms.ambients(OPEN_LANE, [SOUND_RADIUS; 3]);
+    for (actor, (_, sound_volume, light, _)) in actors.into_iter().zip(cases) {
+        let store = &mut rooms.sim.vm.store;
+        assert!(store.set(actor, Actor::SoundVolume, Value::Byte(sound_volume)));
+        assert!(store.set(actor, Actor::LightType, Value::Byte(light as u8)));
+        assert!(store.set(actor, Actor::LightBrightness, Value::Float(QUARTER_BRIGHTNESS)));
+    }
+    let frame = rooms.read(OPEN_LANE, &[]);
+    for (actor, (case, _, _, expected)) in actors.into_iter().zip(cases) {
+        let (_, ambient, _) = frame.ambients.iter().find(|(heard, ..)| *heard == actor).expect("the ambient is in reach");
+        let volumes = [ambient.candidate_volume, ambient.priority_volume, ambient.volume];
+        assert!(volumes.iter().zip(expected).all(|(volume, expected)| (volume - expected).abs() < 1e-6), "{case}: {volumes:?}, not {expected:?}");
+    }
+}
+
+#[test]
 fn the_script_and_the_loaded_clip_use_the_same_sound_period() {
     let mut wav = SILENT_WAV.to_vec();
     wav[28..32].fill(0);

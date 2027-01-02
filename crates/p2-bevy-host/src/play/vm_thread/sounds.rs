@@ -204,7 +204,8 @@ impl Simulation {
             });
             let path = Arc::clone(path);
             let volume = ambient_gain(ambient.volume, ambient_volume, sound_volume);
-            let priority_volume = ambient_gain(ambient.priority_volume, ambient_volume, sound_volume);
+            // `clamp` keeps NaN, which would outrank every channel. `max` makes it silent.
+            let priority_volume = (ambient.candidate_volume * sound_volume).clamp(0.0, f32::MAX).max(0.0);
             frame.ambients.push((actor, AmbientActor { volume, priority_volume, pitch: ambient.pitch * dilation, ..ambient }, path));
         }
         frame.zone_sounds = view.and_then(|view| {

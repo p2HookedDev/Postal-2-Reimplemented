@@ -593,6 +593,39 @@ fn a_voice_limit_prefers_the_louder_candidate_when_both_final_gains_are_clamped(
 }
 
 #[test]
+fn a_boosted_ambient_starts_at_a_capped_priority_and_gains_its_boost_once_mixed() {
+    const BOOSTED: f32 = 1.6;
+    let between = PlayedSound { attenuate: false, volume: (BOOSTED - 1.0) / 2.0, ..singer_effect() };
+    for (priority_volume, winner) in [(1.0, EFFECT), (BOOSTED, AMBIENT)] {
+        for next_volume in [1.0, 0.5] {
+            let case = format!("priority volume {priority_volume}, next volume {next_volume}");
+            let cue = |stage: &mut MusicStage, volume| {
+                stage.cue_ambient(volume);
+                stage.played().frame.audio.ambients[0].1.priority_volume = priority_volume;
+            };
+            let mut stage = MusicStage::with_voice_limit(1);
+            stage.cue_effect(singer_effect());
+            assert_eq!(stage.pitches_after_a_frame(), [EFFECT]);
+            cue(&mut stage, 1.0);
+            assert_eq!(stage.pitches_after_a_frame(), [EFFECT], "{case}: an equal capped priority takes no voice");
+            cue(&mut stage, 1.0);
+            assert_eq!(pitches_after_the_only_voice_ends(&mut stage), [AMBIENT], "{case}");
+            let voice = only_voice(&mut stage);
+            stage.assert_priority(voice, 1.0);
+
+            stage.open_sink(voice);
+            cue(&mut stage, next_volume);
+            assert_eq!(stage.pitches_after_a_frame(), [AMBIENT], "{case}");
+            assert_eq!(only_voice(&mut stage), voice, "{case}: the ambient must keep its voice");
+            stage.assert_priority(voice, priority_volume);
+            stage.cue_effect(between.clone());
+            cue(&mut stage, next_volume);
+            assert_eq!(stage.pitches_after_a_frame(), [winner], "{case}: against an effect between the two priorities");
+        }
+    }
+}
+
+#[test]
 fn a_flashbang_replaces_plain_voices_and_shares_the_remaining_limit_with_music() {
     for limit in [1, 2] {
         let mut stage = MusicStage::with_voice_limit(limit);
