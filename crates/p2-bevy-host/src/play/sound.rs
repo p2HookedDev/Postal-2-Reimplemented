@@ -946,7 +946,12 @@ fn play_ambients(commands: &mut Commands, world: &mut PlayWorld, book: &mut Soun
         if ambient.priority_volume <= 0.0 {
             break;
         }
-        let Some(loaded) = book.sound(&path) else { break };
+        // A clip still loading keeps its turn. One that failed to load must not block the rest.
+        let loaded = match book.sounds.get(&*path) {
+            Some(Some(loaded)) => loaded.clone(),
+            Some(None) => continue,
+            None => break,
+        };
         if let Some(old) = book.ambients.remove(&actor) {
             book.channels.retain(|channel| channel.entity != old.entity);
             commands.entity(old.entity).despawn();
@@ -1046,12 +1051,16 @@ fn play_zone_sounds(commands: &mut Commands, world: &mut PlayWorld, book: &mut S
         }
         let bytes = if let Some(song) = &zone_sound.song {
             Arc::clone(&song.bytes)
-        } else if let Some(clip) = zone_sound.sound.as_deref().and_then(|path| book.sound(path)) {
-            clip.bytes
         } else {
-            blocked_source = effect_source;
-            waiting = true;
-            continue;
+            match zone_sound.sound.as_deref().and_then(|path| book.sounds.get(path)) {
+                Some(Some(clip)) => Arc::clone(&clip.bytes),
+                Some(None) => continue,
+                None => {
+                    blocked_source = effect_source;
+                    waiting = true;
+                    continue;
+                }
+            }
         };
         let (fade_in, fade_out) = (zone_sound.fade_in, zone_sound.fade_out);
         let settings = PlaybackSettings::LOOP.with_volume(Volume::SILENT).with_speed(zone_sound.pitch);

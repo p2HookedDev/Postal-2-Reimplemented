@@ -548,6 +548,35 @@ fn ambient_candidates_rank_before_wall_loss_and_the_first_refusal_ends_new_start
     stage.assert_priority(started, 0.4902);
 }
 
+const BROKEN: &str = "Sounds.Broken";
+
+fn unplayable_files() -> [(&'static str, Option<p2_assets::Sound>); 2] {
+    [("missing", None), ("undecodable", hit_file(b"not a sound".to_vec()).1)]
+}
+
+#[test]
+fn an_unplayable_clip_does_not_block_the_next_ambient() {
+    for (case, file) in unplayable_files() {
+        let mut stage = MusicStage::with_voice_limit(1);
+        let cue_broken_before_valid = |stage: &mut MusicStage| {
+            stage.cue_ambient(1.0);
+            let ambients = &mut stage.played().frame.audio.ambients;
+            let broken = crate::actors::AmbientActor { sound: ObjectId::from_index(8), candidate_volume: 2.0, pitch: EFFECT, ..ambients[0].1 };
+            ambients.push((ObjectId::from_index(9), broken, BROKEN.into()));
+        };
+        cue_broken_before_valid(&mut stage);
+        assert!(stage.pitches_after_a_frame().is_empty(), "{case}: the clip may still arrive");
+
+        stage.played().frame.audio.sound_files.push((BROKEN.to_owned(), file));
+        cue_broken_before_valid(&mut stage);
+        assert_eq!(stage.pitches_after_a_frame(), [AMBIENT], "{case}");
+        let voice = only_voice(&mut stage);
+        cue_broken_before_valid(&mut stage);
+        assert_eq!(stage.pitches_after_a_frame(), [AMBIENT], "{case}: next frame");
+        assert_eq!(only_voice(&mut stage), voice, "{case}: the valid ambient must keep its voice");
+    }
+}
+
 #[test]
 fn a_voice_limit_prefers_the_louder_candidate_when_both_final_gains_are_clamped() {
     let mut stage = MusicStage::with_voice_limit(1);
@@ -835,6 +864,23 @@ fn an_unavailable_effect_delays_the_rest_of_the_zone_until_its_clip_arrives() {
     assert!(stage.pitches_after_a_frame().is_empty());
     stage.played().frame.audio.sound_files.push(hit_file(SILENT_WAV.to_vec()));
     assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, ZONE_LOOP]);
+}
+
+#[test]
+fn an_unplayable_clip_does_not_block_later_zone_slots() {
+    let [song, effect] = zone_loop_names();
+    for (case, file) in unplayable_files() {
+        let mut stage = MusicStage::with_voice_limit(2);
+        let broken = ZoneSound { sound: Some(BROKEN.to_owned()), ..zone_slot(singer(), 0, &ZoneSoundName::Sound(ObjectId::from_index(4)), EFFECT) };
+        stage.cue_zone_slots([broken, zone_slot(singer(), 1, &effect, ZONE_LOOP), zone_slot(singer(), 2, &song, FIRST_SONG)]);
+        assert!(stage.pitches_after_a_frame().is_empty(), "{case}: the clip may still arrive");
+
+        stage.played().frame.audio.sound_files.push((BROKEN.to_owned(), file));
+        for frame in ["first", "second"] {
+            assert_eq!(stage.pitches_after_a_frame(), [FIRST_SONG, ZONE_LOOP], "{case}, {frame} frame");
+            assert!(stage.world.resource::<SoundBook>().waiting_zones.is_none(), "{case}, {frame} frame: the zone still waits");
+        }
+    }
 }
 
 #[test]
