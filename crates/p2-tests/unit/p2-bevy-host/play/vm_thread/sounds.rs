@@ -647,6 +647,58 @@ fn an_ambient_on_a_light_scales_with_its_brightness_every_tick() {
     Rooms::new("ambient-lit").assert_volumes(LightType::Steady, &[(64.0, 6.4 / 255.0), (128.0, 12.8 / 255.0), (0.0, 0.0), (510.0, 0.2), (5100.0, 1.0)]);
 }
 
+impl Rooms {
+    fn hear_thud_sent_once(&mut self, source: ObjectId) -> AmbientActor {
+        let first = self.read(WALLED_LANE, &[]);
+        let [(path, Some(clip))] = first.sound_files.as_slice() else { panic!("one readable clip is sent") };
+        assert_eq!((path.as_str(), clip.data.as_slice()), (THUD, SILENT_WAV));
+        assert!(channel_count(&Arc::from(clip.data.as_slice())).is_some(), "the clip decodes");
+        let again = self.read(WALLED_LANE, &[source]);
+        assert!(again.sound_files.is_empty(), "the clip is sent again");
+        for frame in [&first, &again] {
+            let [(heard, ambient, clip)] = frame.ambients.as_slice() else { panic!("one ambient is heard") };
+            assert_eq!((*heard, &**clip), (source, THUD));
+            assert!(ambient.volume > 0.0 && ambient.radius > 0.0 && !ambient.attached);
+            assert_eq!(frame.muffling, [(source, Some(p2_collision::radius_multiplier(1)))]);
+        }
+        first.ambients[0].1
+    }
+}
+
+#[test]
+fn a_loaded_save_sends_a_playing_ambient_and_its_clip_afresh_once() {
+    let mut rooms = Rooms::new("ambient-saved");
+    let vm = &rooms.sim.vm;
+    rooms.hum = vm.object_ids().find(|&object| vm.store.object(object).path == THUD).unwrap();
+    let [source] = rooms.ambients(WALLED_LANE, [ONE_PORTAL_REACH - 1.0]);
+    assert!(rooms.sim.vm.store.set(source, classes::Actor::SoundVolume, Value::Byte(102)));
+    let before = rooms.hear_thud_sent_once(source);
+
+    let vm = &mut rooms.sim.vm;
+    assert_eq!(vm.call_native("ConsoleCommand", None, &mut [Value::Str("SaveGame 5".into())]).unwrap(), Some(Value::Str("1".into())));
+    let command = vm.take_commands(|command| matches!(command, HostCommand::SaveGame { .. })).next();
+    let Some(HostCommand::SaveGame { slot: 5, dir: None, save }) = command else { panic!("the save is queued without a folder") };
+    let save = p2_unreal::SaveGame::decode(&save.encode().unwrap()).unwrap();
+
+    let mut loader = Loader::new(rooms.sim.vm.loader().system_dir(), &["*.u".into()]).unwrap();
+    let map = loader.load(ROOMS).unwrap();
+    let mut vm = Vm::new(Arc::new(loader));
+    for index in 0..=source.0 {
+        vm.stub(&format!("Fixture.Shift{index}"), classes::Actor::Location.class().name);
+    }
+    vm.restore(map, &save).unwrap();
+    let errors = vm.finish_load();
+    assert!(errors.is_empty(), "{errors:?}");
+    let [pawn, hum, cellar, restored] = [rooms.pawn, rooms.hum, rooms.cellar, source].map(|old| {
+        let path = &rooms.sim.vm.store.object(old).path;
+        vm.object_ids().find(|&object| vm.store.object(object).path == *path).unwrap()
+    });
+    assert_ne!(restored, source);
+    let mut loaded = Rooms { sim: Simulation::new(vm, None), pawn, hum, cellar };
+    let after = loaded.hear_thud_sent_once(restored);
+    assert!(after == AmbientActor { sound: hum, ..before }, "the ambient keeps its place, reach, volume and pitch");
+}
+
 #[test]
 fn ambient_priority_may_exceed_one_while_the_heard_volume_is_capped() {
     use classes::Actor;

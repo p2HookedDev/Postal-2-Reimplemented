@@ -219,6 +219,30 @@ fn a_fresh_or_unrelated_level_stops_every_voice_and_forgets_the_handles() {
 }
 
 #[test]
+fn a_fresh_load_restarts_an_ambient_even_when_the_actor_id_and_clip_path_repeat() {
+    for updates_away in UPDATES_AWAY {
+        let mut stage = MusicStage::with_voice_limit(1);
+        let old = stage.hear_ambient(1.0);
+        let (_, origin) = stage.depart(updates_away);
+        let mut level = level_at(origin);
+        level.actors.insert(singer(), ActorSnapshot::kept_at(SINGER_AT, None));
+        level.frame.audio.channels = 1;
+        level.frame.audio.sound_files.push(hit_file(SILENT_WAV.to_vec()));
+        stage.arrive(MusicFrom::Fresh, level);
+        stage.cue_ambient(SOFTER);
+        assert_eq!(stage.pitches_after_change(), [AMBIENT]);
+        let new = only_voice(&mut stage);
+        assert_ne!(old, new);
+        let book = stage.world.resource::<SoundBook>();
+        assert_eq!(book.ambients[&singer()].entity, new);
+        assert_eq!(&*book.sound(HIT).unwrap().bytes, SILENT_WAV);
+        stage.open_sink(new);
+        assert!(close(stage.mix(new, 0.0)[0], SOFTER));
+        assert_eq!(stage.hear_ambient(1.0), new);
+    }
+}
+
+#[test]
 fn a_paused_song_does_not_resume_during_loading() {
     let mut stage = MusicStage::with_voice_limit(8);
     stage.cue_song(SONG_HANDLE, None, FIRST_SONG);
